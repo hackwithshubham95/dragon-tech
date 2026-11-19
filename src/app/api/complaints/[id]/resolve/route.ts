@@ -1,0 +1,151 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { SecurityGuard } from '@/lib/security';
+
+export async function POST(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const { id } = params;
+    const body = await req.json();
+    const {
+      resolved_by_id,
+      actions_taken,
+      materials_used,
+      evidence_url,
+      is_verified = true,
+      verification_notes,
+      next_status,
+      auto_notify_citizen = true,
+    } = body;
+
+    if (!actions_taken) {
+      return NextResponse.json({ error: 'Actions taken description is required' }, { status: 400 });
+    }
+
+    // Validate photo evidence URL if provided
+    if (evidence_url) {
+      const val = SecurityGuard.validateEvidenceFile({ url: evidence_url });
+      if (!val.isValid) {
+        return NextResponse.json({ error: val.error }, { status: 400 });
+      }
+    }
+
+    const complaint = await prisma.complaint.findFirst({
+      where: { OR: [{ id }, { complaint_id: id }] },
+      include: { citizen: true, work_orders: { where: { status: 'IN_PROGRESS' } } },
+    });
+
+    if (!complaint) {
+      return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
+    }
+
+    let actualResolverId = resolved_by_id;
+    if (!actualResolverId) {
+      const fieldOfficer = await prisma.user.findFirst({ where: { role: 'FIELD_OFFICER' } });
+      actualResolverId = fieldOfficer?.id;
+    }
+
+    // Create Resolution Report
+    const resolutionReport = await prisma.resolutionReport.create({
+      data: {
+        complaint_id: complaint.id,
+        resolved_by_id: actualResolverId,
+        actions_taken,
+        materials_used: materials_used || 'Standard municipal spares & consumables',
+        citizen_signoff: false,
+        is_verified: Boolean(is_verified),
+        verification_notes: verification_notes || null,
+      },
+    });
+
+    // Close any in-progress work orders
+    if (complaint.work_orders.length > 0) {
+      await prisma.workOrder.updateMany({
+        where: { complaint_id: complaint.id, status: 'IN_PROGRESS' },
+        data: {
+          status: 'COMPLETED',
+          scheduled_end: new Date(),
+        },
+      });
+    }
+
+    // Determine target status
+    let targetStatus = next_status;
+    if (!targetStatus) {
+      if (!is_verified) {
+        targetStatus = 'VERIFICATION_PENDING';
+      } else if (auto_notify_citizen) {
+        targetStatus = 'CITIZEN_NOTIFIED';
+      } else {
+        targetStatus = 'RESOLUTION_REPORTED';
+      }
+    }
+
+    // Update Complaint Status
+    const updated = await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: { status: targetStatus },
+    });
+
+    // Record Status History
+    await prisma.complaintStatusHistory.create({
+      data: {
+        complaint_id: complaint.id,
+        from_status: complaint.status,
+        to_status: targetStatus,
+        changed_by_id: actualResolverId,
+        remarks: `Resolution reported: ${actions_taken}. Verification: ${is_verified ? 'Verified on-site' : 'Pending verification'}`,
+      },
+    });
+
+    // Attach Photo Evidence if provided
+    if (evidence_url) {
+      await prisma.complaintEvidence.create({
+        data: {
+          complaint_id: complaint.id,
+          file_url: evidence_url,
+          file_type: 'image/jpeg',
+          caption: 'Post-resolution ground proof photo',
+          uploaded_by_id: actualResolverId,
+          is_internal: false,
+        },
+      });
+    }
+
+    // Event
+    await prisma.complaintEvent.create({
+      data: {
+        complaint_id: complaint.id,
+        event_type: 'RESOLUTION_REPORTED',
+        actor_id: actualResolverId,
+        description: `Remediation executed on site. Status: ${targetStatus}. Actions: ${actions_taken}`,
+      },
+    });
+
+    // Citizen Notification
+    if (auto_notify_citizen) {
+      await prisma.notification.create({
+        data: {
+          user_id: complaint.citizen_id,
+          complaint_id: complaint.id,
+          channel: 'IN_APP',
+          title: `Action Completed for Grievance #${complaint.complaint_id}`,
+          message: `Work has been reported completed on site. Actions: ${actions_taken}. Please check and confirm satisfaction.`,
+          is_read: false,
+        },
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      report: resolutionReport,
+      complaint: updated,
+      status: targetStatus,
+    });
+  } catch (error: any) {
+    console.error('Resolution submission error:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}

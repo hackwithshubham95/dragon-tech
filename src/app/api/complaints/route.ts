@@ -1,0 +1,252 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { SecurityGuard } from '@/lib/security';
+
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const status = searchParams.get('status');
+    const department_id = searchParams.get('department_id');
+    const urgency = searchParams.get('urgency');
+    const priority = searchParams.get('priority');
+    const search = searchParams.get('search');
+    const citizen_id = searchParams.get('citizen_id');
+    const assigned_officer_id = searchParams.get('assigned_officer_id');
+    const escalatedOnly = searchParams.get('escalated') === 'true';
+    const limit = parseInt(searchParams.get('limit') || '50', 10);
+
+    const where: any = {};
+
+    if (status && status !== 'ALL') {
+      where.status = status;
+    }
+
+    if (department_id && department_id !== 'ALL') {
+      where.department_id = department_id;
+    }
+
+    if (urgency && urgency !== 'ALL') {
+      where.urgency = urgency;
+    }
+
+    if (priority && priority !== 'ALL') {
+      where.priority = priority;
+    }
+
+    const userRole = req.headers.get('x-user-role');
+    const headerUserId = req.headers.get('x-user-id');
+
+    // Citizens can strictly only see their own complaints
+    if (userRole === 'CITIZEN' && headerUserId) {
+      where.citizen_id = headerUserId;
+    } else if (citizen_id) {
+      where.citizen_id = citizen_id;
+    }
+
+    if (assigned_officer_id) {
+      where.assigned_officer_id = assigned_officer_id;
+    }
+
+    if (escalatedOnly) {
+      where.OR = [
+        { status: 'ESCALATED' },
+        { urgency: 'EMERGENCY' },
+        { priority: 'CRITICAL' },
+        { sensitive_flag: true },
+      ];
+    }
+
+    if (search) {
+      where.OR = [
+        { complaint_id: { contains: search } },
+        { original_text: { contains: search } },
+        { description: { contains: search } },
+        { location: { contains: search } },
+        { category: { contains: search } },
+      ];
+    }
+
+    const complaints = await prisma.complaint.findMany({
+      where,
+      include: {
+        department: { select: { id: true, name: true, code: true } },
+        zone: { select: { id: true, name: true, zone_code: true } },
+        citizen: { select: { id: true, name: true, phone: true, email: true } },
+        assigned_officer: {
+          include: {
+            user: { select: { id: true, name: true, phone: true } },
+          },
+        },
+      },
+      orderBy: { created_at: 'desc' },
+      take: limit,
+    });
+
+    return NextResponse.json({ complaints, total: complaints.length });
+  } catch (error: any) {
+    console.error('Error fetching complaints:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const {
+      citizen_id,
+      original_text,
+      language = 'mr',
+      category,
+      subcategory,
+      description,
+      location,
+      latitude,
+      longitude,
+      urgency = 'MEDIUM',
+      priority = 'MEDIUM',
+      department_id,
+      zone_id,
+      sensitive_flag = false,
+      identity_protection_flag = false,
+      is_draft = false,
+      evidence_url,
+    } = body;
+
+    if (!original_text || !category || !description || !location || !department_id) {
+      return NextResponse.json(
+        { error: 'Missing required grievance fields (text, category, description, location, department)' },
+        { status: 400 }
+      );
+    }
+
+    // Sanitize user input against prompt injection & HTML injection
+    const sanitizedText = SecurityGuard.sanitizeCivicText(original_text);
+    const sanitizedDesc = SecurityGuard.sanitizeCivicText(description);
+    const sanitizedLocation = SecurityGuard.sanitizeCivicText(location);
+
+    // Validate Evidence URL if provided
+    if (evidence_url) {
+      const val = SecurityGuard.validateEvidenceFile({ url: evidence_url });
+      if (!val.isValid) {
+        return NextResponse.json({ error: val.error }, { status: 400 });
+      }
+    }
+
+    // Resolve or find citizen user
+    let citizenUserId = citizen_id;
+    if (!citizenUserId) {
+      const defaultCitizen = await prisma.user.findFirst({ where: { role: 'CITIZEN' } });
+      citizenUserId = defaultCitizen?.id;
+    }
+
+    // Generate unique complaint ID: MH-MC-2026-XXXXX
+    const count = await prisma.complaint.count();
+    const sequenceNumber = (count + 101).toString().padStart(5, '0');
+    const complaint_id = `MH-MC-2026-${sequenceNumber}`;
+
+    // Calculate SLA deadline
+    const categoryRecord = await prisma.complaintCategory.findFirst({
+      where: { name: category, department_id },
+      include: { sla_rules: true },
+    });
+
+    const slaHours = categoryRecord?.default_sla_hours || 48;
+    const sla_deadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
+
+    const initialStatus = is_draft ? 'DRAFT' : 'REGISTERED';
+
+    const complaint = await prisma.complaint.create({
+      data: {
+        complaint_id,
+        citizen_id: citizenUserId,
+        original_text: sanitizedText,
+        language,
+        category,
+        subcategory: subcategory || null,
+        description: sanitizedDesc,
+        location: sanitizedLocation,
+        latitude: latitude ? parseFloat(latitude) : null,
+        longitude: longitude ? parseFloat(longitude) : null,
+        urgency,
+        priority: categoryRecord?.default_priority || priority,
+        status: initialStatus,
+        department_id,
+        zone_id: zone_id || null,
+        sensitive_flag: Boolean(sensitive_flag),
+        identity_protection_flag: Boolean(identity_protection_flag),
+        confidence_score: 0.95, // AI Confidence placeholder ready for Part 2
+        sla_deadline,
+        created_by: citizenUserId,
+      },
+      include: {
+        department: true,
+        zone: true,
+      },
+    });
+
+    // Create Event
+    await prisma.complaintEvent.create({
+      data: {
+        complaint_id: complaint.id,
+        event_type: initialStatus === 'DRAFT' ? 'DRAFT_CREATED' : 'COMPLAINT_REGISTERED',
+        actor_id: citizenUserId,
+        actor_role: 'CITIZEN',
+        description: `Grievance ${initialStatus === 'DRAFT' ? 'drafted' : 'registered successfully'} with token ${complaint_id}`,
+      },
+    });
+
+    // Create Status History
+    await prisma.complaintStatusHistory.create({
+      data: {
+        complaint_id: complaint.id,
+        from_status: 'DRAFT',
+        to_status: initialStatus,
+        changed_by_id: citizenUserId,
+        remarks: 'Citizen submission via digital portal.',
+      },
+    });
+
+    // Attach Evidence if provided
+    if (evidence_url) {
+      await prisma.complaintEvidence.create({
+        data: {
+          complaint_id: complaint.id,
+          file_url: evidence_url,
+          file_type: 'image/jpeg',
+          caption: 'Evidence uploaded by citizen',
+          uploaded_by_id: citizenUserId,
+          is_internal: false,
+        },
+      });
+    }
+
+    // Create Notification
+    await prisma.notification.create({
+      data: {
+        user_id: citizenUserId,
+        complaint_id: complaint.id,
+        channel: 'IN_APP',
+        title: `Grievance #${complaint_id} Registered`,
+        message: `Your grievance regarding "${category}" at ${location} has been registered with SLA target ${slaHours} hours.`,
+        is_read: false,
+      },
+    });
+
+    // Audit Log
+    await prisma.auditLog.create({
+      data: {
+        user_id: citizenUserId,
+        action: 'SUBMIT_COMPLAINT',
+        entity_type: 'Complaint',
+        entity_id: complaint.id,
+        new_values: JSON.stringify({ complaint_id, category, status: initialStatus }),
+      },
+    });
+
+    return NextResponse.json({ success: true, complaint }, { status: 201 });
+  } catch (error: any) {
+    console.error('Error creating complaint:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+

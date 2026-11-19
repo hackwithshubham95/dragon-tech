@@ -1,0 +1,117 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { SecurityGuard } from '@/lib/security';
+
+export async function POST(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const { id } = params;
+    const body = await req.json();
+    const {
+      closed_by_id,
+      closure_remarks = 'Satisfactory resolution verified and approved by municipal authority.',
+      citizen_feedback_rating,
+    } = body;
+
+    const complaint = await prisma.complaint.findFirst({
+      where: { OR: [{ id }, { complaint_id: id }] },
+      include: { citizen: true },
+    });
+
+    if (!complaint) {
+      return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
+    }
+
+    // Resolve closer user
+    let user = null;
+    if (closed_by_id) {
+      user = await prisma.user.findUnique({ where: { id: closed_by_id } });
+    }
+    if (!user) {
+      user = await prisma.user.findFirst({ where: { role: 'DEPARTMENT_SUPERVISOR' } });
+    }
+
+    // Mandatory Rule: Sensitive cases must never be automatically closed,
+    // and require Senior Officer or Admin authorization.
+    if (complaint.sensitive_flag) {
+      const isSeniorOrAdmin = user && ['SENIOR_OFFICER', 'ADMIN'].includes(user.role);
+      if (!isSeniorOrAdmin) {
+        return NextResponse.json(
+          {
+            error:
+              'Statutory Restriction: Sensitive/enforcement cases can only be closed following Senior Officer (Additional Municipal Commissioner) review.',
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    // Update Complaint Status to CLOSED
+    const updated = await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        status: 'CLOSED',
+      },
+    });
+
+    // Record Status History
+    await prisma.complaintStatusHistory.create({
+      data: {
+        complaint_id: complaint.id,
+        from_status: complaint.status,
+        to_status: 'CLOSED',
+        changed_by_id: user?.id,
+        remarks: `Formal municipal closure. Remarks: ${closure_remarks}`,
+      },
+    });
+
+    // Record Event
+    await prisma.complaintEvent.create({
+      data: {
+        complaint_id: complaint.id,
+        event_type: 'CASE_CLOSED',
+        actor_id: user?.id,
+        actor_role: user?.role || 'DEPARTMENT_SUPERVISOR',
+        description: `Grievance redressed and closed. Remarks: ${closure_remarks}`,
+      },
+    });
+
+    // Citizen Notification
+    await prisma.notification.create({
+      data: {
+        user_id: complaint.citizen_id,
+        complaint_id: complaint.id,
+        channel: 'IN_APP',
+        title: `Grievance #${complaint.complaint_id} Closed`,
+        message: `Your grievance has been closed following verification. Remarks: ${closure_remarks}. Thank you for helping improve our city.`,
+        is_read: false,
+      },
+    });
+
+    // Audit Log
+    await prisma.auditLog.create({
+      data: {
+        user_id: user?.id,
+        action: 'CLOSE_COMPLAINT',
+        entity_type: 'Complaint',
+        entity_id: complaint.id,
+        new_values: JSON.stringify({
+          status: 'CLOSED',
+          closure_remarks,
+          citizen_rating: citizen_feedback_rating,
+        }),
+      },
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: `Grievance #${complaint.complaint_id} successfully closed`,
+      complaint: updated,
+    });
+  } catch (error: any) {
+    console.error('Case closure error:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
