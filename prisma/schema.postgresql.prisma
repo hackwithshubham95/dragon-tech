@@ -469,3 +469,82 @@ model PolicyVersion {
   @@map("policy_versions")
 }
 
+// ============================================================================
+// HACKFUSION SYNTHETIC DATASET PACK MODELS
+// Runtime source of truth for departments, policy categories & historical cases
+// ============================================================================
+
+model DepartmentDirectory {
+  department_id        String   @id // D001 .. D020 (preserving original ID)
+  department_name      String
+  service_scope        String?
+  jurisdiction_type    String?
+  jurisdiction_mapping String?
+  contact_email_demo   String?
+  contact_channel      String?
+  mock_webhook_id      String?
+  is_real_contact      Boolean  @default(false)
+  notes                String?
+  data_origin          String   @default("SYNTHETIC_DEMO")
+  created_at           DateTime @default(now())
+  updated_at           DateTime @updatedAt
+
+  categories           GrievanceCategoryMaster[]
+  historical_grievances MockGrievanceHistory[]
+
+  @@map("department_directory")
+}
+
+model GrievanceCategoryMaster {
+  category_id               String   @id // C001 .. C030 (preserving original ID)
+  category                  String
+  subcategory               String
+  responsible_department_id String
+  responsible_department    String
+  default_assignee          String?
+  sla_days                  Int
+  sensitive                 Boolean  @default(false)
+  identity_hiding           Boolean  @default(false)
+  default_priority          String   @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  auto_resolution_allowed   Boolean  @default(false)
+  policy_note               String?
+  data_origin               String   @default("SYNTHETIC_DEMO")
+  created_at                DateTime @default(now())
+  updated_at                DateTime @updatedAt
+
+  department            DepartmentDirectory    @relation(fields: [responsible_department_id], references: [department_id], onDelete: Cascade)
+  historical_grievances MockGrievanceHistory[]
+
+  @@map("grievance_category_master")
+}
+
+model MockGrievanceHistory {
+  grievance_id            String    @id // GRV-00001 .. GRV-00800 (preserving original ID)
+  complaint_text          String
+  category_id             String
+  category                String
+  subcategory             String?
+  department_id           String
+  broad_location_taluka   String?
+  broad_location_locality String?
+  submission_date         DateTime?
+  resolution_date         DateTime?
+  status                  String    // In Progress, Resolved
+  resolution_text         String?
+  citizen_feedback        String?
+  priority                String?   // LOW, MEDIUM, HIGH, CRITICAL
+  sla_days                Int?
+  sensitive               Boolean   @default(false)
+  identity_hiding         Boolean   @default(false)
+  resolution_actor        String?   // HUMAN_OFFICER, AI_SYSTEM_DEMO, NOT_RESOLVED
+  ai_auto_closed          Boolean   @default(false)
+  data_origin             String    @default("SYNTHETIC_DEMO")
+  created_at              DateTime  @default(now())
+  updated_at              DateTime  @updatedAt
+
+  category_master      GrievanceCategoryMaster @relation(fields: [category_id], references: [category_id], onDelete: Cascade)
+  department_directory DepartmentDirectory     @relation(fields: [department_id], references: [department_id], onDelete: Cascade)
+
+  @@map("mock_grievance_history")
+}
+

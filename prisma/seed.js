@@ -2,12 +2,16 @@
 // Contains realistic synthetic demo data clearly labelled for testing and evaluation.
 
 const { PrismaClient } = require('@prisma/client');
+const { importSyntheticDataset } = require('./import-synthetic-dataset');
 const prisma = new PrismaClient();
 
 async function main() {
   console.log('🌱 Starting JanSahayak AI Database Seeding (Simulated Maharashtra Nagarpalika)...');
 
   // 1. Clean existing records in correct relation order
+  await prisma.mockGrievanceHistory.deleteMany();
+  await prisma.grievanceCategoryMaster.deleteMany();
+  await prisma.departmentDirectory.deleteMany();
   await prisma.auditLog.deleteMany();
   await prisma.notification.deleteMany();
   await prisma.humanReview.deleteMany();
@@ -1521,7 +1525,11 @@ async function main() {
   });
 
   console.log('✅ Seeded 3 Canonical Demo Scenarios (Routine, Sensitive Enforcement, Duplicate Clustered).');
-  console.log('🎉 JanSahayak AI Database Seeding Complete!');
+
+  console.log('\n📦 Seeding HackFusion Synthetic Dataset Pack (20 departments, 30 categories, 800 historical records)...');
+  await importSyntheticDataset();
+
+  console.log('\n🎉 JanSahayak AI Database Seeding Complete!');
 }
 
 main()

@@ -139,4 +139,95 @@ export class SlaRiskService {
       all_evaluations: evaluated,
     };
   }
+
+  /**
+   * Analyzes SLA performance across the 800-record historical grievance dataset (mock_grievance_history).
+   * Generates benchmark SLA metrics and compliance percentages for demo dashboards.
+   */
+  static async getHistoricalSlaAnalysis() {
+    try {
+      const records = await prisma.mockGrievanceHistory.findMany({
+        select: {
+          grievance_id: true,
+          department_id: true,
+          category: true,
+          sla_days: true,
+          submission_date: true,
+          resolution_date: true,
+          status: true,
+          ai_auto_closed: true,
+          resolution_actor: true,
+          data_origin: true,
+        },
+      });
+
+      if (!records || records.length === 0) {
+        return {
+          total_records: 0,
+          compliance_rate_pct: 0,
+          avg_resolution_days: 0,
+          resolved_count: 0,
+          in_progress_count: 0,
+          data_origin: 'SYNTHETIC_DEMO',
+        };
+      }
+
+      let resolvedWithinSla = 0;
+      let resolvedCount = 0;
+      let inProgressCount = 0;
+      let totalResolutionDays = 0;
+      const deptBreakdown: Record<string, { total: number; resolved: number; totalDays: number }> = {};
+
+      for (const r of records) {
+        const deptId = r.department_id || 'UNKNOWN';
+        if (!deptBreakdown[deptId]) {
+          deptBreakdown[deptId] = { total: 0, resolved: 0, totalDays: 0 };
+        }
+        deptBreakdown[deptId].total++;
+
+        if (r.status === 'Resolved' && r.submission_date && r.resolution_date) {
+          resolvedCount++;
+          deptBreakdown[deptId].resolved++;
+          const durationDays = Math.max(
+            0.1,
+            (r.resolution_date.getTime() - r.submission_date.getTime()) / (1000 * 3600 * 24)
+          );
+          totalResolutionDays += durationDays;
+          deptBreakdown[deptId].totalDays += durationDays;
+
+          const allowedSlaDays = r.sla_days || 3;
+          if (durationDays <= allowedSlaDays) {
+            resolvedWithinSla++;
+          }
+        } else {
+          inProgressCount++;
+        }
+      }
+
+      const complianceRate = resolvedCount > 0 ? parseFloat(((resolvedWithinSla / resolvedCount) * 100).toFixed(1)) : 0;
+      const avgResolutionDays = resolvedCount > 0 ? parseFloat((totalResolutionDays / resolvedCount).toFixed(1)) : 0;
+
+      return {
+        total_records: records.length,
+        resolved_count: resolvedCount,
+        in_progress_count: inProgressCount,
+        compliance_rate_pct: complianceRate,
+        avg_resolution_days: avgResolutionDays,
+        department_benchmarks: Object.entries(deptBreakdown).map(([deptId, stats]) => ({
+          department_id: deptId,
+          total_cases: stats.total,
+          resolved_cases: stats.resolved,
+          avg_days: stats.resolved > 0 ? parseFloat((stats.totalDays / stats.resolved).toFixed(1)) : 0,
+        })),
+        data_origin: 'SYNTHETIC_DEMO',
+      };
+    } catch (err) {
+      console.warn('Failed to compute historical SLA analysis:', err);
+      return {
+        total_records: 0,
+        error: String(err),
+        data_origin: 'SYNTHETIC_DEMO',
+      };
+    }
+  }
 }

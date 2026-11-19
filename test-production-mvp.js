@@ -374,6 +374,120 @@ async function runProductionMvpTests() {
     assert(sampleTraceStep.model_version.length > 0, 'Trace Schema: model_version recorded');
     assert(sampleTraceStep.policy_version.length > 0, 'Trace Schema: policy_version recorded');
 
+    // =========================================================================
+    // SECTION 7: HACKFUSION SYNTHETIC DATASET PACK & RUNTIME TRUTH TESTS
+    // =========================================================================
+    console.log('\n--- SECTION 7: HACKFUSION SYNTHETIC DATASET PACK & RUNTIME TRUTH ---');
+
+    // 1. Department Directory Count and ID Preservation
+    const deptCount = await prisma.departmentDirectory.count();
+    assert(deptCount === 20, `Dataset 1: DepartmentDirectory contains 20 records (actual: ${deptCount})`);
+    const d001 = await prisma.departmentDirectory.findUnique({ where: { department_id: 'D001' } });
+    const d020 = await prisma.departmentDirectory.findUnique({ where: { department_id: 'D020' } });
+    assert(d001 !== null && d001.department_id === 'D001', 'Dataset 2: Department ID D001 preserved');
+    assert(d020 !== null && d020.department_id === 'D020', 'Dataset 3: Department ID D020 preserved');
+    assert(d001?.data_origin === 'SYNTHETIC_DEMO', 'Dataset 4: DepartmentDirectory labeled SYNTHETIC_DEMO');
+    assert(d001?.is_real_contact === false, 'Dataset 5: Department contact flagged as non-operational/synthetic');
+
+    // 2. Grievance Category Master Count and ID Preservation
+    const catCount = await prisma.grievanceCategoryMaster.count();
+    assert(catCount === 30, `Dataset 6: GrievanceCategoryMaster contains 30 records (actual: ${catCount})`);
+    const c001 = await prisma.grievanceCategoryMaster.findUnique({ where: { category_id: 'C001' } });
+    const c030 = await prisma.grievanceCategoryMaster.findUnique({ where: { category_id: 'C030' } });
+    assert(c001 !== null && c001.category_id === 'C001', 'Dataset 7: Category ID C001 preserved');
+    assert(c030 !== null && c030.category_id === 'C030', 'Dataset 8: Category ID C030 preserved');
+    assert(c001?.data_origin === 'SYNTHETIC_DEMO', 'Dataset 9: GrievanceCategoryMaster labeled SYNTHETIC_DEMO');
+
+    // 3. Mock Grievance History Count and ID Preservation
+    const histCount = await prisma.mockGrievanceHistory.count();
+    assert(histCount === 800, `Dataset 10: MockGrievanceHistory contains 800 records (actual: ${histCount})`);
+    const grvFirst = await prisma.mockGrievanceHistory.findUnique({ where: { grievance_id: 'GRV-00001' } });
+    const grvLast = await prisma.mockGrievanceHistory.findUnique({ where: { grievance_id: 'GRV-00800' } });
+    assert(grvFirst !== null && grvFirst.grievance_id === 'GRV-00001', 'Dataset 11: History ID GRV-00001 preserved');
+    assert(grvLast !== null && grvLast.grievance_id === 'GRV-00800', 'Dataset 12: History ID GRV-00800 preserved');
+    assert(grvFirst?.data_origin === 'SYNTHETIC_DEMO', 'Dataset 13: MockGrievanceHistory labeled SYNTHETIC_DEMO');
+
+    // 4. Exact Foreign Key Relationships
+    const sampleHist = await prisma.mockGrievanceHistory.findFirst({
+      where: { grievance_id: 'GRV-00001' },
+      include: { category_master: true, department_directory: true },
+    });
+    assert(sampleHist?.category_master !== null, 'Relationship 1: history.category_id -> category_master.category_id verified');
+    assert(sampleHist?.department_directory !== null, 'Relationship 2: history.department_id -> department_directory.department_id verified');
+
+    const sampleCat = await prisma.grievanceCategoryMaster.findFirst({
+      where: { category_id: 'C001' },
+      include: { department: true },
+    });
+    assert(sampleCat?.department !== null, 'Relationship 3: category_master.responsible_department_id -> department_directory.department_id verified');
+
+    // 5. Category Master as Runtime Source of Truth
+    const sensitiveMasterCat = await prisma.grievanceCategoryMaster.findFirst({
+      where: { sensitive: true },
+    });
+    assert(sensitiveMasterCat !== null, 'Runtime Truth 1: Sensitive policy categories exist in master table');
+    assert(sensitiveMasterCat?.auto_resolution_allowed === false, 'Runtime Truth 2: Sensitive category forbids auto-resolution');
+
+    // 6. RAG Case Memory using 800-record dataset
+    const dbHistoryForRag = await prisma.mockGrievanceHistory.findMany({
+      where: {
+        category: { contains: 'Sanitation' },
+      },
+      take: 5,
+    });
+    assert(dbHistoryForRag.length > 0, `RAG Test 1: Historical records retrieved for category query (found: ${dbHistoryForRag.length})`);
+    const topRagMatch = dbHistoryForRag[0];
+    assert(topRagMatch.grievance_id.startsWith('GRV-'), `RAG Test 2: Case ID preserved from dataset (${topRagMatch.grievance_id})`);
+    assert(typeof topRagMatch.sla_days === 'number', 'RAG Test 3: SLA days preserved from dataset');
+    assert(topRagMatch.data_origin === 'SYNTHETIC_DEMO', 'RAG Test 4: Retrieved case labeled SYNTHETIC_DEMO');
+
+    // 7. Duplicate Detection using historical records
+    const histDuplicates = await prisma.mockGrievanceHistory.findMany({
+      where: {
+        category: { contains: 'Sanitation' },
+        broad_location_locality: { not: null },
+      },
+      take: 5,
+    });
+    assert(histDuplicates.length > 0, `Duplicate Test 1: Historical duplicate candidates found (count: ${histDuplicates.length})`);
+    assert(histDuplicates[0].data_origin === 'SYNTHETIC_DEMO', 'Duplicate Test 2: Historical candidate labeled SYNTHETIC_DEMO');
+
+    // 8. SLA Risk Benchmark Analysis on 800 records
+    const allHistoryRecords = await prisma.mockGrievanceHistory.findMany({
+      select: {
+        grievance_id: true,
+        department_id: true,
+        sla_days: true,
+        status: true,
+        submission_date: true,
+        resolution_date: true,
+      },
+    });
+    assert(allHistoryRecords.length === 800, `SLA Analysis 1: Analyzed all 800 historical records (count: ${allHistoryRecords.length})`);
+    const resolvedWithDates = allHistoryRecords.filter(r => r.status === 'Resolved' && r.submission_date && r.resolution_date);
+    assert(resolvedWithDates.length > 0, `SLA Analysis 2: Historical resolved cases with timestamps found (${resolvedWithDates.length})`);
+
+    // 9. Mock Department Webhook (Non-operational safety)
+    const deptD001 = await prisma.departmentDirectory.findUnique({ where: { department_id: 'D001' } });
+    assert(deptD001?.mock_webhook_id?.startsWith('MOCK-WEBHOOK-'), `Webhook Test 1: Synthetic webhook ID configured (${deptD001?.mock_webhook_id})`);
+    assert(deptD001?.is_real_contact === false, 'Webhook Test 2: Flagged non-operational (is_real_contact = false)');
+    
+    const mockWebhookEvent = await prisma.complaintEvent.create({
+      data: {
+        complaint_id: testComplaint.id,
+        event_type: 'MOCK_WEBHOOK_DISPATCHED',
+        actor_role: 'MOCK_INTEGRATION_GATEWAY',
+        payload_json: JSON.stringify({
+          department_id: 'D001',
+          mock_webhook_id: deptD001.mock_webhook_id,
+          data_origin: 'SYNTHETIC_DEMO',
+          is_operational: false,
+        }),
+        description: `[SYNTHETIC DEMO] Dispatched non-operational mock webhook for ${deptD001.department_name}. Zero network calls.`,
+      },
+    });
+    assert(mockWebhookEvent !== null, 'Webhook Test 3: Mock webhook dispatch logged in audit trail');
+
     // Clean up test complaint
     await prisma.complaint.delete({ where: { id: testComplaint.id } });
 

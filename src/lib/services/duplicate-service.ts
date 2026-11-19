@@ -20,6 +20,15 @@ export interface DuplicateDetectionResult {
     created_at: Date;
     similarity_score: number;
   }>;
+  historical_duplicates?: Array<{
+    grievance_id: string;
+    category: string;
+    location: string;
+    status: string;
+    submission_date: Date | null;
+    similarity_score: number;
+    data_origin: string;
+  }>;
   existing_root_incident: {
     id: string;
     incident_code: string;
@@ -133,6 +142,52 @@ export class DuplicateService {
     // Sort by highest similarity
     matches.sort((a, b) => b.similarity_score - a.similarity_score);
 
+    // Also check historical records in mock_grievance_history for recurring patterns
+    const historicalDuplicates: DuplicateDetectionResult['historical_duplicates'] = [];
+    try {
+      const histCandidates = await prisma.mockGrievanceHistory.findMany({
+        where: {
+          category: { contains: category },
+        },
+        take: 50,
+      });
+
+      for (const hist of histCandidates) {
+        let hScore = 0;
+        const histLoc = `${hist.broad_location_taluka || ''} ${hist.broad_location_locality || ''}`.toLowerCase();
+        const targetLoc = location.toLowerCase();
+
+        if (hist.category.toLowerCase() === category.toLowerCase()) {
+          hScore += 0.45;
+        }
+
+        if (targetLoc && (histLoc.includes(targetLoc) || targetLoc.includes(hist.broad_location_locality?.toLowerCase() || ''))) {
+          hScore += 0.35;
+        }
+
+        const hTokens = (hist.complaint_text || '').toLowerCase().replace(/[^\w\s\u0900-\u097F]/g, ' ').split(/\s+/);
+        const overlap = targetTokens.filter((t) => hTokens.includes(t)).length;
+        if (overlap > 1) {
+          hScore += Math.min(0.2, overlap * 0.05);
+        }
+
+        if (hScore >= 0.6) {
+          historicalDuplicates.push({
+            grievance_id: hist.grievance_id,
+            category: hist.category,
+            location: [hist.broad_location_taluka, hist.broad_location_locality].filter(Boolean).join(' - ') || 'Municipal Area',
+            status: hist.status,
+            submission_date: hist.submission_date,
+            similarity_score: parseFloat(Math.min(1.0, hScore).toFixed(2)),
+            data_origin: hist.data_origin || 'SYNTHETIC_DEMO',
+          });
+        }
+      }
+      historicalDuplicates.sort((a, b) => b.similarity_score - a.similarity_score);
+    } catch (hErr) {
+      console.warn('Could not query mock_grievance_history for duplicates:', hErr);
+    }
+
     const hasDuplicates = matches.length > 0;
     const maxScore = matches.length > 0 ? matches[0].similarity_score : 0;
 
@@ -147,6 +202,7 @@ export class DuplicateService {
       has_duplicates: hasDuplicates,
       confidence: maxScore,
       matched_complaints: matches,
+      historical_duplicates: historicalDuplicates.slice(0, 5),
       existing_root_incident: linkedRootIncident,
       recommendation,
     };

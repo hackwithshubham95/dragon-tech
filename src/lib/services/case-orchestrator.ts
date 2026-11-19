@@ -41,17 +41,8 @@ export class CaseOrchestrator {
     const intakeAdapter = getAiIntakeAdapter();
     const intakeResult = await intakeAdapter.extractGrievance(input);
 
-    // 2. Fetch Active Departments & Categories for Policy evaluation
-    const departments = await prisma.department.findMany({
-      where: { is_active: true },
-      include: {
-        zones: true,
-        categories: true,
-      },
-    });
-
-    // 3. Evaluate Policy & Safety Rules
-    const policyResult = PolicyService.evaluatePolicy(intakeResult, departments as any);
+    // 2. Evaluate Policy & Safety Rules using Category Master as runtime source of truth
+    const policyResult = await PolicyService.evaluateFromMaster(intakeResult);
 
     // 4. Retrieve Top 3 Similar Historical Cases via RAG Memory
     const historicalCases = await RagCaseMemoryService.searchSimilarCases({
@@ -121,12 +112,7 @@ export class CaseOrchestrator {
       matchedDuplicateIds = [],
     } = params;
 
-    // 1. Re-evaluate policy for final confirmed data
-    const departments = await prisma.department.findMany({
-      where: { is_active: true },
-      include: { zones: true, categories: true },
-    });
-
+    // 1. Re-evaluate policy for final confirmed data against runtime GrievanceCategoryMaster
     const aiResultMock: AiIntakeResult = {
       category: confirmedCategory,
       subcategory: confirmedSubcategory || '',
@@ -143,7 +129,7 @@ export class CaseOrchestrator {
       suggested_department_code: (aiExtractedJson?.suggested_department_code as any) || 'SWM',
     };
 
-    const policyEval = PolicyService.evaluatePolicy(aiResultMock, departments as any);
+    const policyEval = await PolicyService.evaluateFromMaster(aiResultMock);
 
     // Initial status determined by policy rules (e.g. Low confidence or sensitive enforcement -> HUMAN_REVIEW_REQUIRED)
     const initialStatus = policyEval.mandatory_human_review
@@ -236,6 +222,14 @@ export class CaseOrchestrator {
         event: 'HUMAN_REVIEW_REQUIRED',
       });
     }
+
+    // 6. Trigger synthetic non-operational mock department webhook
+    await NotificationService.triggerMockDepartmentWebhook({
+      departmentId: complaint.department_id,
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      eventType: 'COMPLAINT_REGISTERED',
+    });
 
     return {
       success: true,

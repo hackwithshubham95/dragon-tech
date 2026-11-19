@@ -14,6 +14,7 @@ export interface RetrievedHistoricalCase {
   previous_resolution_time_hours: number;
   similarity_score: number;
   relevance_reason: string;
+  data_origin?: string;
 }
 
 /**
@@ -135,8 +136,10 @@ const HISTORICAL_PRECEDENTS: Array<{
 export class RagCaseMemoryService {
   /**
    * Searches for the top 3 similar historical grievance cases.
-   * Uses semantic & keyword matching against curated historical ULB database
-   * and any resolved cases in the local database.
+   * Leverages the 800-record HackFusion synthetic dataset (mock_grievance_history table)
+   * preserved with original grievance IDs (GRV-00001..GRV-00800) and labeled SYNTHETIC_DEMO.
+   * Falls back to curated ULB historical precedents if database table is unavailable.
+   * NOTE: Historical cases are supporting evidence only; system never blindly copies past decisions.
    */
   static async searchSimilarCases(query: {
     text: string;
@@ -149,12 +152,107 @@ export class RagCaseMemoryService {
     const lowerCategory = (category || '').toLowerCase();
     const lowerLoc = (location || '').toLowerCase();
 
-    // Split text into meaningful tokens (filtering common stop words)
+    // Split text into meaningful tokens (filtering common short/stop words)
     const tokens = lowerText
       .replace(/[^\w\s\u0900-\u097F]/g, ' ')
       .split(/\s+/)
       .filter((t) => t.length > 2);
 
+    try {
+      // Query the 800 synthetic historical records in mock_grievance_history
+      const dbHistory = await prisma.mockGrievanceHistory.findMany({
+        take: 800,
+        select: {
+          grievance_id: true,
+          complaint_text: true,
+          category: true,
+          subcategory: true,
+          broad_location_taluka: true,
+          broad_location_locality: true,
+          submission_date: true,
+          resolution_date: true,
+          status: true,
+          resolution_text: true,
+          sla_days: true,
+          data_origin: true,
+        },
+      });
+
+      if (dbHistory && dbHistory.length > 0) {
+        const scoredDbCases = dbHistory.map((item) => {
+          let score = 0;
+          const itemText = (item.complaint_text || '').toLowerCase();
+          const itemCategory = (item.category || '').toLowerCase();
+          const itemSubcat = (item.subcategory || '').toLowerCase();
+          const itemLocality = (item.broad_location_locality || '').toLowerCase();
+          const itemTaluka = (item.broad_location_taluka || '').toLowerCase();
+          const itemLoc = `${itemTaluka} ${itemLocality}`;
+
+          // 1. Category exact or partial match
+          if (lowerCategory) {
+            if (itemCategory === lowerCategory || itemSubcat === lowerCategory) {
+              score += 0.45;
+            } else if (itemCategory.includes(lowerCategory) || lowerCategory.includes(itemCategory)) {
+              score += 0.25;
+            }
+          }
+
+          // 2. Location / Taluka overlap
+          if (lowerLoc) {
+            if (itemLoc.includes(lowerLoc) || lowerLoc.includes(itemLocality)) {
+              score += 0.2;
+            }
+          }
+
+          // 3. Keyword / token overlap in complaint text
+          const itemTokens = itemText.replace(/[^\w\s\u0900-\u097F]/g, ' ').split(/\s+/);
+          const overlap = tokens.filter((t) => itemTokens.includes(t)).length;
+          if (overlap > 0) {
+            score += Math.min(0.3, overlap * 0.06);
+          }
+
+          // Compute resolution time in hours
+          let resolutionHours = 24;
+          if (item.submission_date && item.resolution_date) {
+            resolutionHours = Math.max(
+              1,
+              Math.round((item.resolution_date.getTime() - item.submission_date.getTime()) / (1000 * 3600))
+            );
+          } else if (item.sla_days) {
+            resolutionHours = item.sla_days * 24;
+          }
+
+          const finalScore = parseFloat(Math.min(0.98, Math.max(0.35, score)).toFixed(2));
+          const locationZone = [item.broad_location_taluka, item.broad_location_locality]
+            .filter(Boolean)
+            .join(' - ') || 'Maharashtra Municipal Area';
+
+          return {
+            case_id: item.grievance_id,
+            category: item.category + (item.subcategory ? ` (${item.subcategory})` : ''),
+            location_zone: locationZone,
+            original_issue: item.complaint_text,
+            previous_resolution:
+              item.resolution_text ||
+              (item.status === 'Resolved'
+                ? 'Standard field resolution executed by municipal department crew.'
+                : 'Under active field inspection by municipal department.'),
+            previous_resolution_time_hours: resolutionHours,
+            similarity_score: finalScore,
+            relevance_reason: `Historical precedent in ${locationZone} for '${item.category}'. Supporting evidence only.`,
+            data_origin: item.data_origin || 'SYNTHETIC_DEMO',
+          };
+        });
+
+        // Sort descending by similarity score
+        scoredDbCases.sort((a, b) => b.similarity_score - a.similarity_score);
+        return scoredDbCases.slice(0, limit);
+      }
+    } catch (dbErr) {
+      console.warn('Unable to read mockGrievanceHistory from DB, falling back to static precedents:', dbErr);
+    }
+
+    // Fallback: evaluate against curated static precedents
     const scoredCases = HISTORICAL_PRECEDENTS.map((item) => {
       let score = 0;
 
@@ -196,6 +294,7 @@ export class RagCaseMemoryService {
         previous_resolution_time_hours: item.previous_resolution_time_hours,
         similarity_score: finalScore,
         relevance_reason: `Matches category '${item.category}' and ${matchedKeywords} civic terms in ${item.location_zone}`,
+        data_origin: 'SYNTHETIC_DEMO',
       };
     });
 

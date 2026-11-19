@@ -128,4 +128,72 @@ export class NotificationService {
 
     return record;
   }
+
+  /**
+   * Dispatches a synthetic non-operational mock department webhook.
+   * STRICT SAFETY RULE: All contacts and webhook IDs are synthetic and non-operational.
+   * NEVER sends real external requests. Records mock assignment and webhook audit logs only.
+   */
+  static async triggerMockDepartmentWebhook(params: {
+    departmentId: string;
+    complaintId: string;
+    complaintToken?: string;
+    eventType: string;
+    payload?: Record<string, any>;
+  }) {
+    const { departmentId, complaintId, complaintToken, eventType, payload = {} } = params;
+
+    try {
+      // Lookup department directory to retrieve synthetic webhook ID
+      const dept = await prisma.departmentDirectory.findUnique({
+        where: { department_id: departmentId },
+      });
+
+      const webhookId = dept?.mock_webhook_id || `MOCK-WEBHOOK-${departmentId}`;
+      const contactEmail = dept?.contact_email_demo || `demo-${departmentId.toLowerCase()}@example.invalid`;
+
+      // Log mock dispatch strictly in database audit trail without external network calls
+      const auditPayload = {
+        department_id: departmentId,
+        department_name: dept?.department_name || 'Municipal Department',
+        mock_webhook_id: webhookId,
+        contact_email_demo: contactEmail,
+        event_type: eventType,
+        simulated_response: { status: 200, statusText: 'MOCK_ACK_OK', delivered_at: new Date().toISOString() },
+        data_origin: 'SYNTHETIC_DEMO',
+        is_operational: false,
+        note: 'All contacts and webhook IDs are synthetic. No external network request was emitted.',
+        ...payload,
+      };
+
+      if (complaintId) {
+        await prisma.complaintEvent.create({
+          data: {
+            complaint_id: complaintId,
+            event_type: 'MOCK_WEBHOOK_DISPATCHED',
+            actor_role: 'MOCK_INTEGRATION_GATEWAY',
+            payload_json: JSON.stringify(auditPayload),
+            description: `[SYNTHETIC DEMO] Dispatched non-operational mock webhook ${webhookId} for ${dept?.department_name || departmentId}. (Zero external network calls).`,
+          },
+        });
+      }
+
+      console.log(
+        `[MOCK WEBHOOK GATEWAY] Simulated dispatch to ${webhookId} (${contactEmail}) for Grievance ${complaintToken || complaintId}. No external request sent.`
+      );
+
+      return {
+        success: true,
+        webhook_id: webhookId,
+        simulated: true,
+        data_origin: 'SYNTHETIC_DEMO',
+      };
+    } catch (err) {
+      console.warn('Failed to record mock webhook dispatch:', err);
+      return {
+        success: false,
+        error: String(err),
+      };
+    }
+  }
 }
