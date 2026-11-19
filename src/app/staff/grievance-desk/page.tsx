@@ -353,11 +353,10 @@ export default function GrievanceDeskPage() {
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
         <button
           onClick={() => setActiveTab('TRIAGE')}
-          className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${
-            activeTab === 'TRIAGE'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
+          className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${activeTab === 'TRIAGE'
+            ? 'bg-blue-600 text-white shadow-sm'
+            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
         >
           <Layers className="w-4 h-4" />
           <span>General Triage Queue ({filteredComplaints.length})</span>
@@ -365,11 +364,10 @@ export default function GrievanceDeskPage() {
 
         <button
           onClick={() => setActiveTab('HUMAN_REVIEW')}
-          className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${
-            activeTab === 'HUMAN_REVIEW'
-              ? 'bg-purple-700 text-white shadow-sm ring-2 ring-purple-300'
-              : 'bg-purple-50 text-purple-800 hover:bg-purple-100 border border-purple-200'
-          }`}
+          className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${activeTab === 'HUMAN_REVIEW'
+            ? 'bg-purple-700 text-white shadow-sm ring-2 ring-purple-300'
+            : 'bg-purple-50 text-purple-800 hover:bg-purple-100 border border-purple-200'
+            }`}
         >
           <ShieldAlert className="w-4 h-4 text-purple-600" />
           <span>Human Review Queue (मानवी पुनरावलोकन)</span>
@@ -477,13 +475,12 @@ export default function GrievanceDeskPage() {
                         </td>
                         <td className="py-3 px-4">
                           <span
-                            className={`font-bold text-[10px] px-2 py-0.5 rounded ${
-                              c.urgency === 'EMERGENCY'
-                                ? 'bg-red-100 text-red-800 border border-red-300 animate-pulse'
-                                : c.urgency === 'HIGH'
+                            className={`font-bold text-[10px] px-2 py-0.5 rounded ${c.urgency === 'EMERGENCY'
+                              ? 'bg-red-100 text-red-800 border border-red-300 animate-pulse'
+                              : c.urgency === 'HIGH'
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-slate-100 text-slate-600'
-                            }`}
+                              }`}
                           >
                             {c.urgency}
                           </span>
