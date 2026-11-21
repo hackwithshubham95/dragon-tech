@@ -273,14 +273,91 @@ export class RealAiProvider implements AiIntakeAdapter {
   }
 
   async extractGrievance(input: IntakeInput): Promise<AiIntakeResult> {
-    try {
-      // If network call is available, we would invoke the Gemini API endpoint.
-      // In local sandboxed environment or if key is empty, fall back gracefully to the deterministic provider.
-      return await this.mockFallback.extractGrievance(input);
-    } catch (err) {
-      console.warn('Real AI provider invocation failed, falling back to Mock AI:', err);
+    const raw = (input.voiceTranscript || input.text || '').trim();
+    if (!raw) {
       return await this.mockFallback.extractGrievance(input);
     }
+
+    try {
+      const systemPrompt = `You are the JanSahayak AI Municipal Intake Agent for Maharashtra Nagarpalikas.
+Extract structured civic grievance details in JSON from the citizen input.
+Understands Marathi, Hindi, and English.
+Return ONLY valid JSON with keys:
+{
+  "category": string (e.g. Roads and Infrastructure, Water Supply, Sanitation and Waste, Street Lighting and Electricity, Drainage and Flooding, Public Health Services, etc.),
+  "subcategory": string,
+  "description": string (summarized issue),
+  "location_text": string,
+  "urgency": "LOW" | "MEDIUM" | "HIGH" | "EMERGENCY",
+  "affected_population": string,
+  "missing_details": string[],
+  "clarification_questions": string[],
+  "language": "mr" | "hi" | "en",
+  "sensitive": boolean (true for corruption, illegal dumping, harassment, child/women safety, threats, unauthorized encroachment),
+  "confidence": number between 0.50 and 0.99,
+  "public_safety_flag": boolean,
+  "legal_or_enforcement_flag": boolean,
+  "suggested_department_code": string (e.g. SWM, SAN, WTR, PWD, ELE or D001..D020)
+}`;
+
+      const userContent = `Citizen Grievance Input: "${raw}"
+Provided Location: "${input.location || 'Not provided'}"
+Language Hint: "${input.language || 'auto'}"
+Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout
+
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${this.apiKey}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: `${systemPrompt}\n\n${userContent}` }],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+          },
+        }),
+      });
+
+      clearTimeout(timeoutId);
+
+      if (response.ok) {
+        const data = await response.json();
+        const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (textOutput) {
+          const parsed = JSON.parse(textOutput);
+          return {
+            category: parsed.category || 'General Civic Grievance',
+            subcategory: parsed.subcategory || 'General Issue',
+            description: parsed.description || raw,
+            location_text: parsed.location_text || input.location || 'Location Not Specified',
+            urgency: parsed.urgency || 'MEDIUM',
+            affected_population: parsed.affected_population || 'Local residents',
+            missing_details: Array.isArray(parsed.missing_details) ? parsed.missing_details : [],
+            language: parsed.language || input.language || 'mr',
+            sensitive: Boolean(parsed.sensitive),
+            confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.92,
+            public_safety_flag: Boolean(parsed.public_safety_flag),
+            legal_or_enforcement_flag: Boolean(parsed.legal_or_enforcement_flag),
+            suggested_department_code: parsed.suggested_department_code || 'SWM',
+            clarification_questions: Array.isArray(parsed.clarification_questions) ? parsed.clarification_questions : [],
+          };
+        }
+      }
+      console.warn(`Gemini API returned status ${response.status}, using deterministic fallback.`);
+    } catch (err: any) {
+      console.warn('Real AI provider call failed or timed out, using deterministic fallback:', err.message || err);
+    }
+
+    return await this.mockFallback.extractGrievance(input);
   }
 }
 
