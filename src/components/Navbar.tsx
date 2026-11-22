@@ -21,6 +21,7 @@ import {
   Home,
   Menu,
   X,
+  LogIn,
 } from 'lucide-react';
 
 export default function Navbar() {
@@ -214,19 +215,34 @@ export default function Navbar() {
               <LanguageSwitcher />
             </div>
 
-            {/* User Session Pill */}
+            {/* User Session Pill & Login Link */}
             <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-200">
-              <div className="text-right">
-                <div className="text-xs font-bold text-slate-900 truncate max-w-[140px]">
-                  {user?.name || 'Citizen'}
+              <Link
+                href="/login"
+                className="flex items-center gap-2 px-2.5 py-1 rounded-xl hover:bg-slate-100 transition border border-transparent hover:border-slate-200"
+                title="Switch User / Admin Login"
+              >
+                <div className="text-right">
+                  <div className="text-xs font-bold text-slate-900 truncate max-w-[130px]">
+                    {user?.name || 'Citizen'}
+                  </div>
+                  <div className="text-[10px] font-semibold text-orange-700 uppercase tracking-wider">
+                    {role.replace('_', ' ')}
+                  </div>
                 </div>
-                <div className="text-[10px] font-semibold text-orange-700 uppercase tracking-wider">
-                  {role.replace('_', ' ')}
+                <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-300 flex items-center justify-center text-slate-700">
+                  <User className="w-4 h-4" />
                 </div>
-              </div>
-              <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-300 flex items-center justify-center text-slate-700">
-                <User className="w-4 h-4" />
-              </div>
+              </Link>
+
+              <Link
+                href="/login"
+                className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white flex items-center gap-1 shadow-xs transition"
+                title="Unified User & Admin Login"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Login</span>
+              </Link>
             </div>
 
             {/* Mobile menu toggle */}
@@ -256,6 +272,15 @@ export default function Navbar() {
               className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2"
             />
           </form>
+
+          <Link
+            href="/login"
+            onClick={() => setMobileMenuOpen(false)}
+            className="block px-3 py-2 rounded-md text-sm font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 flex items-center justify-between"
+          >
+            <span>Login / प्रवेश (User & Admin)</span>
+            <LogIn className="w-4 h-4" />
+          </Link>
 
           <Link
             href="/"

@@ -6,6 +6,13 @@ import { UserSession, DEMO_ACCOUNTS } from '@/lib/auth';
 interface AuthContextType {
   user: UserSession | null;
   loading: boolean;
+  login: (credentials: {
+    identifier?: string;
+    email?: string;
+    phone?: string;
+    role?: string;
+    password?: string;
+  }) => Promise<{ success: boolean; user?: UserSession; redirectUrl?: string; error?: string }>;
   switchRole: (role: string) => Promise<void>;
   logout: () => void;
   unreadCount: number;
@@ -15,6 +22,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType>({
   user: null,
   loading: true,
+  login: async () => ({ success: false, error: 'Not initialized' }),
   switchRole: async () => {},
   logout: () => {},
   unreadCount: 0,
@@ -66,6 +74,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user]);
 
+  const login = async (credentials: {
+    identifier?: string;
+    email?: string;
+    phone?: string;
+    role?: string;
+    password?: string;
+  }) => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(credentials),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Authentication failed' };
+      }
+      setUser(data.user);
+      return { success: true, user: data.user, redirectUrl: data.redirectUrl };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Network error' };
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const switchRole = async (targetRole: string) => {
     setLoading(true);
     try {
@@ -95,6 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         loading,
+        login,
         switchRole,
         logout,
         unreadCount,
@@ -107,4 +143,3 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 }
 
 export const useAuth = () => useContext(AuthContext);
-

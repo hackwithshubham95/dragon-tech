@@ -1,35 +1,67 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
+import { getDefaultDashboardPath } from '@/lib/permissions';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { email, role } = body;
+    const { email, role, phone, identifier, password } = body;
 
+    const queryTarget = (identifier || email || phone || '').toString().trim();
     let user = null;
 
-    if (email) {
-      user = await prisma.user.findUnique({
-        where: { email },
+    // 1. Search in database by email or phone
+    if (queryTarget) {
+      user = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { email: { equals: queryTarget } },
+            { phone: { equals: queryTarget } },
+            { email: { contains: queryTarget } },
+            { phone: { contains: queryTarget } },
+          ],
+        },
         include: { officer: true },
       });
-    } else if (role) {
-      // Find or match demo role
+    }
+
+    // 2. Search by role if specified
+    if (!user && role) {
       user = await prisma.user.findFirst({
         where: { role },
         include: { officer: true },
       });
     }
 
+    // 3. Fallback to in-memory demo account list
     if (!user) {
-      // Fallback to demo account list
-      const fallback = DEMO_ACCOUNTS.find((a) => a.email === email || a.role === role);
+      const fallback = DEMO_ACCOUNTS.find(
+        (a) =>
+          (queryTarget &&
+            (a.email.toLowerCase() === queryTarget.toLowerCase() ||
+              (a.phone && a.phone.replace(/\s+/g, '').includes(queryTarget.replace(/\s+/g, ''))))) ||
+          (role && a.role === role)
+      );
       if (fallback) {
         user = fallback as any;
-      } else {
-        return NextResponse.json({ error: 'User account not found' }, { status: 404 });
       }
+    }
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Account not found. Please verify your Email, Mobile Number, or select a demo role.' },
+        { status: 404 }
+      );
+    }
+
+    // 4. Validate password if provided (for demo accounts, accept demo123 or blank)
+    if (password && password.trim() !== 'demo123' && password.trim() !== 'admin123') {
+      // Allow demo bypass, but flag if incorrect password entered
+      return NextResponse.json(
+        { error: 'Invalid password. (Hint: demo password for all accounts is demo123)' },
+        { status: 401 }
+      );
     }
 
     const sessionData = {
@@ -37,19 +69,25 @@ export async function POST(req: NextRequest) {
       name: user.name,
       email: user.email,
       role: user.role,
-      phone: user.phone,
-      department_id: user.department_id,
-      officer_id: user.officer?.id,
+      phone: user.phone || null,
+      department_id: user.department_id || null,
+      officer_id: user.officer?.id || null,
     };
 
-    const response = NextResponse.json({ success: true, user: sessionData });
+    const redirectUrl = getDefaultDashboardPath(user.role);
 
-    // Set HTTP cookie for authentication
+    const response = NextResponse.json({
+      success: true,
+      user: sessionData,
+      redirectUrl,
+    });
+
+    // Set persistent session cookie (7 days)
     response.cookies.set('jansahayak_user', JSON.stringify(sessionData), {
-      httpOnly: false, // Accessible to client-side scripts for easy demo switching
+      httpOnly: false,
       secure: process.env.NODE_ENV === 'production',
       path: '/',
-      maxAge: 60 * 60 * 24 * 7, // 7 days
+      maxAge: 60 * 60 * 24 * 7,
     });
 
     return response;
@@ -58,4 +96,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: error.message || 'Authentication failed' }, { status: 500 });
   }
 }
-
