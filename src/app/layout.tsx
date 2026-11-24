@@ -4,6 +4,7 @@ import { AuthProvider } from '@/context/AuthContext';
 import { LanguageProvider } from '@/context/LanguageContext';
 import RoleSwitcherBar from '@/components/RoleSwitcherBar';
 import Navbar from '@/components/Navbar';
+import FloatingChatbotWidget from '@/components/FloatingChatbotWidget';
 
 export const metadata: Metadata = {
   title: 'JanSahayak AI — Multilingual Municipal Grievance Redressal System',
@@ -23,6 +24,7 @@ export default function RootLayout({
             <RoleSwitcherBar />
             <Navbar />
             <main className="flex-1">{children}</main>
+            <FloatingChatbotWidget />
             <footer className="bg-slate-900 text-slate-400 text-xs py-8 border-t border-slate-800">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col md:flex-row items-center justify-between gap-4">
                 <div>

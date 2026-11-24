@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -20,6 +21,8 @@ import {
   BookOpen,
   Users,
   Search,
+  Bot,
+  MessageSquare,
 } from 'lucide-react';
 
 interface Department {
@@ -353,6 +356,18 @@ function SubmitComplaintForm() {
         <p className="text-xs sm:text-sm text-slate-600 mt-1">
           &ldquo;AI recommends and records; authorised municipal personnel inspect, approve, and resolve.&rdquo;
         </p>
+
+        {/* AI Chatbot Shortcut Pill */}
+        <div className="pt-2">
+          <Link
+            href="/citizen/chat"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 text-white font-bold text-xs shadow-xs hover:shadow-md transition hover:scale-[1.01]"
+          >
+            <Bot className="w-4 h-4 text-emerald-200" />
+            <span>Prefer voice or natural chat? Try the JanSahayak AI Chatbot</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
       </div>
 
       {/* Quick Prefill Bar for Evaluator Testing */}

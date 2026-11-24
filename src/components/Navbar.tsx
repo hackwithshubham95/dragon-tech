@@ -22,6 +22,7 @@ import {
   Menu,
   X,
   LogIn,
+  Bot,
 } from 'lucide-react';
 
 export default function Navbar() {
@@ -94,6 +95,17 @@ export default function Navbar() {
             {/* Citizen Specific Links */}
             {(role === 'CITIZEN' || role === 'ADMIN') && (
               <>
+                <Link
+                  href="/citizen/chat"
+                  className={`px-3 py-1.5 rounded-md transition flex items-center gap-1.5 ${
+                    pathname === '/citizen/chat'
+                      ? 'text-emerald-700 bg-emerald-50 font-bold border border-emerald-200'
+                      : 'text-emerald-800 bg-emerald-50/60 hover:bg-emerald-100/70 font-semibold border border-emerald-200/60'
+                  }`}
+                >
+                  <Bot className="w-4 h-4 text-emerald-600" />
+                  <span>AI Chatbot (संभाषण)</span>
+                </Link>
                 <Link
                   href="/citizen/new"
                   className={`px-3 py-1.5 rounded-md transition flex items-center gap-1.5 ${
@@ -280,6 +292,15 @@ export default function Navbar() {
           >
             <span>Login / प्रवेश (User & Admin)</span>
             <LogIn className="w-4 h-4" />
+          </Link>
+
+          <Link
+            href="/citizen/chat"
+            onClick={() => setMobileMenuOpen(false)}
+            className="block px-3 py-2 rounded-md text-sm font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 flex items-center justify-between"
+          >
+            <span>💬 AI Chatbot (संभाषण सहाय्यक)</span>
+            <Bot className="w-4 h-4 text-emerald-600" />
           </Link>
 
           <Link
