@@ -1,7 +1,10 @@
-// JanSahayak AI - Conversational Intake & Multi-Turn Citizen Chatbot API
+// JanSahayak AI - Conversational Intake, Knowledge Base & Multi-Turn Citizen Chatbot API
 // Handles Voice & Text input in Marathi, Hindi, and English.
-// Performs intent detection: Grievance Lodging, Token Tracking, or Civic Inquiries.
-// Extracts structured payload and enforces Citizen Confirmation Gate before submission.
+// Performs intent detection:
+// 1. Grievance Token Status Tracking
+// 2. Comprehensive Website & System Knowledge Base (Agents, SLAs, Roles, 19 States, Observability, Helplines)
+// 3. General Greetings & FAQs
+// 4. Conversational Civic Grievance Intake with Citizen Confirmation Gate
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
@@ -10,6 +13,280 @@ import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
+}
+
+// ---------------------------------------------------------------------------
+// JANSAHAYAK SYSTEM KNOWLEDGE BASE
+// ---------------------------------------------------------------------------
+function getWebsiteKnowledgeResponse(
+  query: string,
+  language: string
+): { reply: string; quickReplies: string[] } | null {
+  const lower = query.toLowerCase();
+
+  // TOPIC 1: About Website / Portal Overview
+  const isAboutWebsite =
+    /(?:website|वेबसाईट|पोर्टल|portal|jansahayak|जनसहाय्यक|हे काय आहे|काय आहे ही|about|system overview|कशासाठी आहे)/i.test(
+      lower
+    ) && /(?:काय|बद्दल|माहिती|सांगा|about|what|how|purpose|उद्दिष्ट|विस्तार)/i.test(lower);
+
+  if (isAboutWebsite) {
+    if (language === 'hi') {
+      return {
+        reply:
+          `🏛️ **जनसहाय्यक AI (JanSahayak AI)** महाराष्ट्र के नगर निकायों के लिए एक **मल्टीलिंगुअल म्युनिसिपल ग्रीवेंस रिड्रेसल प्लेटफॉर्म** है।\n\n` +
+          `**मुख्य सिद्धांत:**\n` +
+          `> *"AI सिफारिश करता है, समन्वय साधता है और रिकॉर्ड करता है; अधिकृत नगर पालिका अधिकारी जमीनी निरीक्षण, अनुमोदन, कार्य और सत्यापन करके निवारण करते हैं।"*\n\n` +
+          `**मुख्य सुविधाएं:**\n` +
+          `• **आवाज व टेक्स्ट आधारित शिकायत:** मराठी, हिंदी व अंग्रेजी में बोलकर या लिखकर शिकायत दर्ज करें।\n` +
+          `• **स्वायत्त मल्टी-एजेंट आर्किटेक्चर:** Intake, Safety Gate (Agent 2), RAG Precedents (Agent 3).\n` +
+          `• **पारदर्शी डिसीजन ट्रेस:** हर फैसले का लाइव ऑडिट ट्रेल उपलब्ध है।\n` +
+          `• **7 नगर पालिका भूमिकाएं:** नागरिक, सीएफसी क्लर्क, डेस्क ऑपरेटर, सुपरवाइजर, फील्ड ऑफिसर, सीनियर ऑफिसर, एडमिन।`,
+        quickReplies: ['Agent 2 और 3 क्या करते हैं?', 'शिकायत दर्ज करें', 'निवारण प्रक्रिया क्या है?', 'हेल्पलाइन नंबर'],
+      };
+    } else if (language === 'en') {
+      return {
+        reply:
+          `🏛️ **JanSahayak AI** is a production-grade municipal grievance redressal system for Maharashtra Urban Local Bodies under the **Maharashtra Right to Public Services Act** (*नागरी सनद*).\n\n` +
+          `**Core Architectural Principle:**\n` +
+          `> *"AI recommends, coordinates, and records; authorised municipal personnel inspect, approve, perform, verify, and close."*\n\n` +
+          `**Core System Capabilities:**\n` +
+          `• **Multilingual Voice/Text Intake:** Speak or type in Marathi, Hindi, or English.\n` +
+          `• **Autonomous Multi-Agent Architecture:** Agent 1 (Intake), Agent 2 (Safety Master Gate), Agent 3 (RAG Case Memory).\n` +
+          `• **Statutory 19-State Machine:** Guarantees verified ground inspection before any ticket can be closed.\n` +
+          `• **Live Observability & Decision Trace:** Public masked audit trail (` +
+          '`/trace`' +
+          `) with complete Chain of Thought.`,
+        quickReplies: ['What do Agent 2 & 3 do?', 'How does redressal work?', 'Resolution SLAs', 'Contact Helpline'],
+      };
+    } else {
+      // Marathi default
+      return {
+        reply:
+          `🏛️ **जनसहाय्यक AI (JanSahayak AI)** हे महाराष्ट्र शासनाच्या **लोकसेवा हक्क अधिनियम** आणि नागरी सनदेवर (Citizen Charter) आधारित **अत्याधुनिक नागरी तक्रार निवारण व्यासपीठ** आहे.\n\n` +
+          `**मुख्य घटनात्मक तत्त्व:**\n` +
+          `> *"AI शिफारस करतो, समन्वय साधतो आणि नोंदी ठेवतो; अधिकृत महापालिका अधिकारी प्रत्यक्ष स्थळ पाहणी करतात, मंजुरी देतात, काम पूर्ण करतात आणि पडताळणी करून तक्रार बंद करतात."*\n\n` +
+          `**प्रमुख वैशिष्ट्ये:**\n` +
+          `• **आवाज व मजकूर तक्रार नोंदणी:** मराठी, हिंदी व इंग्रजीत बोलून किंवा लिहून तक्रार दाखल करता येते.\n` +
+          `• **स्वायत्त मल्टि-एजंट सिस्टीम:** Agent 1 (Intake), Agent 2 (Safety Gate), Agent 3 (RAG Memory).\n` +
+          `• **पारदर्शक निर्णय ट्रेस:** प्रत्येक तक्रारीचा संपूर्ण ऑडिट ट्रेल थेट **[Live Trace Hub (/trace)](/trace)** वर पाहता येतो.\n` +
+          `• **७ महापालिका पोर्टल्स:** नागरिक, CFC कारकून, तक्रार कक्ष, विभाग प्रमुख, कनिष्ठ अभियंता, अतिरिक्त आयुक्त व प्रशासक.`,
+        quickReplies: ['Agent 2 आणि 3 काय काम करतात?', 'नवीन तक्रार नोंदवा', 'तक्रार प्रक्रिया सांगा', 'हेल्पलाइन नंबर काय आहे?'],
+      };
+    }
+  }
+
+  // TOPIC 2: About Agent 2 and Agent 3
+  const isAboutAgents =
+    /(?:agent 2|agent 3|agent2|agent3|एजंट २|एजंट ३|multi.?agent|policy agent|rag agent|safety agent|एजंट काय|एजंट्स|agents work)/i.test(
+      lower
+    );
+
+  if (isAboutAgents) {
+    if (language === 'hi') {
+      return {
+        reply:
+          `🤖 **जनसहाय्यक मल्टी-एजेंट सिस्टम (Agent 2 व Agent 3):**\n\n` +
+          `**१. Agent 2: Safety & Policy Agent (मास्टर गेटकीपर):**\n` +
+          `• **Source of Truth:** आधिकारिक 30 श्रेणियों (` +
+          '`grievance_category_master`' +
+          `) से सीधे नियम जांचता है।\n` +
+          `• **Whistleblower Shield:** भ्रष्टाचार या संवेदनशील मामलों में नागरिक की पहचान सुरक्षित रखता है (` +
+          '`R**** P****`' +
+          `)।\n` +
+          `• **Zero-Compromise Rule:** संवेदनशील शिकायतें कभी भी AI द्वारा अपने-आप बंद नहीं की जा सकतीं। वे वरिष्ठ अधिकारी के पास जाती हैं।\n\n` +
+          `**२. Agent 3: Case Memory & Semantic RAG Agent:**\n` +
+          `• **800 ऐतिहासिक मामले:** डेटाबेस की 800 पुरानी शिकायतों को स्कैन करके Top 3 समान मिसालें (Precedents) खोजता है।\n` +
+          `• **Time Intelligence:** पुरानी शिकायतों पर क्या कार्रवाई हुई थी और कितने घंटे लगे थे, यह फील्ड ऑफिसर को सपोर्टिंग एविडेंस के रूप में दिखाता है।\n\n` +
+          `👉 आप इन्हें **[Agent 2 & 3 Studio (/agents)](/agents)** पर लाइव टेस्ट कर सकते हैं!`,
+        quickReplies: ['Agent Studio खोलें', 'निवारण प्रक्रिया क्या है?', 'शिकायत दर्ज करें'],
+      };
+    } else if (language === 'en') {
+      return {
+        reply:
+          `🤖 **JanSahayak Multi-Agent Intelligence (Agent 2 & Agent 3):**\n\n` +
+          `**1. Agent 2: Safety & Policy Agent (Master Gatekeeper):**\n` +
+          `• **Runtime Source of Truth:** Enforces statutory rules dynamically from ` +
+          '`grievance_category_master.csv`' +
+          ` (30 categories).\n` +
+          `• **Whistleblower Shield:** Sanitizes complainant PII (` +
+          '`R**** P****`' +
+          `) for sensitive vigilance cases.\n` +
+          `• **Zero-Compromise Safety Rule:** Sensitive cases (bribery, harassment, hazardous dumping) can NEVER be auto-resolved; routes to ` +
+          '`HUMAN_REVIEW_REQUIRED`' +
+          ` requiring Senior Officer sign-off.\n\n` +
+          `**2. Agent 3: Case Memory & Semantic RAG Agent:**\n` +
+          `• **800 Historical Records:** Queries the ` +
+          '`mock_grievance_history`' +
+          ` corpus in real-time.\n` +
+          `• **Precedent Intelligence:** Retrieves Top-3 matching precedents with similarity scores, previous field actions, and resolution hours as supporting evidence.\n\n` +
+          `👉 Test them interactively at the **[Agent 2 & 3 Studio (/agents)](/agents)**!`,
+        quickReplies: ['Open Agent Studio (/agents)', 'View Live Trace (/trace)', 'Lodge a Complaint'],
+      };
+    } else {
+      return {
+        reply:
+          `🤖 **जनसहाय्यक मल्टि-एजंट सिस्टीम मधील Agent 2 आणि Agent 3 ची माहिती:**\n\n` +
+          `**१. Agent 2: Safety & Policy Agent (मास्टर गेटकीपर):**\n` +
+          `• **Source of Truth:** ३० अधिकृत कॅटेगरीजमधून (` +
+          '`grievance_category_master`' +
+          `) थेट नियम तपासतो.\n` +
+          `• **Whistleblower Shield:** लाचखोरी किंवा संवेदनशील प्रकरणात नागरिकाचे नाव/फोन सुरक्षित ठेवतो (` +
+          '`R**** P****`' +
+          `).\n` +
+          `• **Zero-Compromise Safety Rule:** संवेदनशील तक्रारी **कधीही AI आपोआप बंद करू शकत नाही (` +
+          '`auto_resolution_allowed: false`' +
+          `)**. अशा केसेस थेट वरिष्ठ अधिकाऱ्याकडे (Senior Officer) मानवी पुनरावलोकनासाठी पाठवल्या जातात.\n\n` +
+          `**२. Agent 3: Case Memory & Semantic RAG Agent:**\n` +
+          `• **ऐतिहासिक दफ्तर:** डेटाबेसमधील **८०० ऐतिहासिक तक्रारी** स्कॅन करतो.\n` +
+          `• **Top 3 दाखले (Precedents):** नवीन तक्रारीशी जुळणाऱ्या ३ जुन्या केसेस, त्यावर झालेली कारवाई आणि सरासरी किती तास लागले होते, हे शोधून अधिकाऱ्याला दाखवतो.\n\n` +
+          `👉 आपण हे दोन्ही एजंट्स थेट **[Agent 2 & 3 Studio (/agents)](/agents)** वर लाईव्ह टेस्ट करू शकता!`,
+        quickReplies: ['Agent Studio उघडा (/agents)', 'Live Trace तपासा (/trace)', 'नवीन तक्रार नोंदवा'],
+      };
+    }
+  }
+
+  // TOPIC 3: Grievance Redressal Lifecycle & 19 States
+  const isAboutProcess =
+    /(?:प्रक्रिया|process|stages|workflow|कशी सोडवली|काय होते|19 state|पायऱ्या|lifecycle|स्टेप्स|steps)/i.test(
+      lower
+    ) && /(?:तक्रार|काम|निवारण|कशी|सांगा|how|redressal)/i.test(lower);
+
+  if (isAboutProcess) {
+    if (language === 'hi') {
+      return {
+        reply:
+          `🔄 **नगर पालिका 8-चरणीय आधिकारिक निवारण प्रक्रिया (19 State Lifecycle):**\n\n` +
+          `१. **नागरिक पंजीकरण (Intake):** आवाज/टेक्स्ट द्वारा शिकायत दर्ज व सत्यापन ड्राफ्ट पुष्टिकरण।\n` +
+          `२. **शिकायत डेस्क (Triage):** केंद्रीय ऑपरेटर द्वारा वर्गीकरण।\n` +
+          `३. **विभाग प्रमुख आवंटन (Supervisor Assignment):** कनिष्ठ अभियंता को आवंटन।\n` +
+          `४. **फील्ड निरीक्षण (Field Inspection):** स्थल पर जाकर भौतिक जांच व लागत अनुमान।\n` +
+          `५. **अनुमोदन गेट (Approval Gate):** यदि लागत ₹25,000 से अधिक है, तो वरिष्ठ आयुक्त की मंजूरी।\n` +
+          `६. **कार्य आदेश (Work Order):** प्रभाग दल अथवा ठेकेदार द्वारा मरम्मत कार्य।\n` +
+          `७. **सत्यापन (Verification):** 'Before & After' फोटो साक्ष्य के साथ कार्य पूर्णता रिपोर्ट।\n` +
+          `८. **नागरिक सूचना व बंद (Closure):** नागरिक को सूचना प्रेषित और ऑडिट लॉग में सुरक्षित बंदी।`,
+        quickReplies: ['SLA समय सीमा क्या है?', 'शिकायत दर्ज करें', 'Live Trace देखें'],
+      };
+    } else {
+      return {
+        reply:
+          `🔄 **तक्रार निवारणाची ८-टप्प्यांची अधिकृत नागरी सनद प्रक्रिया:**\n\n` +
+          `१. **नागरिक नोंदणी (Citizen Intake):** आवाज/मजकुराद्वारे नोंदणी व पुष्टीकरण (Confirmation Gate).\n` +
+          `२. **तक्रार कक्ष (Grievance Desk):** केंद्रीय डेस्कद्वारे वर्गीकरण व तपासणी.\n` +
+          `३. **विभाग प्रमुख वाटप (Supervisor Allocation):** संबंधित कनिष्ठ अभियंता/स्वच्छता निरीक्षकाकडे सोपवणे.\n` +
+          `४. **स्थळ पाहणी (Field Inspection):** अभियंत्याकडून प्रत्यक्ष जागेवर जाऊन चेकलिस्ट, फोटो व खर्चाचा अंदाज भरणे.\n` +
+          `५. **मंजुरी गेट (Approval Gate):** खर्च ₹२५,००० पेक्षा जास्त असल्यास वरिष्ठ आयुक्तांची डिजिटल मंजुरी.\n` +
+          `६. **काम सुरू (Work Order Issued):** प्रभाग पथक किंवा कंत्राटदाराद्वारे प्रत्यक्ष दुरुस्ती.\n` +
+          `७. **पडताळणी (Engineer Verification):** काम पूर्ण झाल्याचा 'Before & After' फोटोसह अहवाल.\n` +
+          `८. **नागरिक सूचना व बंद (Closure):** नागरिकाला एसएमएस सूचना व ७२ तासांत अंतिम बंद.`,
+        quickReplies: ['निवारण कालमर्यादा (SLA) काय आहे?', 'नवीन तक्रार नोंदवा', 'Live Trace तपासा'],
+      };
+    }
+  }
+
+  // TOPIC 4: Resolution SLAs & Deadlines
+  const isAboutSLA =
+    /(?:sla|वेळ|दिवस|किती वेळ|किती दिवस|deadline|duration|hours|तास|काळ|मुदत)/i.test(lower) &&
+    /(?:निवारण|तक्रार|कचरा|पाणी|खड्डा|लाईट|वेळ|होते|लागतो|how long)/i.test(lower);
+
+  if (isAboutSLA) {
+    return {
+      reply:
+        `⏱️ **महाराष्ट्र नागरी सनद — तक्रार निवारण अधिकृत कालमर्यादा (Charter SLAs):**\n\n` +
+        `• **कचरा उचलला नाही (Missed Waste):** **२४ तास** (SLA: 24h)\n` +
+        `• **पिण्याच्या पाण्याची मुख्य गळती (Main Leak):** **१२ तास** (SLA: 12h)\n` +
+        `• **उघड्यावर कचरा/डम्पिंग (Open Dumping):** **३६ तास** (SLA: 36h)\n` +
+        `• **पथदिवे बंद (Streetlights):** **४८ तास** (SLA: 48h)\n` +
+        `• **गटार तुंबणे (Drainage Blockage):** **१८ ते २४ तास**\n` +
+        `• **रस्त्यावरील खड्डे दुरुस्ती (Potholes):** **७२ तास**\n` +
+        `• **विजेची जिवंत तार (Electrical Hazard):** **४ तास (तातडीची आणीबाणी)**\n\n` +
+        `⚡ **७५% थ्रेशोल्ड नियम:** जर दिलेल्या वेळेपैकी **७५% वेळ संपला** आणि तक्रार सुटली नाही, तर सिस्टीम डॅशबोर्डवर तात्काळ **HIGH RISK ALERT** देऊन ती केस वरिष्ठ अधिकाऱ्याकडे पाठवते.`,
+      quickReplies: ['Agent 2 आणि 3 काय करतात?', 'नवीन तक्रार नोंदवा', 'हेल्पलाइन नंबर'],
+    };
+  }
+
+  // TOPIC 5: Anti-Corruption / Bribery / Sensitive Whistleblower
+  const isAboutCorruption =
+    /(?:लाच|भ्रष्टाचार|गोपनीय|whistleblower|bribe|corruption|identity protection|गोपनीयता|सुरक्षित|पैसे मागितले|हप्ता)/i.test(
+      lower
+    );
+
+  if (isAboutCorruption) {
+    return {
+      reply:
+        `🛡️ **लाचखोरी व भ्रष्टाचाराची तक्रार (Whistleblower Protection Gate):**\n\n` +
+        `जर कोणत्याही कर्मचाऱ्याने/अधिकाऱ्याने लाचेची मागणी केली असेल किंवा अवैध काम सुरू असेल:\n` +
+        `१. **Whistleblower Shield:** सिस्टीम तक्रारदाराची ओळख (नाव, फोन, ईमेल) पूर्णपणे गोपनीय ठेवते (` +
+        '`R**** P****`' +
+        `).\n` +
+        `२. **Zero Auto-Close Rule:** AI ला किंवा कनिष्ठ कर्मचाऱ्यांना ही तक्रार परस्पर बंद करण्याचे अधिकार नाहीत.\n` +
+        `३. **वरिष्ठ चौकशी:** ही तक्रार थेट **अतिरिक्त महापालिका आयुक्त (Senior Officer)** यांच्या वैयक्तिक डॅशबोर्डवर जाते व प्रत्यक्ष पंचनाम्याशिवाय बंद करता येत नाही.`,
+      quickReplies: ['संवेदनशील तक्रार दाखल करा', 'Agent 2 चे नियम पहा', 'मुख्य पोर्टल'],
+    };
+  }
+
+  // TOPIC 6: Decision Trace & Observability
+  const isAboutTrace = /(?:trace|ट्रेस|chain of thought|cot|पारदर्शकता|observability|ऑडिट|audit)/i.test(lower);
+
+  if (isAboutTrace) {
+    return {
+      reply:
+        `🔍 **Decision Trace (पारदर्शक निर्णय माग):**\n\n` +
+        `जनसहाय्यक AI मध्ये प्रत्येक तक्रारीचा एक **लाईव्ह डिसिजन ट्रेस** तयार होतो:\n` +
+        `• **AI Confidence Score:** तक्रार समजण्याचा अचूक स्कोअर (उदा. 0.94).\n` +
+        `• **Policy Rule:** ३० अधिकृत नियमांपैकी कोणत्या नियमानुसार विभाग व SLA ठरवला.\n` +
+        `• **RAG Memory:** मागील ८०० केसेसमधून कोणते ३ दाखले वापरले.\n` +
+        `• **Field Inspection Log:** कोणत्या अभियंत्याने कधी स्थळ पाहणी केली व काय शेरा मारला.\n\n` +
+        `👉 आपण **[Live Trace Hub (/trace)](/trace)** वर जाऊन कोणत्याही तक्रारीचा पारदर्शक प्रवास तपासू शकता!`,
+      quickReplies: ['Live Trace Hub उघडा', 'Agent 2 & 3 Studio', 'नवीन तक्रार नोंदवा'],
+    };
+  }
+
+  // TOPIC 7: Helpline & Contact Details
+  const isAboutContact = /(?:helpline|हेल्पलाइन|संपर्क|contact|phone|toll free|नंबर|कॉल|फोन)/i.test(lower);
+
+  if (isAboutContact) {
+    return {
+      reply:
+        `📞 **महापालिका २४x७ आपत्कालीन संपर्क व हेल्पलाईन:**\n\n` +
+        `• **टोल-फ्री नागरिक हेल्पलाईन:** ` +
+        '`1800-120-8040`' +
+        ` (२४ तास विनामूल्य)\n` +
+        `• **आपत्कालीन नियंत्रण कक्ष (पाणी/कचरा):** ` +
+        '`0240-2331122`' +
+        `\n` +
+        `• **नागरी आपत्ती व्यवस्थापन कक्ष:** ` +
+        '`1077`' +
+        `\n` +
+        `• **वेब पोर्टल:** [http://localhost:3000](http://localhost:3000)\n` +
+        `• **पत्ता:** छत्रपती संभाजीनगर / पुणे विभाग (नांदेड प्रभाग क्षेत्र)`,
+      quickReplies: ['नवीन तक्रार नोंदवा', 'माझी तक्रार तपासा', 'मुख्य पोर्टल'],
+    };
+  }
+
+  // TOPIC 8: HackFusion 4.0 Context
+  const isAboutHackFusion = /(?:hackfusion|hackathon|हॅकाथॉन|problem statement|स्पर्धा)/i.test(lower);
+
+  if (isAboutHackFusion) {
+    return {
+      reply:
+        `🏆 **HackFusion 4.0 राष्ट्रीय हॅकाथॉन संदर्भ:**\n\n` +
+        `हे व्यासपीठ **HackFusion 4.0** च्या *Autonomous, Proactive, Multi-Agent Grievance Redressal Ecosystem* या समस्येसाठी विकसित केले आहे.\n\n` +
+        `**पूर्तता केलेले निकष:**\n` +
+        `• **Category Master Source of Truth:** ३० अधिकृत नियमांवर आधारित.\n` +
+        `• **RAG Memory:** ८०० ऐतिहासिक तक्रारींमधून Precedent शोधणारा Agent 3.\n` +
+        `• **Safety Policy Gate:** संवेदनशील केसेस आपोआप बंद न करणारा Agent 2.\n` +
+        `• **Root Incident Duplicate Clustering:** ` +
+        '`INC-1001`' +
+        ` क्लस्टरिंग.\n` +
+        `• **Mandatory Live Traceability:** थेट ` +
+        '`/trace`' +
+        ` डॅशबोर्ड उपलब्ध.`,
+      quickReplies: ['Agent Studio उघडा', 'Live Trace तपासा', 'मुख्य पोर्टल'],
+    };
+  }
+
+  return null;
 }
 
 export async function POST(req: NextRequest) {
@@ -29,8 +306,9 @@ export async function POST(req: NextRequest) {
 
     const lower = trimmed.toLowerCase();
 
-    // 1. INTENT A: Grievance Token Status Tracking
-    // Checks for token patterns like MH-MC-2026-XXXXX, GRV-XXXXX, or tracking phrases
+    // -------------------------------------------------------------
+    // INTENT 1: Grievance Token Status Tracking
+    // -------------------------------------------------------------
     const tokenMatch = trimmed.match(/(?:MH-MC-\d{4}-[A-Za-z0-9-]+|GRV-\d{5})/i);
     const isTrackIntent =
       tokenMatch ||
@@ -130,30 +408,46 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2. INTENT B: General Greetings & FAQs
+    // -------------------------------------------------------------
+    // INTENT 2: Website & Municipal Knowledge Base (Q&A)
+    // -------------------------------------------------------------
+    const knowledgeResult = getWebsiteKnowledgeResponse(trimmed, language);
+    if (knowledgeResult) {
+      return NextResponse.json({
+        reply: knowledgeResult.reply,
+        intent: 'WEBSITE_KNOWLEDGE',
+        quickReplies: knowledgeResult.quickReplies,
+      });
+    }
+
+    // -------------------------------------------------------------
+    // INTENT 3: General Greetings & Welcomes
+    // -------------------------------------------------------------
     const isGreeting = /^(?:hello|hi|hey|namaste|नमस्कार|प्रणाम|good morning|help|मदत)\b/i.test(trimmed);
     if (isGreeting && trimmed.split(/\s+/).length <= 3) {
       const greetingReply =
         language === 'hi'
-          ? 'नमस्ते! मैं **जनसहाय्यक AI** हूँ। 🏛️\n\nआप अपनी नागरिक समस्या (जैसे कचरा, पानी की आपूर्ति, सड़क पर गड्ढे, स्ट्रीटलाइट) यहाँ बोलकर या लिखकर बता सकते हैं।\n\nआप नीचे दिए गए विकल्पों में से चुन सकते हैं या अपनी शिकायत विस्तार से लिख सकते हैं:'
+          ? 'नमस्ते! मैं **जनसहाय्यक AI** हूँ। 🏛️\n\nआप अपनी नागरिक समस्या (कचरा, पानी की आपूर्ति, सड़क पर गड्ढे, स्ट्रीटलाइट) यहाँ बोलकर या लिखकर बता सकते हैं, या इस वेबसाइट और मल्टी-एजेंट सिस्टम के बारे में कोई भी प्रश्न पूछ सकते हैं।'
           : language === 'en'
-          ? 'Hello! I am **JanSahayak AI Assistant**. 🏛️\n\nYou can lodge any municipal civic grievance (Solid Waste, Water Supply, PWD Roads, Streetlights, Sanitation) by voice or text in Marathi, Hindi, or English.\n\nHow can I help you today?'
-          : 'नमस्कार! मी **जनसहाय्यक AI** सहाय्यक आहे. 🏛️\n\nआपण आपल्या वॉर्ड किंवा प्रभागातील नागरी समस्या (घनकचरा, पाणीपुरवठा, रस्त्यावरील खड्डे, पथदिवे, गटार) मराठीत बोलून किंवा टाईप करून सांगू शकता.\n\nमी त्वरित आपले निवेदन तयार करून संबंधित विभागाकडे दाखल करण्यात मदत करेन. सांगा, काय अडचण आहे?';
+          ? 'Hello! I am **JanSahayak AI Assistant**. 🏛️\n\nYou can lodge any municipal civic grievance by voice or text, or ask me anything about JanSahayak AI, our Agent 2 & Agent 3 architecture, or municipal redressal rules.'
+          : 'नमस्कार! मी **जनसहाय्यक AI** सहाय्यक आहे. 🏛️\n\nआपण आपल्या वॉर्डातील नागरी समस्या (घनकचरा, पाणीपुरवठा, खड्डे, पथदिवे, गटार) बोलून किंवा टाईप करून सांगू शकता, किंवा **या संपूर्ण वेबसाईट व मल्टि-एजंट सिस्टीमबद्दल** कोणताही प्रश्न विचारू शकता!';
 
       return NextResponse.json({
         reply: greetingReply,
         intent: 'GREETING',
         quickReplies: [
-          language === 'en' ? 'Garbage not collected' : 'कचरा उचलला नाही',
-          language === 'en' ? 'Water supply leakage' : 'पिण्याच्या पाण्याची गळती',
-          language === 'en' ? 'Road pothole repair' : 'रस्त्यावर मोठा खड्डा',
-          language === 'en' ? 'Track existing token' : 'माझी तक्रार तपासा',
+          language === 'en' ? 'What is JanSahayak AI?' : '🏛️ ही वेबसाईट काय आहे?',
+          language === 'en' ? 'What do Agent 2 & 3 do?' : '🤖 Agent 2 व 3 काय काम करतात?',
+          language === 'en' ? 'Garbage not collected' : '🗑️ कचरा उचलला नाही',
+          language === 'en' ? 'Water supply leakage' : '💧 पाण्याची गळती',
+          language === 'en' ? 'Track existing token' : '🔍 माझी तक्रार तपासा',
         ],
       });
     }
 
-    // 3. INTENT C: Conversational Civic Grievance Intake
-    // Combines previous conversational context if available to resolve missing location/details
+    // -------------------------------------------------------------
+    // INTENT 4: Conversational Civic Grievance Intake
+    // -------------------------------------------------------------
     let fullContextText = trimmed;
     if (conversationHistory.length > 0) {
       const recentUserMessages = conversationHistory
@@ -175,12 +469,10 @@ export async function POST(req: NextRequest) {
     const { intake, policy, similarHistoricalCases, duplicateAnalysis } = analysisPackage;
     const slaDays = Math.max(1, Math.ceil((policy.default_sla_hours || 48) / 24));
 
-    // Check if the citizen's complaint has enough detail or if clarification is needed
     const hasMissingLocation =
       intake.location_text.includes('Not specified') ||
       intake.missing_details.some((m) => m.toLowerCase().includes('landmark') || m.toLowerCase().includes('ward'));
 
-    // Construct empathetic natural response
     let botReply = '';
     if (language === 'hi') {
       botReply = `मैंने आपकी समस्या का विश्लेषण कर लिया है। ✅\n\n` +
@@ -210,7 +502,6 @@ export async function POST(req: NextRequest) {
       botReply += `\n\n💡 *टीप: ${intake.clarification_questions[0]}*`;
     }
 
-    // Structured Draft Payload ready for the interactive Citizen Confirmation Gate
     const structuredDraft = {
       category: intake.category,
       subcategory: intake.subcategory,

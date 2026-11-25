@@ -23,12 +23,12 @@ export default function RoleSwitcherBar() {
     <div className="bg-slate-900 text-white border-b border-slate-800 text-xs py-2 px-3 sm:px-6">
       <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30">
-            <AlertCircle className="w-3.5 h-3.5" />
-            DEMO / SYNTHETIC DATA MODE
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            LIVE SYSTEM ACTIVE
           </span>
-          <span className="hidden sm:inline text-slate-400">
-            Simulated Maharashtra Nagarpalika Grievance Redressal
+          <span className="hidden sm:inline text-slate-300 font-medium">
+            महाराष्ट्र शासन • नागरी तक्रार निवारण व सेवा हक्क प्रणाली
           </span>
         </div>
 

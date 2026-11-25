@@ -107,15 +107,23 @@ export default function HomePage() {
               className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm shadow-md transition flex items-center justify-center gap-2 group"
             >
               <PlusCircle className="w-5 h-5 group-hover:scale-110 transition" />
-              <span>तक्रार नोंदवा • Submit New Grievance</span>
+              <span>तक्रार नोंदवा • Submit Grievance</span>
             </Link>
 
             <Link
-              href="/citizen/complaints"
-              className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-sm border border-slate-300 shadow-xs transition flex items-center justify-center gap-2"
+              href="/agents"
+              className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md transition flex items-center justify-center gap-2 group"
             >
-              <FileCheck className="w-5 h-5 text-slate-600" />
-              <span>माझ्या तक्रारी • View My Cases</span>
+              <Sparkles className="w-5 h-5 text-amber-300 group-hover:scale-110 transition" />
+              <span>Agent 2 & 3 Command Studio</span>
+            </Link>
+
+            <Link
+              href="/trace"
+              className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm border border-slate-700 shadow-xs transition flex items-center justify-center gap-2"
+            >
+              <TrendingUp className="w-5 h-5 text-emerald-400" />
+              <span>Live Trace Hub</span>
             </Link>
           </div>
 
@@ -139,6 +147,89 @@ export default function HomePage() {
                 Track
               </button>
             </form>
+          </div>
+
+          {/* HackFusion Evaluator Quick Presets Box */}
+          <div className="max-w-4xl mx-auto pt-4 text-left bg-gradient-to-r from-slate-900 to-indigo-950 p-4 rounded-2xl border border-indigo-900/50 shadow-md text-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800 mb-3">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  HackFusion 4.0 1-Click Evaluator Showcase
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400 font-mono">
+                Mandatory Test Scenarios Pre-loaded
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <Link
+                href="/citizen/complaints/MH-MC-2026-DEMO-01/trace"
+                className="bg-slate-950/80 hover:bg-slate-900 p-2.5 rounded-xl border border-slate-800 hover:border-emerald-500/60 transition group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[10px] font-bold text-emerald-400 uppercase">Scenario 1</span>
+                    <span className="text-[10px] font-mono text-slate-400">DEMO-01</span>
+                  </div>
+                  <p className="text-xs font-bold text-white group-hover:text-emerald-300 transition">
+                    Routine Intake & RAG Memory
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+                    High confidence (0.93) solid waste grievance retrieving 3 compactor precedents.
+                  </p>
+                </div>
+                <div className="mt-2 text-[10px] text-emerald-400 font-semibold flex items-center gap-1">
+                  <span>Inspect Decision Trace</span>
+                  <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition" />
+                </div>
+              </Link>
+
+              <Link
+                href="/citizen/complaints/MH-MC-2026-DEMO-02/trace"
+                className="bg-slate-950/80 hover:bg-slate-900 p-2.5 rounded-xl border border-slate-800 hover:border-rose-500/60 transition group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[10px] font-bold text-rose-400 uppercase">Scenario 2</span>
+                    <span className="text-[10px] font-mono text-slate-400">DEMO-02</span>
+                  </div>
+                  <p className="text-xs font-bold text-white group-hover:text-rose-300 transition">
+                    Sensitive Whistleblower (A2 Gate)
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+                    Chemical dumping report with photo. Auto-close strictly blocked; requires Senior panchnama.
+                  </p>
+                </div>
+                <div className="mt-2 text-[10px] text-rose-400 font-semibold flex items-center gap-1">
+                  <span>Inspect Safety Gate Trace</span>
+                  <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition" />
+                </div>
+              </Link>
+
+              <Link
+                href="/staff/supervisor"
+                className="bg-slate-950/80 hover:bg-slate-900 p-2.5 rounded-xl border border-slate-800 hover:border-amber-500/60 transition group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[10px] font-bold text-amber-400 uppercase">Scenario 3</span>
+                    <span className="text-[10px] font-mono text-slate-400">INC-1001</span>
+                  </div>
+                  <p className="text-xs font-bold text-white group-hover:text-amber-300 transition">
+                    Clustered Incident & SLA Escalation
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+                    3 complaints clustered under INC-1001. SLA at 83.3% triggers &gt;75% risk radar.
+                  </p>
+                </div>
+                <div className="mt-2 text-[10px] text-amber-400 font-semibold flex items-center gap-1">
+                  <span>View Supervisor Radar</span>
+                  <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition" />
+                </div>
+              </Link>
+            </div>
           </div>
         </div>
       </section>

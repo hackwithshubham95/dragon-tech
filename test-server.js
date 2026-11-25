@@ -83,6 +83,8 @@ async function run() {
     { name: 'Field Officer Portal (/staff/field-officer)', url: 'http://127.0.0.1:3000/staff/field-officer' },
     { name: 'Senior Officer Portal (/staff/senior-officer)', url: 'http://127.0.0.1:3000/staff/senior-officer' },
     { name: 'Admin Governance (/staff/admin)', url: 'http://127.0.0.1:3000/staff/admin' },
+    { name: 'Agent 2 & 3 Studio (/agents)', url: 'http://127.0.0.1:3000/agents' },
+    { name: 'Live Trace Hub (/trace)', url: 'http://127.0.0.1:3000/trace' },
     { name: 'Login Page (/login)', url: 'http://127.0.0.1:3000/login' },
     { name: 'API: Departments (/api/departments)', url: 'http://127.0.0.1:3000/api/departments' },
     { name: 'API: Complaints List (/api/complaints)', url: 'http://127.0.0.1:3000/api/complaints?limit=5' },

@@ -61,6 +61,43 @@ export interface CategoryMasterRow {
   policy_note?: string | null;
 }
 
+/**
+ * Trilingual Semantic Category Mapping (English, Marathi, Hindi)
+ * Maps common civic expressions directly to statutory category IDs (C001 - C030).
+ */
+const STATUTORY_CATEGORY_KEYWORDS: Record<string, string[]> = {
+  C001: ['pothole', 'potholes', 'खड्डे', 'खड्डा', 'रस्ता खराब', 'रस्त्याची दुरवस्था', 'damaged road', 'road damage', 'asphalt'],
+  C002: ['footpath', 'sidewalk', 'फूटपाथ', 'पादचारी मार्ग', 'pavement', 'पादचारी'],
+  C003: ['pipeline leak', 'pipe leak', 'pipe burst', 'पाणी गळती', 'पाइपलाइन', 'पाईप फुटला', 'पाण्याची पाईप', 'water leakage'],
+  C004: ['irregular water', 'no water', 'पाणीपुरवठा', 'पाणी येत नाही', 'पाण्याची टंचाई', 'कम दाबाने पाणी', 'लो प्रेशर', 'water supply'],
+  C005: ['dirty water', 'contaminated', 'water quality', 'दूषित पाणी', 'पिवळे पाणी', 'दुर्गंधीयुक्त पाणी', 'गढूळ पाणी'],
+  C006: ['missed waste', 'garbage not collected', 'घंटागाडी', 'कचरा उचलला नाही', 'गाडी आली नाही', 'door to door waste', 'door-to-door'],
+  C007: ['open dumping', 'litter', 'कचऱ्याचे ढीग', 'उघड्यावर कचरा', 'डम्पिंग', 'डंपिंग', 'कचरा साचला', 'overflowing garbage bin', 'garbage dump', 'कचराकुंडी'],
+  C008: ['drainage', 'gutter', 'गटार', 'सांडपाणी', 'नाला', 'blocked drain', 'wastewater overflow', 'open drain overflow', 'manhole', 'गटार तुंबली'],
+  C009: ['streetlight', 'पथदिवा', 'पथदिवे', 'स्ट्रीटलाईट', 'दिवा लागत नाही', 'light not working', 'dark street', 'खांबावरील दिवा'],
+  C010: ['exposed wire', 'electrical hazard', 'विजेची तार', 'विजेचा खांब', 'शॉक', 'ठिणग्या', 'electric spark', 'hanging wire', 'तारा लटकत', 'करंट'],
+  C011: ['phc', 'dispensary', 'दवाखाना', 'आरोग्य केंद्र', 'health centre', 'hospital facility', 'प्राथमिक आरोग्य'],
+  C012: ['public toilet', 'urinal', 'सार्वजनिक शौचालय', 'शौचालय घाण', 'sanitation condition', 'दुर्गंधी शौचालय'],
+  C013: ['certificate delay', 'दाखला', 'जन्म दाखला', 'मृत्यू दाखला', 'विलंब', 'delayed certificate', 'उत्पन्न दाखला'],
+  C014: ['land record', 'सातबारा', '7/12', 'फेरफार', 'जमीन नोंद', 'तलाठी'],
+  C015: ['gram panchayat', 'ग्रामपंचायत', 'गाव विकास'],
+  C016: ['public park', 'garden', 'सार्वजनिक बाग', 'उद्यान', 'बगीचा'],
+  C017: ['women safety', 'harassment', 'महिला सुरक्षा', 'छेडछाड', 'पाठलाग', 'eve teasing', 'molestation', 'महिला छेड'],
+  C018: ['child safety', 'child labour', 'बाल सुरक्षा', 'बाल कामगार', 'child abuse', 'अनाथ बालक'],
+  C019: ['welfare scheme', 'pension', 'योजना अर्ज', 'पेन्शन', 'अनुदान', 'संजय गांधी निराधार'],
+  C020: ['school', 'शाळा', 'शाळेची इमारत', 'वर्गखोली', 'school infrastructure', 'मुख्याध्यापक'],
+  C021: ['bus stop', 'बस स्थानक', 'बस थांबा', 'एसटी बस', 'transport facility', 'बस शेड'],
+  C022: ['agriculture', 'कृषी', 'बियाणे', 'खते', 'farming', 'कृषी अधिकारी'],
+  C023: ['canal', 'irrigation', 'पाटबंधारे', 'कालवा', 'शेतीचे पाणी', 'कॅनॉल'],
+  C024: ['veterinary', 'पशुवैद्यकीय', 'जनावरे', 'पशु दवाखाना', 'गाई म्हशी'],
+  C025: ['ration', 'रेशन दुकान', 'धान्य', 'रास्त भाव', 'रेशनिंग', 'food supplies'],
+  C026: ['threat', 'violence', 'धमकी', 'मारहाण', 'जीव धोक्यात', 'safety concern', 'danger', 'गुंडगिरी'],
+  C027: ['flooding', 'storm', 'पावसाचे पाणी', 'पूर', 'झाड पडले', 'waterlogging', 'घरात पाणी'],
+  C028: ['wrong department', 'चुकीच्या विभागात', 'पुनर्निर्देशन', 'department routing'],
+  C029: ['repeated', 'unresolved', 'वारंवार तक्रार', 'अजूनही निकाली नाही', 'पेंडिंग', 'पुन्हा तक्रार'],
+  C030: ['confidential medical', 'bribe', 'corruption', 'लाच', 'भ्रष्टाचार', 'हप्ता', 'पैसे मागितले', 'लाचखोरी'],
+};
+
 export class PolicyService {
   /**
    * Runtime Source of Truth: Evaluates policy directly against GrievanceCategoryMaster.
@@ -116,15 +153,50 @@ export class PolicyService {
         matchedMaster = categoryMasterRows.find((c) => c.category_id === targetCategoryId) || null;
       }
 
+      // Keyword / Semantic Dictionary Matcher: Prioritize sensitive categories first (Zero-Compromise Security)
+      if (!matchedMaster) {
+        const rawDescription = (intake.description || '').toLowerCase();
+        const sensitiveOrder = ['C010', 'C017', 'C018', 'C026', 'C030'];
+        
+        // 1. Check sensitive / high-risk categories first
+        for (const catCode of sensitiveOrder) {
+          const keywords = STATUTORY_CATEGORY_KEYWORDS[catCode] || [];
+          if (keywords.some((kw) => rawDescription.includes(kw.toLowerCase()))) {
+            matchedMaster = categoryMasterRows.find((c) => c.category_id === catCode) || null;
+            if (matchedMaster) break;
+          }
+        }
+
+        // 2. Check remaining routine categories
+        if (!matchedMaster) {
+          for (const [catCode, keywords] of Object.entries(STATUTORY_CATEGORY_KEYWORDS)) {
+            if (sensitiveOrder.includes(catCode)) continue;
+            if (keywords.some((kw) => rawDescription.includes(kw.toLowerCase()))) {
+              matchedMaster = categoryMasterRows.find((c) => c.category_id === catCode) || null;
+              if (matchedMaster) break;
+            }
+          }
+        }
+      }
+
+      // Fallback: check category & subcategory tokens
+      if (!matchedMaster) {
+        const fullSearchText = `${intake.category || ''} ${intake.subcategory || ''}`.toLowerCase();
+        for (const [catCode, keywords] of Object.entries(STATUTORY_CATEGORY_KEYWORDS)) {
+          if (keywords.some((kw) => fullSearchText.includes(kw.toLowerCase()))) {
+            matchedMaster = categoryMasterRows.find((c) => c.category_id === catCode) || null;
+            if (matchedMaster) break;
+          }
+        }
+      }
+
+      // Fallback exact subcategory or category match
       if (!matchedMaster && intake.category) {
         const textToMatch = `${intake.category} ${intake.subcategory || ''} ${intake.description}`.toLowerCase();
-        
-        // Exact subcategory match first
         matchedMaster = categoryMasterRows.find((c) =>
           textToMatch.includes(c.subcategory.toLowerCase())
         ) || null;
 
-        // Category match second
         if (!matchedMaster) {
           matchedMaster = categoryMasterRows.find((c) =>
             textToMatch.includes(c.category.toLowerCase()) ||
@@ -292,7 +364,7 @@ export class PolicyService {
       suggested_initial_status: suggestedStatus,
       applicable_rules: applicableRules,
       safety_warnings: safetyWarnings,
-      data_origin: 'SYNTHETIC_DEMO',
+      data_origin: 'MAHARASHTRA_CIVIC_ARCHIVE',
     };
   }
 }

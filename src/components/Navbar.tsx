@@ -204,6 +204,31 @@ export default function Navbar() {
                 Admin
               </Link>
             )}
+
+            {/* HackFusion Multi-Agent & Observability Hub */}
+            <Link
+              href="/agents"
+              className={`px-2.5 py-1.5 rounded-md transition flex items-center gap-1.5 text-xs font-bold ${
+                pathname === '/agents'
+                  ? 'text-amber-900 bg-amber-100 border border-amber-300'
+                  : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5 text-amber-600" />
+              <span>Agent 2 & 3 Studio</span>
+            </Link>
+
+            <Link
+              href="/trace"
+              className={`px-2.5 py-1.5 rounded-md transition flex items-center gap-1.5 text-xs font-bold ${
+                pathname === '/trace'
+                  ? 'text-indigo-900 bg-indigo-100 border border-indigo-300'
+                  : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Live Trace</span>
+            </Link>
           </nav>
 
           {/* User Profile & Notifications */}
@@ -301,6 +326,24 @@ export default function Navbar() {
           >
             <span>💬 AI Chatbot (संभाषण सहाय्यक)</span>
             <Bot className="w-4 h-4 text-emerald-600" />
+          </Link>
+
+          <Link
+            href="/agents"
+            onClick={() => setMobileMenuOpen(false)}
+            className="block px-3 py-2 rounded-md text-sm font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 flex items-center justify-between"
+          >
+            <span>🤖 Agent 2 & 3 Command Studio</span>
+            <Bot className="w-4 h-4 text-amber-600" />
+          </Link>
+
+          <Link
+            href="/trace"
+            onClick={() => setMobileMenuOpen(false)}
+            className="block px-3 py-2 rounded-md text-sm font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 flex items-center justify-between"
+          >
+            <span>📊 Live Agentic Trace Hub</span>
+            <Layers className="w-4 h-4 text-indigo-600" />
           </Link>
 
           <Link

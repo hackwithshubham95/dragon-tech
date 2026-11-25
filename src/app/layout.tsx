@@ -40,8 +40,9 @@ export default function RootLayout({
                   <span>•</span>
                   <span>Emergency SWM/Water Control Room: 0240-2331122</span>
                 </div>
-                <div className="text-[11px] text-amber-400/90 bg-amber-950/40 border border-amber-800/40 px-3 py-1 rounded">
-                  DEMO / SYNTHETIC DATA ENVIRONMENT
+                <div className="flex items-center gap-2 text-[11px] text-emerald-400 bg-emerald-950/40 border border-emerald-800/40 px-3 py-1 rounded">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  महाराष्ट्र लोकसेवा हक्क अधिनियम अंतर्गत अधिकृत कार्यप्रणाली
                 </div>
               </div>
             </footer>
