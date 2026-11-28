@@ -10,6 +10,7 @@ import { RagCaseMemoryService, RetrievedHistoricalCase } from './rag-service';
 import { DuplicateService, DuplicateDetectionResult } from './duplicate-service';
 import { ControlledToolActions, ActionContext } from './tool-actions';
 import { NotificationService } from './notification-service';
+import { AgentToolExecutor } from './agent-tool-executor';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -230,6 +231,21 @@ export class CaseOrchestrator {
       complaintToken: complaint.complaint_id,
       eventType: 'COMPLAINT_REGISTERED',
     });
+
+    // 7. Agentic Tools Execution: External Webhook (n8n/Zapier) & Simulated Multichannel Notifications (WhatsApp/Email)
+    try {
+      await AgentToolExecutor.toolDispatchWebhook({
+        complaintId: complaint.id,
+        eventType: 'GRIEVANCE_REGISTERED_AUTONOMOUS',
+        webhookTarget: 'n8n',
+      });
+      await AgentToolExecutor.toolSendMultichannelNotification({
+        complaintId: complaint.id,
+        channels: ['WHATSAPP', 'EMAIL'],
+      });
+    } catch (toolErr) {
+      console.warn('Agentic tool post-dispatch notice:', toolErr);
+    }
 
     return {
       success: true,

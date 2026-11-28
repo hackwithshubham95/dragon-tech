@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useAuth } from '@/context/AuthContext';
 import { DEMO_ACCOUNTS, ROLE_LABELS } from '@/lib/auth';
 import {
@@ -14,6 +15,7 @@ import {
   AlertTriangle,
   RefreshCw,
   Plus,
+  Zap,
 } from 'lucide-react';
 
 interface Department {
@@ -68,12 +70,21 @@ export default function AdminPage() {
           </p>
         </div>
 
-        <button
-          onClick={loadData}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold self-start sm:self-auto"
-        >
-          <RefreshCw className="w-4 h-4" /> Refresh
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <Link
+            href="/staff/agentic-tools"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition"
+          >
+            <Zap className="w-3.5 h-3.5 text-amber-300" />
+            <span>Agentic Tools 06 Console</span>
+          </Link>
+          <button
+            onClick={loadData}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
+          >
+            <RefreshCw className="w-4 h-4" /> Refresh
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}

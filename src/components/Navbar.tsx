@@ -23,6 +23,7 @@ import {
   X,
   LogIn,
   Bot,
+  Zap,
 } from 'lucide-react';
 
 export default function Navbar() {
@@ -204,6 +205,19 @@ export default function Navbar() {
                 Admin
               </Link>
             )}
+
+            {/* Agentic Tools (Card 06) */}
+            <Link
+              href="/staff/agentic-tools"
+              className={`px-2.5 py-1.5 rounded-md transition flex items-center gap-1.5 text-xs font-bold ${
+                pathname === '/staff/agentic-tools'
+                  ? 'text-blue-900 bg-blue-100 border border-blue-300'
+                  : 'text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5 text-blue-600" />
+              <span>Agentic Tools 06</span>
+            </Link>
 
             {/* HackFusion Multi-Agent & Observability Hub */}
             <Link
@@ -401,6 +415,14 @@ export default function Navbar() {
             className="block px-3 py-2 rounded-md text-sm font-medium text-slate-800 hover:bg-slate-100"
           >
             Admin Dashboard / प्रशासक
+          </Link>
+          <Link
+            href="/staff/agentic-tools"
+            onClick={() => setMobileMenuOpen(false)}
+            className="block px-3 py-2 rounded-md text-sm font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 flex items-center justify-between"
+          >
+            <span>Agentic Tools 06 (स्वायत्त कृती)</span>
+            <Zap className="w-4 h-4 text-blue-600" />
           </Link>
         </div>
       )}
