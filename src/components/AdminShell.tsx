@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
+import { AnimatePresence, motion } from '@/lib/motion';
 import {
   BrainCircuit,
   ClipboardPen,
   EyeOff,
   HardHat,
-  Home,
   Inbox,
   Landmark,
   LayoutDashboard,
@@ -22,12 +22,11 @@ import {
   UserPlus,
   Users,
   X,
-  Zap,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useGov } from '@/context/GovContext';
-import { useI18n } from '@/lib/i18n-ui';
-import { allowedModules, canonicalRole, isReadOnly, MODULES } from '@/lib/gov-roles';
+import { useI18n } from '@/lib/i18n';
+import { allowedModules, canonicalRole, isReadOnly, MODULES } from '@/lib/roles';
 import { Mark } from './Brand';
 import LanguageSwitcher from './LanguageSwitcher';
 import AdminAccountForm from './AdminAccountForm';
@@ -46,41 +45,36 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   Timer,
   HardHat,
   Ruler,
-  Zap,
 };
 
-export default function AdminShell({
-  children,
-  titleOverride,
-  subOverride,
-}: {
-  children: React.ReactNode;
-  titleOverride?: string;
-  subOverride?: string;
-}) {
-  const { user, logout } = useAuth();
+export default function AdminShell({ children }: { children: ReactNode }) {
+  const { profile, designation, signOut } = useAuth();
   const { maskPII, setMaskPII } = useGov();
   const { lang } = useI18n();
-  const pathname = usePathname();
-  const router = useRouter();
+  const pathname = usePathname() || '/admin';
   const [open, setOpen] = useState(false);
   const [newAccount, setNewAccount] = useState(false);
 
-  const effectiveRole = user?.role && user.role !== 'CITIZEN' ? user.role : 'ADMIN';
-  const role = canonicalRole(effectiveRole);
-  const readOnly = isReadOnly(effectiveRole);
-  const canProvision = !readOnly && allowedModules(effectiveRole).includes('staff');
+  const effectiveDesignation = designation === 'citizen' ? 'admin' : designation;
+  const role = canonicalRole(effectiveDesignation);
+  const readOnly = isReadOnly(effectiveDesignation);
+  const canProvision = !readOnly && allowedModules(effectiveDesignation).includes('staff');
 
   const { governance, operations } = useMemo(() => {
-    const allowed = allowedModules(effectiveRole);
+    const allowed = allowedModules(effectiveDesignation);
     const mods = MODULES.filter((m) => allowed.includes(m.id));
     return {
       governance: mods.filter((m) => m.group === 'governance'),
       operations: mods.filter((m) => m.group === 'operations'),
     };
-  }, [effectiveRole]);
+  }, [effectiveDesignation]);
 
-  const current = MODULES.find((m) => pathname === m.path || (m.path !== '/staff/admin' && pathname.startsWith(m.path)));
+  const current = MODULES.find((m) => m.path === pathname);
+
+  const isActivePath = (modPath: string) => {
+    if (modPath === '/admin') return pathname === '/admin' || pathname === '/staff/admin';
+    return pathname === modPath || pathname.startsWith(`${modPath}/`);
+  };
 
   const navGroup = (title: string, mods: typeof MODULES) =>
     mods.length > 0 && (
@@ -89,7 +83,7 @@ export default function AdminShell({
         <div className="space-y-0.5">
           {mods.map((m) => {
             const Icon = ICONS[m.icon] || LayoutDashboard;
-            const isActive = pathname === m.path || (m.path !== '/staff/admin' && pathname.startsWith(m.path));
+            const active = isActivePath(m.path);
             return (
               <Link
                 key={m.id}
@@ -97,7 +91,7 @@ export default function AdminShell({
                 onClick={() => setOpen(false)}
                 className={cx(
                   'relative flex items-center gap-2.5 px-3 py-2 rounded-lg text-[12.5px] font-semibold transition-all',
-                  isActive ? 'bg-orange-600 text-white' : 'text-slate-300 hover:text-white hover:bg-white/8'
+                  active ? 'bg-orange-600 text-white' : 'text-slate-300 hover:text-white hover:bg-white/10'
                 )}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -122,12 +116,10 @@ export default function AdminShell({
       <div className="px-4 py-3 border-b border-white/10">
         <div className="flex items-center gap-2.5">
           <span className="w-8 h-8 rounded-lg bg-orange-600 text-white grid place-items-center text-[12px] font-bold shrink-0">
-            {(user?.name || 'A').slice(0, 1).toUpperCase()}
+            {(profile?.full_name || 'O').slice(0, 1).toUpperCase()}
           </span>
           <div className="min-w-0">
-            <p className="text-[12.5px] font-semibold text-white truncate leading-tight">
-              {user?.name || 'Sachin Thorat'}
-            </p>
+            <p className="text-[12.5px] font-semibold text-white truncate leading-tight">{profile?.full_name || 'Administrator'}</p>
             <p className="text-[10.5px] text-slate-400 truncate">
               {lang === 'mr' ? role.label_mr : role.label}
               {readOnly && <span className="ml-1 text-amber-400">· read-only</span>}
@@ -144,7 +136,6 @@ export default function AdminShell({
       <div className="px-3 py-3 border-t border-white/10 space-y-2.5">
         {canProvision && (
           <button
-            type="button"
             onClick={() => {
               setNewAccount(true);
               setOpen(false);
@@ -163,16 +154,12 @@ export default function AdminShell({
         <LanguageSwitcher dark />
         <Link
           href="/"
-          className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12px] font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition"
+          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-[11.5px] font-semibold text-slate-300 border border-white/10 hover:bg-white/10 transition"
         >
-          <Home className="w-4 h-4" /> Citizen Portal
+          Citizen Portal
         </Link>
         <button
-          type="button"
-          onClick={() => {
-            logout();
-            router.push('/login');
-          }}
+          onClick={() => void signOut()}
           className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[12.5px] font-semibold text-slate-300 hover:text-white hover:bg-red-600/90 transition"
         >
           <LogOut className="w-4 h-4" /> Sign out
@@ -185,37 +172,36 @@ export default function AdminShell({
     <div className="admin-scope min-h-screen bg-slate-50 lg:flex text-slate-900">
       <aside className="hidden lg:block w-[252px] shrink-0 sticky top-0 h-screen">{Side}</aside>
 
-      {open && (
-        <div className="lg:hidden fixed inset-0 z-50">
-          <div className="absolute inset-0 bg-slate-900/55" onClick={() => setOpen(false)} />
-          <aside className="absolute left-0 top-0 bottom-0 w-[258px]">
-            <button
-              onClick={() => setOpen(false)}
-              className="absolute right-2.5 top-4 w-8 h-8 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10 z-10"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            {Side}
-          </aside>
-        </div>
-      )}
+      <AnimatePresence>
+        {open && (
+          <motion.div className="lg:hidden fixed inset-0 z-50">
+            <div className="absolute inset-0 bg-slate-900/55" onClick={() => setOpen(false)} />
+            <motion.aside className="absolute left-0 top-0 bottom-0 w-[258px]">
+              <button
+                onClick={() => setOpen(false)}
+                className="absolute right-2.5 top-4 w-8 h-8 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10 z-10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              {Side}
+            </motion.aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-30 bg-[#0F172A] border-b border-slate-800">
           <div className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <button
-                onClick={() => setOpen(true)}
-                className="lg:hidden w-9 h-9 grid place-items-center rounded-lg border border-white/15 text-white"
-              >
+              <button onClick={() => setOpen(true)} className="lg:hidden w-9 h-9 grid place-items-center rounded-lg border border-white/15 text-white">
                 <Menu className="w-4 h-4" />
               </button>
               <div className="min-w-0">
                 <p className="text-white font-bold text-[13.5px] tracking-tight truncate">
-                  {titleOverride || (current ? (lang === 'mr' ? current.label_mr : current.label) : 'Governance Console')}
+                  {current ? (lang === 'mr' ? current.label_mr : current.label) : 'Governance Console'}
                 </p>
                 <p className="hidden sm:block text-[11px] text-slate-400 truncate">
-                  {subOverride || current?.blurb || 'Maharashtra Nagarpalika · Grievance Governance'}
+                  {current?.blurb || 'Shivneri Nagarpalika · Maharashtra'}
                 </p>
               </div>
             </div>
@@ -247,7 +233,12 @@ export default function AdminShell({
         <main className="flex-1 px-4 sm:px-6 py-5 sm:py-6">{children}</main>
       </div>
 
-      <AdminAccountForm open={newAccount} onClose={() => setNewAccount(false)} actorName={user?.name || 'Administrator'} />
+      <AdminAccountForm
+        open={newAccount}
+        onClose={() => setNewAccount(false)}
+        actorName={profile?.full_name || 'Administrator'}
+        actorRole={effectiveDesignation}
+      />
     </div>
   );
 }

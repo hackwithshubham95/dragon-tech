@@ -1,6 +1,6 @@
 'use client';
 
-import { useI18n } from '@/lib/i18n-ui';
+import { useI18n } from '@/lib/i18n';
 import { cx } from './ui';
 
 export function Mark({ size = 40, className }: { size?: number; className?: string }) {

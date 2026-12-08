@@ -4,6 +4,7 @@ module.exports = {
     "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/lib/**/*.{js,ts,jsx,tsx,mdx}",
   ],
   theme: {
     extend: {
@@ -38,21 +39,11 @@ module.exports = {
           2: "var(--color-night-2)",
           3: "var(--color-night-3)",
         },
-        maha: {
-          saffron: "#EA580C",
-          navy: "#0F172A",
-          blue: "#1E40AF",
-          green: "#059669",
-          dark: "#0F172A",
-          light: "#F8FAFC",
-          card: "#FFFFFF",
-          border: "#E2E8F0",
-        },
       },
       fontFamily: {
-        display: ["var(--font-display)"],
-        sans: ["var(--font-sans)"],
-        mono: ['"IBM Plex Mono"', "ui-monospace", "SFMono-Regular", "monospace"],
+        display: ["Fraunces", "Tiro Devanagari Marathi", "Georgia", "serif"],
+        sans: ["Mukta", "Tiro Devanagari Marathi", "system-ui", "sans-serif"],
+        mono: ["IBM Plex Mono", "ui-monospace", "SFMono-Regular", "monospace"],
       },
     },
   },

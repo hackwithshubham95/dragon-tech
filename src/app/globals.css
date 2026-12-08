@@ -33,7 +33,7 @@
 }
 
 html, body {
-  height: 100%;
+  min-height: 100%;
 }
 
 body {
@@ -41,7 +41,6 @@ body {
   background-color: var(--color-paper);
   color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
-  min-height: 100vh;
 }
 
 h1, h2, h3, .font-display {
@@ -114,7 +113,11 @@ h1, h2, h3, .font-display {
   outline-offset: 2px;
 }
 
-/* Admin governance console scope — enterprise GovTech palette */
+/* ------------------------------------------------------------------ *
+ * Admin governance console scope — enterprise GovTech palette.        *
+ * Re-points the shared design tokens so legacy operational screens    *
+ * inherit the slate/navy/saffron system. Citizen portal is untouched. *
+ * ------------------------------------------------------------------ */
 .admin-scope {
   --color-paper: #F8FAFC;
   --color-paper-2: #FFFFFF;
@@ -153,13 +156,32 @@ h1, h2, h3, .font-display {
 .admin-scope h3,
 .admin-scope .font-display {
   font-family: var(--font-display);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  font-weight: 700;
 }
 
 .admin-scope .card {
   border-radius: 0.75rem;
-  border-color: #E2E8F0;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
-.tabular-nums { font-variant-numeric: tabular-nums; }
+.admin-scope .bg-night-grad {
+  background-image: linear-gradient(170deg, #0F172A 0%, #16233C 55%, #0F172A 100%);
+}
+
+.admin-scope input[type="range"] {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #FDBA74 0%, #EA580C 100%);
+  appearance: none;
+}
+.admin-scope input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #0F172A;
+  border: 3px solid #fff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, .4);
+  cursor: pointer;
+}

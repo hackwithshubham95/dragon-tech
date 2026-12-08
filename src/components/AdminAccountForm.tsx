@@ -2,26 +2,33 @@
 
 import { useState } from 'react';
 import { CheckCircle2, KeyRound, UserPlus } from 'lucide-react';
-import { allowedModules, canonicalRole, MODULES, STATUTORY_ROLES } from '@/lib/gov-roles';
+import { apiSend } from '@/lib/ui-api';
+import { useMeta } from '@/context/MetaContext';
+import { logAudit } from '@/lib/gov';
+import { allowedModules, canonicalRole, MODULES, ROLES } from '@/lib/roles';
 import { GButton, GError, GField, GInput, GModal, GSelect } from './gov-ui';
 
 export default function AdminAccountForm({
   open,
   onClose,
   actorName = 'Administration Portal',
+  actorRole = 'admin',
   onCreated,
 }: {
   open: boolean;
   onClose: () => void;
   actorName?: string;
+  actorRole?: string;
   onCreated?: () => void;
 }) {
+  const meta = useMeta();
   const [form, setForm] = useState({
     full_name: '',
     email: '',
     phone: '',
-    post: 'CFC_CLERK',
-    department_code: 'SWM',
+    post: 'clerk',
+    department_id: '',
+    ward_id: '',
     password: '',
   });
   const [err, setErr] = useState('');
@@ -31,7 +38,7 @@ export default function AdminAccountForm({
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
 
   const reset = () => {
-    setForm({ full_name: '', email: '', phone: '', post: 'CFC_CLERK', department_code: 'SWM', password: '' });
+    setForm({ full_name: '', email: '', phone: '', post: 'clerk', department_id: '', ward_id: '', password: '' });
     setErr('');
   };
 
@@ -39,22 +46,22 @@ export default function AdminAccountForm({
     setErr('');
     if (form.full_name.trim().length < 3) return setErr('Enter the officer’s full name.');
     if (!/^\S+@\S+\.\S+$/.test(form.email)) return setErr('Enter a valid official email address.');
-    if (form.password.length < 6) return setErr('Temporary password must be at least 6 characters.');
+    if (form.phone && !/^[0-9+\-\s]{10,15}$/.test(form.phone)) return setErr('Enter a valid contact number.');
+    if (form.password.length < 8) return setErr('Temporary password must be at least 8 characters.');
     setBusy(true);
     try {
-      const res = await fetch('/api/gov', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'CREATE_STAFF_ACCOUNT',
-          ...form,
-          actorName,
-        }),
+      await apiSend('admin-accounts', 'POST', form);
+      await logAudit({
+        entity: 'staff_account',
+        entity_id: form.email,
+        action: 'ACCOUNT_PROVISIONED',
+        actor_name: actorName,
+        actor_role: actorRole,
+        details: `Provisioned ${form.full_name} as ${canonicalRole(form.post).label}.`,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not create the account');
       setDone({ email: form.email, post: canonicalRole(form.post).label, password: form.password });
       reset();
+      meta.reload();
       onCreated?.();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not create the account');
@@ -94,7 +101,7 @@ export default function AdminAccountForm({
           <p className="text-[15px] font-bold text-slate-900">Account provisioned</p>
           <p className="text-[12.5px] text-slate-500 mt-1.5 max-w-sm mx-auto">
             <span className="font-mono font-semibold text-slate-700">{done.email}</span> can now sign in to the Administration
-            Portal as <span className="font-semibold text-slate-700">{done.post}</span> using the password{' '}
+            Portal as <span className="font-semibold text-slate-700">{done.post}</span> using the temporary password{' '}
             <span className="font-mono font-semibold text-slate-700">{done.password}</span>.
           </p>
           <div className="mt-4 flex justify-center gap-2">
@@ -113,56 +120,70 @@ export default function AdminAccountForm({
           </div>
         </div>
       ) : (
-        <div className="space-y-4">
+        <>
           <div className="grid sm:grid-cols-2 gap-3">
-            <GField label="Officer full name" required>
-              <GInput value={form.full_name} onChange={(e) => set('full_name', e.target.value)} placeholder="Shri. Mahesh Kulkarni" />
+            <GField label="Full name" required>
+              <GInput value={form.full_name} onChange={(e) => set('full_name', e.target.value)} placeholder="Sunil R. Kharat" />
             </GField>
-            <GField label="Mobile number">
-              <GInput value={form.phone} onChange={(e) => set('phone', e.target.value)} placeholder="9890012345" />
+            <GField label="Official email" required>
+              <GInput type="email" value={form.email} onChange={(e) => set('email', e.target.value)} placeholder="officer@shivneri.gov.in" />
             </GField>
           </div>
-          <GField label="Official email" required>
-            <GInput type="email" value={form.email} onChange={(e) => set('email', e.target.value)} placeholder="mahesh.k@nagarpalika.mh.gov.in" />
-          </GField>
           <div className="grid sm:grid-cols-2 gap-3">
-            <GField label="Statutory post / role" required>
+            <GField label="Contact number">
+              <GInput value={form.phone} onChange={(e) => set('phone', e.target.value)} placeholder="0231-240xxx" />
+            </GField>
+            <GField label="Post / designation" required>
               <GSelect value={form.post} onChange={(e) => set('post', e.target.value)}>
-                {STATUTORY_ROLES.map((r) => (
+                {ROLES.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.label}
                   </option>
                 ))}
               </GSelect>
             </GField>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
             <GField label="Department">
-              <GSelect value={form.department_code} onChange={(e) => set('department_code', e.target.value)}>
-                <option value="SWM">Solid Waste Management (SWM)</option>
-                <option value="SAN">Sanitation &amp; Drainage (SAN)</option>
-                <option value="WTR">Water Supply (WTR)</option>
-                <option value="PWD">Public Works (PWD)</option>
-                <option value="ELE">Street Lighting &amp; Elec (ELE)</option>
+              <GSelect value={form.department_id} onChange={(e) => set('department_id', e.target.value)}>
+                <option value="">General administration</option>
+                {meta.departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name_en}
+                  </option>
+                ))}
+              </GSelect>
+            </GField>
+            <GField label="Home ward">
+              <GSelect value={form.ward_id} onChange={(e) => set('ward_id', e.target.value)}>
+                <option value="">All wards</option>
+                {meta.wards.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.code} · {w.name_en}
+                  </option>
+                ))}
               </GSelect>
             </GField>
           </div>
-          <GField label="Temporary password" hint="min 6 characters" required>
-            <div className="relative">
-              <GInput type="password" value={form.password} onChange={(e) => set('password', e.target.value)} placeholder="••••••••" />
-              <KeyRound className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-            </div>
+          <GField label="Temporary password" hint="minimum 8 characters" required>
+            <GInput value={form.password} onChange={(e) => set('password', e.target.value)} placeholder="Shared with the officer out of band" />
           </GField>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-            <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">Console modules unlocked</p>
-            <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {allowedModules(form.post).map((id) => (
-                <span key={id} className="text-[10.5px] font-semibold bg-white border border-slate-200 px-2 py-0.5 rounded text-slate-700">
-                  {MODULES.find((m) => m.id === id)?.label || id}
+
+          <div className="rounded-lg bg-slate-100 border border-slate-200 px-3 py-2.5">
+            <p className="text-[11.5px] font-bold text-slate-700 flex items-center gap-1.5 mb-1.5">
+              <KeyRound className="w-3.5 h-3.5" /> Console rights granted by the {canonicalRole(form.post).label} post
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {allowedModules(form.post).map((m) => (
+                <span key={m} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10.5px] font-semibold text-slate-600">
+                  {MODULES.find((x) => x.id === m)?.label}
                 </span>
               ))}
             </div>
           </div>
+
           {err && <GError message={err} />}
-        </div>
+        </>
       )}
     </GModal>
   );

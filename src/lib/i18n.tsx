@@ -1,14 +1,13 @@
 'use client';
 
-import { useMemo } from 'react';
-import { useLanguage, type SupportedLanguage } from '@/context/LanguageContext';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { Lang } from './ui-api';
 
-export type Lang = SupportedLanguage;
 type Tri = [string, string, string];
 
 const D: Record<string, Tri> = {
   appName: ['JanSahayak AI', 'जनसहाय्यक AI', 'जनसहायक AI'],
-  nagarpalika: ['Maharashtra Nagarpalika', 'महाराष्ट्र नगरपालिका', 'महाराष्ट्र नगरपालिका'],
+  nagarpalika: ['Shivneri Nagarpalika, Maharashtra', 'शिवनेरी नगरपालिका, महाराष्ट्र', 'शिवनेरी नगरपालिका, महाराष्ट्र'],
   tagline: ['Every complaint heard. Every action visible.', 'प्रत्येक तक्रार ऐकली जाते. प्रत्येक कृती दिसते.', 'हर शिकायत सुनी जाती है। हर कार्रवाई दिखती है।'],
 
   login: ['Sign in', 'प्रवेश करा', 'साइन इन'],
@@ -45,29 +44,39 @@ const D: Record<string, Tri> = {
   citizenPortal: ['Citizen Portal', 'नागरिक पोर्टल', 'नागरिक पोर्टल'],
   adminPortal: ['Administration Portal', 'प्रशासन पोर्टल', 'प्रशासन पोर्टल'],
   citizenPortalDesc: ['File and track your civic complaints', 'तुमच्या नागरी तक्रारी नोंदवा आणि मागोवा घ्या', 'अपनी नागरिक शिकायतें दर्ज करें और ट्रैक करें'],
-  adminPortalDesc: ['For Nagarpalika officials only', 'केवळ नगरपालिका अधिकाऱ्यांसाठी', 'केवल नगरपालिका अधिकारियों के लिए'],
+  adminPortalDesc: ['For Nagarpalika officials only', 'केवळ नगरपालिका अधिकार्यांसाठी', 'केवल नगरपालिका अधिकारियों के लिए'],
   demoAccounts: ['Demo logins', 'डेमो लॉगिन', 'डेमो लॉगिन'],
   useThis: ['Use', 'वापरा', 'उपयोग करें'],
   notOfficial: ['This account is not registered as an official. Use the Citizen Portal.', 'हे खाते अधिकारी म्हणून नोंदलेले नाही. नागरिक पोर्टल वापरा.', 'यह खाता अधिकारी के रूप में पंजीकृत नहीं है। नागरिक पोर्टल का उपयोग करें।'],
   notCitizen: ['Official accounts must use the Administration Portal.', 'अधिकारी खात्यांनी प्रशासन पोर्टल वापरावे.', 'अधिकारी खातों को प्रशासन पोर्टल का उपयोग करना चाहिए।'],
 
   navHome: ['Home', 'मुखपृष्ठ', 'होम'],
-  navChat: ['AI Assistant', 'AI सहाय्यक', 'AI सहायक'],
   navNew: ['File grievance', 'तक्रार नोंदवा', 'शिकायत दर्ज करें'],
   navMine: ['My grievances', 'माझ्या तक्रारी', 'मेरी शिकायतें'],
-  navTrack: ['Track token', 'टोकनने मागोवा', 'टोकन से ट्रैक'],
+  navTrack: ['Track by token', 'टोकनने मागोवा', 'टोकन से ट्रैक'],
   navTransparency: ['Transparency board', 'पारदर्शकता फलक', 'पारदर्शिता बोर्ड'],
   navNotices: ['Notices', 'सूचना', 'सूचनाएँ'],
   navProfile: ['My profile', 'माझे प्रोफाइल', 'मेरी प्रोफ़ाइल'],
 
+  navOverview: ['Command centre', 'कमांड सेंटर', 'कमांड सेंटर'],
+  navClerk: ['Clerk intake desk', 'लिपिक स्वीकृती कक्ष', 'लिपिक स्वीकृति कक्ष'],
+  navDesk: ['Grievance desk', 'तक्रार कक्ष', 'शिकायत डेस्क'],
+  navSupervisor: ['Supervision & SLA', 'पर्यवेक्षण आणि SLA', 'पर्यवेक्षण और SLA'],
+  navField: ['Field inspection', 'क्षेत्र पाहणी', 'क्षेत्र निरीक्षण'],
+  navEstimation: ['Estimate review', 'अंदाजपत्रक तपासणी', 'अनुमान समीक्षा'],
+  navSanction: ['Work sanction', 'काम मंजुरी', 'कार्य स्वीकृति'],
+  navExecutive: ['Executive analytics', 'कार्यकारी विश्लेषण', 'कार्यकारी विश्लेषण'],
+  navStaff: ['Officer directory', 'अधिकारी सूची', 'अधिकारी निर्देशिका'],
+
   heroTitle: ['Your voice runs this city', 'तुमचा आवाज हे शहर चालवतो', 'आपकी आवाज़ यह शहर चलाती है'],
-  heroSub: ['Report a civic problem in under a minute using voice, chat, or form. Track every officer action until it is fixed.', 'एका मिनिटात नागरी समस्या नोंदवा. ती सुटेपर्यंत प्रत्येक कृतीचा मागोवा घ्या.', 'एक मिनट में नागरिक समस्या दर्ज करें। हल होने तक हर कार्रवाई ट्रैक करें।'],
+  heroSub: ['Report a civic problem in under a minute. Track every officer action until it is fixed.', 'एका मिनिटात नागरी समस्या नोंदवा. ती सुटेपर्यंत प्रत्येक कृतीचा मागोवा घ्या.', 'एक मिनट में नागरिक समस्या दर्ज करें। हल होने तक हर कार्रवाई ट्रैक करें।'],
   quickActions: ['Quick actions', 'त्वरित कृती', 'त्वरित कार्रवाई'],
   myOpen: ['Open cases', 'सुरू तक्रारी', 'खुले मामले'],
   myResolved: ['Resolved', 'निकाली काढलेल्या', 'हल किए गए'],
+  avgDays: ['Avg. resolution', 'सरासरी वेळ', 'औसत समय'],
   cityPulse: ['City pulse this month', 'या महिन्याची शहर नोंद', 'इस महीने की शहर नब्ज'],
   recentNotices: ['Latest notices', 'ताज्या सूचना', 'नवीनतम सूचनाएँ'],
-  yourCases: ['Recent cases', 'अलीकडच्या तक्रारी', 'हालिया मामले'],
+  yourCases: ['Your recent cases', 'तुमच्या अलीकडच्या तक्रारी', 'आपके हालिया मामले'],
   viewAll: ['View all', 'सर्व पहा', 'सभी देखें'],
 
   stepCategory: ['What is the problem?', 'समस्या काय आहे?', 'समस्या क्या है?'],
@@ -81,6 +90,8 @@ const D: Record<string, Tri> = {
   landmarkLabel: ['Nearby landmark', 'जवळची खूण', 'नज़दीकी स्थल'],
   photoLabel: ['Photo of the problem', 'समस्येचा फोटो', 'समस्या की फ़ोटो'],
   uploadPhoto: ['Upload photo', 'फोटो अपलोड करा', 'फ़ोटो अपलोड करें'],
+  uploading: ['Uploading…', 'अपलोड होत आहे…', 'अपलोड हो रहा है…'],
+  makePublic: ['Show on public transparency board', 'सार्वजनिक फलकावर दाखवा', 'सार्वजनिक बोर्ड पर दिखाएँ'],
   submitGrievance: ['Submit grievance', 'तक्रार पाठवा', 'शिकायत जमा करें'],
   submitted: ['Grievance registered', 'तक्रार नोंदवली', 'शिकायत दर्ज हुई'],
   yourToken: ['Your tracking token', 'तुमचा ट्रॅकिंग टोकन', 'आपका ट्रैकिंग टोकन'],
@@ -109,6 +120,7 @@ const D: Record<string, Tri> = {
   kpiAtRisk: ['Due within 24h', '24 तासांत देय', '24 घंटे में देय'],
   kpiSla: ['SLA compliance', 'SLA पालन', 'SLA अनुपालन'],
   kpiSatisfaction: ['Citizen satisfaction', 'नागरिक समाधान', 'नागरिक संतुष्टि'],
+  kpiBudget: ['Sanctioned works', 'मंजूर कामे', 'स्वीकृत कार्य'],
   kpiAvg: ['Avg resolution', 'सरासरी निराकरण', 'औसत समाधान'],
 
   clerkTitle: ['Walk-in & phone intake', 'प्रत्यक्ष व फोन नोंदणी', 'वॉक-इन और फ़ोन पंजीकरण'],
@@ -142,10 +154,25 @@ const D: Record<string, Tri> = {
   sendBack: ['Send back for revision', 'फेरतपासणीसाठी परत', 'संशोधन हेतु वापस'],
   approvedAmount: ['Approved amount (Rs)', 'मंजूर रक्कम (रु)', 'स्वीकृत राशि (रु)'],
 
+  sanctionTitle: ['Financial sanction desk', 'आर्थिक मंजुरी कक्ष', 'वित्तीय स्वीकृति डेस्क'],
+  sanctionSub: ['Sanction budget for recommended works or reject with reasons.', 'शिफारस केलेल्या कामांसाठी निधी मंजूर करा किंवा कारणासह नाकारा.', 'सिफारिश किए कार्यों हेतु बजट स्वीकृत करें या कारण सहित अस्वीकार करें।'],
+  sanction: ['Sanction work', 'काम मंजूर करा', 'कार्य स्वीकृत करें'],
+  reject: ['Reject', 'नाकारा', 'अस्वीकार'],
+
+  execTitle: ['Executive performance review', 'कार्यकारी कामगिरी आढावा', 'कार्यकारी प्रदर्शन समीक्षा'],
+  execSub: ['Ward, department and channel analytics for the Chief Officer.', 'मुख्याधिकार्यांसाठी प्रभाग, विभाग व माध्यम विश्लेषण.', 'मुख्य अधिकारी हेतु वार्ड, विभाग और चैनल विश्लेषण।'],
+  weeklyTrend: ['Received vs closed (12 weeks)', 'प्राप्त वि. बंद (12 आठवडे)', 'प्राप्त बनाम बंद (12 सप्ताह)'],
+  byCategory: ['By category', 'प्रकारानुसार', 'श्रेणी अनुसार'],
+  byChannel: ['Intake channel', 'नोंदणी माध्यम', 'पंजीकरण माध्यम'],
   queue: ['In queue', 'रांगेत', 'क्यू में'],
+  caseDetail: ['Case file', 'तक्रार फाइल', 'मामला फ़ाइल'],
+  openCase: ['Open case file', 'फाइल उघडा', 'फ़ाइल खोलें'],
+  assignedTo: ['Assigned officer', 'नियुक्त अधिकारी', 'नियुक्त अधिकारी'],
+  unassigned: ['Not yet assigned', 'अजून नियुक्त नाही', 'अभी तक नहीं'],
+  addNote: ['Add an internal note', 'अंतर्गत शेरा जोडा', 'आंतरिक टिप्पणी जोड़ें'],
+  post: ['Post', 'जोडा', 'जोड़ें'],
   signedInAs: ['Signed in as', 'यांच्या नावाने', 'इस रूप में'],
   noAccess: ['You do not have access to this section.', 'या विभागात तुम्हाला प्रवेश नाही.', 'आपको इस अनुभाग तक पहुँच नहीं है।'],
-  navOverview: ['Command centre', 'कमांड सेंटर', 'कमांड सेंटर'],
 };
 
 const STATUS: Record<string, Tri> = {
@@ -159,15 +186,15 @@ const STATUS: Record<string, Tri> = {
 
 const STAGE: Record<string, Tri> = {
   registered: ['Registered', 'नोंदले', 'पंजीकृत'],
-  triaged: ['Triaged', 'वर्गीकृत', 'वर्गीकृत'],
-  assigned: ['Assigned', 'नियुक्त', 'नियुक्त'],
+  triaged: ['Verified', 'तपासले', 'सत्यापित'],
+  assigned: ['Assigned to engineer', 'अभियंत्याकडे', 'अभियंता को'],
   inspection: ['Site inspection', 'जागा पाहणी', 'स्थल निरीक्षण'],
-  estimation: ['Action planned', 'कृती आराखडा', 'कार्य योजना'],
-  approval: ['Awaiting sanction', 'मंजुरी प्रलंबित', 'स्वीकृति प्रतीक्षित'],
+  estimation: ['Estimate review', 'अंदाज तपासणी', 'अनुमान समीक्षा'],
+  approval: ['Awaiting sanction', 'मंजुरीच्या प्रतीक्षेत', 'स्वीकृति प्रतीक्षित'],
   in_progress: ['Work in progress', 'काम सुरू', 'कार्य जारी'],
   resolved: ['Work completed', 'काम पूर्ण', 'कार्य पूर्ण'],
-  closed: ['Closed', 'बंद', 'बंद'],
-  rejected: ['Returned / Rejected', 'परत / नाकारले', 'वापस / अस्वीकृत'],
+  closed: ['Closed with feedback', 'अभिप्रायासह बंद', 'प्रतिक्रिया सहित बंद'],
+  rejected: ['Rejected', 'नाकारले', 'अस्वीकृत'],
 };
 
 const PRIORITY: Record<string, Tri> = {
@@ -175,58 +202,100 @@ const PRIORITY: Record<string, Tri> = {
   medium: ['Medium', 'मध्यम', 'मध्यम'],
   high: ['High', 'जास्त', 'उच्च'],
   critical: ['Critical', 'अतितात्काळ', 'अत्यावश्यक'],
-  emergency: ['Emergency', 'आणीबाणी', 'आपातकाल'],
 };
 
-export const CATEGORIES: { key: string; label: Tri; icon: string; deptCode: string; categoryName: string }[] = [
-  { key: 'water', label: ['Water supply', 'पाणीपुरवठा', 'जल आपूर्ति'], icon: 'Droplets', deptCode: 'WTR', categoryName: 'Water Supply' },
-  { key: 'drainage', label: ['Drainage & sewage', 'गटार व मलनिःसारण', 'नाली और सीवरेज'], icon: 'Waves', deptCode: 'SAN', categoryName: 'Drainage and Flooding' },
-  { key: 'road', label: ['Roads & potholes', 'रस्ते व खड्डे', 'सड़क और गड्ढे'], icon: 'Construction', deptCode: 'PWD', categoryName: 'Roads and Infrastructure' },
-  { key: 'streetlight', label: ['Street lights & power', 'पथदिवे व वीज', 'स्ट्रीट लाइट और बिजली'], icon: 'Lightbulb', deptCode: 'ELE', categoryName: 'Street Lighting and Electricity' },
-  { key: 'garbage', label: ['Garbage & waste', 'कचरा व स्वच्छता', 'कचरा और स्वच्छता'], icon: 'Trash2', deptCode: 'SWM', categoryName: 'Sanitation and Waste' },
-  { key: 'health', label: ['Public health', 'सार्वजनिक आरोग्य', 'सार्वजनिक स्वास्थ्य'], icon: 'HeartPulse', deptCode: 'SAN', categoryName: 'Public Health Services' },
-  { key: 'safety', label: ['Public / Women safety', 'सार्वजनिक सुरक्षा', 'सार्वजनिक सुरक्षा'], icon: 'ShieldAlert', deptCode: 'PWD', categoryName: 'Public Safety' },
-  { key: 'garden', label: ['Gardens & parks', 'उद्याने व झाडे', 'उद्यान और पेड़'], icon: 'Trees', deptCode: 'SWM', categoryName: 'Municipal Civic Services' },
-  { key: 'other', label: ['Other civic issue', 'इतर नागरी समस्या', 'अन्य नागरिक समस्या'], icon: 'CircleHelp', deptCode: 'SWM', categoryName: 'District Coordination' },
+export const CATEGORIES: { key: string; label: Tri; icon: string }[] = [
+  { key: 'water', label: ['Water supply', 'पाणीपुरवठा', 'जल आपूर्ति'], icon: 'Droplets' },
+  { key: 'drainage', label: ['Drainage & sewage', 'गटार व मलनिःसारण', 'नाली और सीवरेज'], icon: 'Waves' },
+  { key: 'road', label: ['Roads & potholes', 'रस्ते व खड्डे', 'सड़क और गढ्ढे'], icon: 'Construction' },
+  { key: 'streetlight', label: ['Street lights', 'पथदिवे', 'स्ट्रीट लाइट'], icon: 'Lightbulb' },
+  { key: 'garbage', label: ['Garbage & sanitation', 'कचरा व स्वच्छता', 'कचरा और स्वच्छता'], icon: 'Trash2' },
+  { key: 'stray', label: ['Stray animals', 'मोकाट जनावरे', 'आवारा पशु'], icon: 'PawPrint' },
+  { key: 'encroachment', label: ['Encroachment', 'अतिक्रमण', 'अतिक्रमण'], icon: 'Fence' },
+  { key: 'property_tax', label: ['Property tax', 'मिळकत कर', 'संपत्ति कर'], icon: 'ReceiptIndianRupee' },
+  { key: 'health', label: ['Public health', 'सार्वजनिक आरोग्य', 'सार्वजनिक स्वास्थ्य'], icon: 'HeartPulse' },
+  { key: 'garden', label: ['Gardens & trees', 'उद्याने व झाडे', 'उद्यान और पेड़'], icon: 'Trees' },
+  { key: 'other', label: ['Other', 'इतर', 'अन्य'], icon: 'CircleHelp' },
 ];
 
 export const DESIGNATIONS: Record<string, Tri> = {
-  CITIZEN: ['Citizen', 'नागरिक', 'नागरिक'],
-  CFC_CLERK: ['CFC Clerk', 'लिपिक', 'लिपिक'],
-  GRIEVANCE_DESK_OPERATOR: ['Grievance Desk Officer', 'तक्रार कक्ष अधिकारी', 'शिकायत डेस्क अधिकारी'],
-  DEPARTMENT_SUPERVISOR: ['Dept Supervisor', 'विभाग प्रमुख', 'विभाग प्रमुख'],
-  FIELD_OFFICER: ['Field Officer / JE', 'क्षेत्र अधिकारी', 'क्षेत्र अधिकारी'],
-  SENIOR_OFFICER: ['Senior Officer', 'वरिष्ठ अधिकारी', 'वरिष्ठ अधिकारी'],
-  ADMIN: ['Administrator', 'प्रशासक', 'प्रशासक'],
+  clerk: ['Clerk', 'लिपिक', 'लिपिक'],
+  cfc_clerk: ['Clerk', 'लिपिक', 'लिपिक'],
+  grievance_desk: ['Grievance desk officer', 'तक्रार कक्ष अधिकारी', 'शिकायत डेस्क अधिकारी'],
+  grievance_desk_operator: ['Grievance desk officer', 'तक्रार कक्ष अधिकारी', 'शिकायत डेस्क अधिकारी'],
+  desk_operator: ['Grievance desk officer', 'तक्रार कक्ष अधिकारी', 'शिकायत डेस्क अधिकारी'],
+  supervisor: ['Supervisor', 'पर्यवेक्षक', 'पर्यवेक्षक'],
+  department_supervisor: ['Supervisor', 'पर्यवेक्षक', 'पर्यवेक्षक'],
+  field_engineer: ['Field engineer', 'क्षेत्र अभियंता', 'क्षेत्र अभियंता'],
+  field_officer: ['Field engineer', 'क्षेत्र अभियंता', 'क्षेत्र अभियंता'],
+  field_je: ['Field engineer', 'क्षेत्र अभियंता', 'क्षेत्र अभियंता'],
+  senior_engineer: ['Senior engineer', 'वरिष्ठ अभियंता', 'वरिष्ठ अभियंता'],
+  senior_officer: ['Senior officer', 'वरिष्ठ अधिकारी', 'वरिष्ठ अधिकारी'],
+  admin: ['Administrator', 'प्रशासक', 'प्रशासक'],
+  executive: ['Chief Officer', 'मुख्याधिकारी', 'मुख्य अधिकारी'],
+  auditor: ['Auditor', 'लेखापरीक्षक', 'लेखापरीक्षक'],
+  citizen: ['Citizen', 'नागरिक', 'नागरिक'],
+  system: ['System', 'प्रणाली', 'प्रणाली'],
 };
 
 const IDX: Record<Lang, number> = { en: 0, mr: 1, hi: 2 };
 
-export function useI18n() {
-  const { language, setLanguage } = useLanguage();
-  const lang: Lang = language || 'en';
+interface Ctx {
+  lang: Lang;
+  setLang: (l: Lang) => void;
+  t: (key: string) => string;
+  tStatus: (s: string) => string;
+  tStage: (s: string) => string;
+  tPriority: (s: string) => string;
+  tCategory: (s: string) => string;
+  tDesignation: (s: string) => string;
+  pick: (obj: Record<string, unknown> | null | undefined, base: string) => string;
+}
 
-  return useMemo(() => {
+const I18nContext = createContext<Ctx>({} as Ctx);
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+  const [lang, setLangState] = useState<Lang>('en');
+
+  useEffect(() => {
+    const saved = localStorage.getItem('js_lang') as Lang | null;
+    if (saved && ['en', 'mr', 'hi'].includes(saved)) {
+      setLangState(saved);
+    }
+  }, []);
+
+  const setLang = (l: Lang) => {
+    setLangState(l);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('js_lang', l);
+      document.documentElement.lang = l;
+    }
+  };
+
+  const value = useMemo<Ctx>(() => {
     const i = IDX[lang] ?? 0;
     const lookup = (map: Record<string, Tri>, key: string) => (map[key] ? map[key][i] : key);
-
     return {
       lang,
-      setLang: setLanguage,
-      t: (key: string) => (D[key] ? D[key][i] : key),
-      tStatus: (s: string) => lookup(STATUS, s.toLowerCase()),
-      tStage: (s: string) => lookup(STAGE, s.toLowerCase()),
-      tPriority: (s: string) => lookup(PRIORITY, s.toLowerCase()),
-      tCategory: (s: string) => {
-        const c = CATEGORIES.find((x) => x.key === s || x.categoryName.toLowerCase() === s.toLowerCase());
+      setLang,
+      t: (key) => (D[key] ? D[key][i] : key),
+      tStatus: (s) => lookup(STATUS, s),
+      tStage: (s) => lookup(STAGE, s),
+      tPriority: (s) => lookup(PRIORITY, s),
+      tCategory: (s) => {
+        const c = CATEGORIES.find((x) => x.key === s);
         return c ? c.label[i] : s;
       },
-      tDesignation: (s: string) => lookup(DESIGNATIONS, s),
-      pick: (obj: Record<string, unknown> | null | undefined, base: string) => {
+      tDesignation: (s) => lookup(DESIGNATIONS, s),
+      pick: (obj, base) => {
         if (!obj) return '';
-        const key = `${base}_${lang}`;
+        const key = `${base}_${lang}` as string;
         return String(obj[key] || obj[`${base}_en`] || obj[base] || '');
       },
     };
-  }, [lang, setLanguage]);
+  }, [lang]);
+
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
+
+export const useI18n = () => useContext(I18nContext);

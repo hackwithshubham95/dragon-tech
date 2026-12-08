@@ -9,11 +9,13 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react';
+import { AnimatePresence, motion } from '@/lib/motion';
 import { Loader2, X } from 'lucide-react';
-import { TONE_BADGE, TONE_BAR, type Tone } from '@/lib/gov-ui-helpers';
-import { cx } from './ui';
+import { TONE_BADGE, TONE_BAR, type Tone } from '@/lib/gov';
 
-export { cx };
+export function cx(...parts: (string | false | null | undefined)[]) {
+  return parts.filter(Boolean).join(' ');
+}
 
 type GVariant = 'primary' | 'accent' | 'outline' | 'ghost' | 'danger' | 'success';
 type GSize = 'xs' | 'sm' | 'md';
@@ -26,7 +28,6 @@ const GV: Record<GVariant, string> = {
   danger: 'bg-red-600 text-white hover:bg-red-700 border border-red-600',
   success: 'bg-emerald-600 text-white hover:bg-emerald-700 border border-emerald-600',
 };
-
 const GS: Record<GSize, string> = {
   xs: 'h-7 px-2.5 text-[11.5px] rounded-md gap-1',
   sm: 'h-8 px-3 text-[12.5px] rounded-md gap-1.5',
@@ -262,7 +263,7 @@ export function Meter({ pct, tone = 'slate', height = 'h-1.5' }: { pct: number; 
   return (
     <div className={cx('w-full rounded-full bg-slate-200 overflow-hidden', height)}>
       <div
-        className={cx('h-full rounded-full transition-all duration-700', TONE_BAR[tone])}
+        className={cx('h-full rounded-full transition-all duration-500', TONE_BAR[tone])}
         style={{ width: `${Math.min(100, Math.max(2, pct))}%` }}
       />
     </div>
@@ -286,24 +287,27 @@ export function Drawer({
   footer?: ReactNode;
   width?: string;
 }) {
-  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]" onClick={onClose} />
-      <div className={cx('relative w-full bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col animate-rise', width)}>
-        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 bg-[#0F172A] text-white">
-          <div className="min-w-0">
-            <h3 className="text-[15px] font-bold tracking-tight truncate">{title}</h3>
-            {sub && <p className="text-[12px] text-slate-300 mt-0.5 truncate">{sub}</p>}
-          </div>
-          <button onClick={onClose} className="w-8 h-8 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10 shrink-0">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
-        {footer && <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2">{footer}</div>}
-      </div>
-    </div>
+    <AnimatePresence>
+      {open && (
+        <motion.div className="fixed inset-0 z-50">
+          <div className="absolute inset-0 bg-slate-900/45 backdrop-blur-[2px]" onClick={onClose} />
+          <motion.aside className={cx('absolute right-0 top-0 bottom-0 w-full bg-slate-50 flex flex-col shadow-2xl', width)}>
+            <div className="bg-[#0F172A] px-5 py-4 flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h3 className="text-white font-bold text-[15px] tracking-tight leading-tight">{title}</h3>
+                {sub && <p className="text-slate-400 text-[12px] mt-0.5">{sub}</p>}
+              </div>
+              <button onClick={onClose} className="w-8 h-8 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10 shrink-0">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">{children}</div>
+            {footer && <div className="border-t border-slate-200 bg-white px-5 py-3.5 flex flex-wrap gap-2">{footer}</div>}
+          </motion.aside>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -314,7 +318,7 @@ export function GModal({
   sub,
   children,
   footer,
-  width = 'max-w-lg',
+  width = 'max-w-2xl',
 }: {
   open: boolean;
   onClose: () => void;
@@ -324,46 +328,75 @@ export function GModal({
   footer?: ReactNode;
   width?: string;
 }) {
-  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]" onClick={onClose} />
-      <div className={cx('relative w-full bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden animate-rise', width)}>
-        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 bg-[#0F172A] text-white">
-          <div className="min-w-0">
-            <h3 className="text-[15px] font-bold tracking-tight">{title}</h3>
-            {sub && <p className="text-[12px] text-slate-300 mt-0.5">{sub}</p>}
-          </div>
-          <button onClick={onClose} className="w-8 h-8 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="p-5 max-h-[75vh] overflow-y-auto">{children}</div>
-        {footer && <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap justify-end gap-2">{footer}</div>}
-      </div>
+    <AnimatePresence>
+      {open && (
+        <motion.div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6">
+          <div className="absolute inset-0 bg-slate-900/45 backdrop-blur-[2px]" onClick={onClose} />
+          <motion.div
+            className={cx('relative w-full bg-slate-50 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col', width)}
+          >
+            <div className="bg-[#0F172A] px-5 py-4 flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h3 className="text-white font-bold text-[15px] tracking-tight">{title}</h3>
+                {sub && <p className="text-slate-400 text-[12px] mt-0.5">{sub}</p>}
+              </div>
+              <button onClick={onClose} className="w-8 h-8 grid place-items-center rounded-lg text-slate-300 hover:bg-white/10 shrink-0">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">{children}</div>
+            {footer && <div className="border-t border-slate-200 bg-white px-5 py-3.5 flex flex-wrap gap-2 justify-end">{footer}</div>}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export function GLoading({ rows = 4 }: { rows?: number }) {
+  return (
+    <div className="space-y-2">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="h-12 rounded-lg bg-slate-200/70 animate-pulse" />
+      ))}
     </div>
   );
 }
 
-export function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+export function GError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cx(
-        'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-45',
-        checked ? 'bg-orange-600' : 'bg-slate-300'
+    <div className="rounded-lg border border-red-200 bg-red-50 text-red-700 px-4 py-3 text-[13px] font-semibold flex items-center justify-between gap-3">
+      <span>{message}</span>
+      {onRetry && (
+        <button onClick={onRetry} className="underline shrink-0">
+          Retry
+        </button>
       )}
-    >
+    </div>
+  );
+}
+
+export function GEmpty({ icon, title, hint, action }: { icon?: ReactNode; title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="text-center py-12 px-6">
+      <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-500 grid place-items-center mx-auto mb-3">{icon}</div>
+      <p className="text-[14px] font-bold text-slate-800">{title}</p>
+      {hint && <p className="text-[12.5px] text-slate-500 mt-1 max-w-sm mx-auto">{hint}</p>}
+      {action && <div className="mt-4 flex justify-center">{action}</div>}
+    </div>
+  );
+}
+
+export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+  return (
+    <button type="button" onClick={() => onChange(!checked)} className="inline-flex items-center gap-2 group" aria-pressed={checked}>
       <span
-        className={cx(
-          'pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200',
-          checked ? 'translate-x-4' : 'translate-x-0'
-        )}
-      />
+        className={cx('w-9 h-5 rounded-full p-0.5 transition-colors duration-200 shrink-0', checked ? 'bg-orange-600' : 'bg-slate-300')}
+      >
+        <span className={cx('block w-4 h-4 rounded-full bg-white shadow transition-transform duration-200', checked && 'translate-x-4')} />
+      </span>
+      {label && <span className="text-[12.5px] font-semibold text-slate-700 group-hover:text-slate-900">{label}</span>}
     </button>
   );
 }
@@ -373,61 +406,22 @@ export function PageTitle({
   sub,
   icon,
   right,
-  badge,
 }: {
   title: string;
   sub?: string;
   icon?: ReactNode;
   right?: ReactNode;
-  badge?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-3 min-w-0">
         {icon && <span className="w-10 h-10 rounded-xl bg-[#0F172A] text-orange-500 grid place-items-center shrink-0">{icon}</span>}
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-[22px] font-bold text-slate-900 tracking-tight leading-tight">{title}</h1>
-            {badge}
-          </div>
-          {sub && <p className="text-[12.5px] text-slate-500 mt-0.5 max-w-2xl">{sub}</p>}
+        <div className="min-w-0">
+          <h1 className="text-[20px] sm:text-[23px] font-bold text-slate-900 tracking-tight leading-tight">{title}</h1>
+          {sub && <p className="text-[12.5px] sm:text-[13px] text-slate-500 mt-1 max-w-3xl leading-snug">{sub}</p>}
         </div>
       </div>
       {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
-    </div>
-  );
-}
-
-export function GLoading({ rows = 5 }: { rows?: number }) {
-  return (
-    <div className="space-y-3">
-      {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="h-16 rounded-xl bg-slate-200/70 animate-pulse" />
-      ))}
-    </div>
-  );
-}
-
-export function GEmpty({ icon, title, hint, action }: { icon?: ReactNode; title: string; hint?: string; action?: ReactNode }) {
-  return (
-    <div className="text-center py-12 px-6">
-      {icon && <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 grid place-items-center mx-auto mb-3">{icon}</div>}
-      <p className="text-[14px] font-bold text-slate-800">{title}</p>
-      {hint && <p className="text-[12.5px] text-slate-500 mt-1 max-w-sm mx-auto">{hint}</p>}
-      {action && <div className="mt-4">{action}</div>}
-    </div>
-  );
-}
-
-export function GError({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  return (
-    <div className="rounded-lg border border-red-200 bg-red-50 text-red-700 px-4 py-3 text-[13px] flex items-center justify-between gap-3">
-      <span className="font-semibold">{message}</span>
-      {onRetry && (
-        <button onClick={onRetry} className="underline font-bold shrink-0">
-          Retry
-        </button>
-      )}
     </div>
   );
 }

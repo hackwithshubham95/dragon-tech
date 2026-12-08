@@ -1,7 +1,8 @@
 'use client';
 
 import { Languages } from 'lucide-react';
-import { useI18n, type Lang } from '@/lib/i18n-ui';
+import { useI18n } from '@/lib/i18n';
+import type { Lang } from '@/lib/ui-api';
 import { cx } from './ui';
 
 const OPTIONS: { id: Lang; label: string }[] = [

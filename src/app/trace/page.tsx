@@ -112,7 +112,7 @@ export default function GlobalTraceHubPage() {
   });
 
   return (
-    <AdminShell titleOverride="Live Observability & Trace Hub" subOverride="Masked public decision trace across all complaints">
+    <AdminShell>
       <div className="bg-slate-950 text-slate-100 rounded-2xl overflow-hidden pb-12 border border-slate-800">
       {/* Header */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-indigo-900/40 py-8 px-4 sm:px-6">

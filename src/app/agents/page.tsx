@@ -212,7 +212,7 @@ export default function AgentsWorkbenchPage() {
   const activePresetObj = PRESETS.find((p) => p.id === activePreset);
 
   return (
-    <AdminShell titleOverride="Agent 2 & 3 Studio" subOverride="Policy Engine & RAG Precedent Reasoning Workbench">
+    <AdminShell>
       <div className="bg-slate-950 text-slate-100 rounded-2xl overflow-hidden pb-12 border border-slate-800">
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-slate-950 border-b border-indigo-900/50 pt-8 pb-8 px-4 sm:px-6">

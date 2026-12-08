@@ -10,7 +10,7 @@ import {
   type TextareaHTMLAttributes,
 } from 'react';
 import { Loader2, X } from 'lucide-react';
-import { motion, AnimatePresence } from './motion';
+import { motion, AnimatePresence } from '@/lib/motion';
 
 export function cx(...parts: (string | false | null | undefined)[]) {
   return parts.filter(Boolean).join(' ');
@@ -66,6 +66,31 @@ export function Card({ className, children, ...rest }: HTMLAttributes<HTMLDivEle
   return (
     <div className={cx('card', className)} {...rest}>
       {children}
+    </div>
+  );
+}
+
+export function SectionTitle({
+  title,
+  subtitle,
+  icon,
+  right,
+}: {
+  title: string;
+  subtitle?: string;
+  icon?: ReactNode;
+  right?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+      <div className="flex items-start gap-3">
+        {icon && <div className="mt-0.5 w-10 h-10 rounded-xl bg-brand-50 text-brand grid place-items-center shrink-0">{icon}</div>}
+        <div>
+          <h2 className="font-display text-2xl sm:text-[28px] leading-tight tracking-tight">{title}</h2>
+          {subtitle && <p className="text-sm text-muted mt-1 max-w-2xl">{subtitle}</p>}
+        </div>
+      </div>
+      {right}
     </div>
   );
 }
@@ -139,7 +164,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
   ref
 ) {
   return (
-    <select ref={ref} className={cx(inputBase, 'pr-9 cursor-pointer', className)} {...rest}>
+    <select ref={ref} className={cx(inputBase, 'appearance-none pr-9 cursor-pointer', className)} {...rest}>
       {children}
     </select>
   );
@@ -239,10 +264,7 @@ export function Modal({
 export function Progress({ pct, tone = 'bg-brand' }: { pct: number; tone?: string }) {
   return (
     <div className="h-2 rounded-full bg-[#EAE4D8] overflow-hidden">
-      <div
-        className={cx('h-full rounded-full transition-all duration-700', tone)}
-        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-      />
+      <div className={cx('h-full rounded-full transition-all duration-500', tone)} style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
     </div>
   );
 }
@@ -264,15 +286,11 @@ export function Stat({
     <Card className="p-4 sm:p-5 relative overflow-hidden">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{label}</p>
-          <p className="font-display text-3xl sm:text-[34px] leading-none mt-2 tracking-tight tabular-nums">{value}</p>
-          {sub && <p className="text-[12px] text-muted mt-2">{sub}</p>}
+          <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{label}</p>
+          <p className="font-display text-[28px] leading-tight mt-1 tabular-nums">{value}</p>
+          {sub && <p className="text-[12px] text-muted mt-0.5">{sub}</p>}
         </div>
-        {icon && (
-          <div className={cx('w-10 h-10 rounded-xl grid place-items-center shrink-0', tone || 'bg-brand-50 text-brand')}>
-            {icon}
-          </div>
-        )}
+        {icon && <div className={cx('w-10 h-10 rounded-xl grid place-items-center shrink-0', tone || 'bg-brand-50 text-brand')}>{icon}</div>}
       </div>
     </Card>
   );
@@ -288,30 +306,26 @@ export function Tabs<T extends string>({
   items: { id: T; label: string; count?: number }[];
 }) {
   return (
-    <div className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-[#EDE8DC] border border-line">
-      {items.map((it) => {
-        const active = value === it.id;
-        return (
-          <button
-            key={it.id}
-            type="button"
-            onClick={() => onChange(it.id)}
-            className={cx(
-              'relative px-3.5 py-1.5 rounded-lg text-[13px] font-semibold transition-colors',
-              active ? 'bg-white text-ink shadow-sm' : 'text-muted hover:text-ink'
-            )}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              {it.label}
-              {typeof it.count === 'number' && (
-                <span className={cx('text-[11px] px-1.5 py-0.2 rounded-full', active ? 'bg-brand-50 text-brand' : 'bg-black/5 text-muted')}>
-                  {it.count}
-                </span>
-              )}
+    <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+      {items.map((it) => (
+        <button
+          key={it.id}
+          onClick={() => onChange(it.id)}
+          className={cx(
+            'relative px-3.5 py-2 rounded-xl text-[13px] font-semibold whitespace-nowrap transition border',
+            value === it.id
+              ? 'bg-night text-white border-night'
+              : 'bg-white text-muted border-line hover:border-brand-400 hover:text-brand'
+          )}
+        >
+          {it.label}
+          {it.count !== undefined && (
+            <span className={cx('ml-1.5 px-1.5 py-0.5 rounded-md text-[11px]', value === it.id ? 'bg-white/20' : 'bg-paper')}>
+              {it.count}
             </span>
-          </button>
-        );
-      })}
+          )}
+        </button>
+      ))}
     </div>
   );
 }
