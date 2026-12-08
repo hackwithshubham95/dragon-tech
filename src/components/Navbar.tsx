@@ -45,14 +45,18 @@ export default function Navbar() {
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
-      {/* Official Government Header Brand Stripe */}
-      <div className="bg-gradient-to-r from-orange-600 via-amber-500 to-green-700 h-1.5 w-full" />
+      {/* Official Institutional Tricolor Top Ribbon */}
+      <div className="grid grid-cols-3 h-1 w-full">
+        <div className="bg-orange-600" />
+        <div className="bg-white border-b border-slate-200" />
+        <div className="bg-[#15803D]" />
+      </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
         <div className="flex items-center justify-between h-16 gap-4">
           {/* Logo & Municipal Title */}
           <Link href="/" className="flex items-center gap-3 shrink-0">
-            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center text-white font-bold text-xl shadow-md border border-orange-400">
+            <div className="w-10 h-10 rounded-lg bg-orange-600 flex items-center justify-center text-white font-bold text-xl shadow-sm border border-orange-500">
               <span>ज</span>
             </div>
             <div>
@@ -60,7 +64,7 @@ export default function Navbar() {
                 <span className="font-bold text-lg sm:text-xl text-slate-900 tracking-tight">
                   JanSahayak <span className="text-orange-600">AI</span>
                 </span>
-                <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 border border-orange-200">
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-orange-50 text-orange-800 border border-orange-200">
                   महाराष्ट्र शासन
                 </span>
               </div>
@@ -77,7 +81,7 @@ export default function Navbar() {
               value={trackId}
               onChange={(e) => setTrackId(e.target.value)}
               placeholder="Track Token (MH-MC-2026-XXXXX)..."
-              className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg pl-8 pr-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:bg-white"
+              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:bg-white transition-colors"
             />
             <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2" />
           </form>
@@ -86,8 +90,8 @@ export default function Navbar() {
           <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
             <Link
               href="/"
-              className={`px-3 py-1.5 rounded-md transition ${
-                pathname === '/' ? 'text-orange-600 bg-orange-50 font-semibold' : 'text-slate-600 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-md transition-colors ${
+                pathname === '/' ? 'text-orange-700 bg-orange-50 font-semibold' : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
               }`}
             >
               Home
@@ -98,21 +102,21 @@ export default function Navbar() {
               <>
                 <Link
                   href="/citizen/chat"
-                  className={`px-3 py-1.5 rounded-md transition flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-md transition-colors flex items-center gap-1.5 ${
                     pathname === '/citizen/chat'
-                      ? 'text-emerald-700 bg-emerald-50 font-bold border border-emerald-200'
-                      : 'text-emerald-800 bg-emerald-50/60 hover:bg-emerald-100/70 font-semibold border border-emerald-200/60'
+                      ? 'text-[#15803D] bg-emerald-50 font-bold border border-emerald-200'
+                      : 'text-[#15803D] bg-emerald-50/70 hover:bg-emerald-100/70 font-semibold border border-emerald-200'
                   }`}
                 >
-                  <Bot className="w-4 h-4 text-emerald-600" />
+                  <Bot className="w-4 h-4 text-[#15803D]" />
                   <span>AI Chatbot (संभाषण)</span>
                 </Link>
                 <Link
                   href="/citizen/new"
-                  className={`px-3 py-1.5 rounded-md transition flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-md transition-colors flex items-center gap-1.5 ${
                     pathname === '/citizen/new'
-                      ? 'text-orange-600 bg-orange-50 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'text-orange-700 bg-orange-50 font-semibold'
+                      : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
                   <PlusCircle className="w-4 h-4 text-orange-600" />
@@ -120,10 +124,10 @@ export default function Navbar() {
                 </Link>
                 <Link
                   href="/citizen/complaints"
-                  className={`px-3 py-1.5 rounded-md transition ${
+                  className={`px-3 py-1.5 rounded-md transition-colors ${
                     pathname.startsWith('/citizen/complaints')
-                      ? 'text-orange-600 bg-orange-50 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'text-orange-700 bg-orange-50 font-semibold'
+                      : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
                   My Complaints
@@ -209,38 +213,38 @@ export default function Navbar() {
             {/* Agentic Tools (Card 06) */}
             <Link
               href="/staff/agentic-tools"
-              className={`px-2.5 py-1.5 rounded-md transition flex items-center gap-1.5 text-xs font-bold ${
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 text-xs font-bold ${
                 pathname === '/staff/agentic-tools'
-                  ? 'text-blue-900 bg-blue-100 border border-blue-300'
-                  : 'text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200'
+                  ? 'text-white bg-slate-900 border border-slate-900'
+                  : 'text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200'
               }`}
             >
-              <Zap className="w-3.5 h-3.5 text-blue-600" />
+              <Zap className="w-3.5 h-3.5 text-orange-600" />
               <span>Agentic Tools 06</span>
             </Link>
 
             {/* HackFusion Multi-Agent & Observability Hub */}
             <Link
               href="/agents"
-              className={`px-2.5 py-1.5 rounded-md transition flex items-center gap-1.5 text-xs font-bold ${
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 text-xs font-bold ${
                 pathname === '/agents'
-                  ? 'text-amber-900 bg-amber-100 border border-amber-300'
-                  : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200'
+                  ? 'text-amber-950 bg-amber-100 border border-amber-300'
+                  : 'text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200'
               }`}
             >
-              <Bot className="w-3.5 h-3.5 text-amber-600" />
+              <Bot className="w-3.5 h-3.5 text-amber-700" />
               <span>Agent 2 & 3 Studio</span>
             </Link>
 
             <Link
               href="/trace"
-              className={`px-2.5 py-1.5 rounded-md transition flex items-center gap-1.5 text-xs font-bold ${
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 text-xs font-bold ${
                 pathname === '/trace'
-                  ? 'text-indigo-900 bg-indigo-100 border border-indigo-300'
-                  : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200'
+                  ? 'text-white bg-slate-800 border border-slate-800'
+                  : 'text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-200'
               }`}
             >
-              <Layers className="w-3.5 h-3.5 text-indigo-600" />
+              <Layers className="w-3.5 h-3.5 text-[#15803D]" />
               <span>Live Trace</span>
             </Link>
           </nav>
@@ -250,12 +254,12 @@ export default function Navbar() {
             {/* Notification Bell */}
             <Link
               href="/citizen/notifications"
-              className="relative p-2 rounded-full text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition"
+              className="relative p-2 rounded-full text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
               title="Notifications"
             >
               <Bell className="w-5 h-5" />
               {unreadCount > 0 && (
-                <span className="absolute top-1 right-1 bg-red-600 text-white text-[10px] font-bold rounded-full w-4 h-4 flex items-center justify-center animate-pulse">
+                <span className="absolute top-1 right-1 bg-red-600 text-white text-[10px] font-bold rounded-full w-4 h-4 flex items-center justify-center">
                   {unreadCount > 9 ? '9+' : unreadCount}
                 </span>
               )}
@@ -270,25 +274,25 @@ export default function Navbar() {
             <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-200">
               <Link
                 href="/login"
-                className="flex items-center gap-2 px-2.5 py-1 rounded-xl hover:bg-slate-100 transition border border-transparent hover:border-slate-200"
+                className="flex items-center gap-2 px-2.5 py-1 rounded-lg hover:bg-slate-100 transition-colors border border-transparent hover:border-slate-200"
                 title="Switch User / Admin Login"
               >
                 <div className="text-right">
-                  <div className="text-xs font-bold text-slate-900 truncate max-w-[130px]">
+                  <div className="text-xs font-bold text-slate-800 truncate max-w-[130px]">
                     {user?.name || 'Citizen'}
                   </div>
                   <div className="text-[10px] font-semibold text-orange-700 uppercase tracking-wider">
                     {role.replace('_', ' ')}
                   </div>
                 </div>
-                <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-300 flex items-center justify-center text-slate-700">
+                <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700">
                   <User className="w-4 h-4" />
                 </div>
               </Link>
 
               <Link
                 href="/login"
-                className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white flex items-center gap-1 shadow-xs transition"
+                className="text-xs font-bold px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white flex items-center gap-1 shadow-sm transition-colors"
                 title="Unified User & Admin Login"
               >
                 <LogIn className="w-3.5 h-3.5" />

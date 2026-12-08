@@ -1,61 +1,196 @@
-// JanSahayak AI - Agentic Tools (Autonomous Backend Execution Engine)
-// Fulfills Card 06: "Real-world Action (Tool Use)"
-// Executes autonomous backend actions:
-// 1. State changes directly in database (SQLite)
-// 2. Autonomous assignment to designated department assignees
-// 3. Webhook dispatches to external workflows (Mock / n8n / Zapier)
-// 4. Real-time status updates via simulated channels (WhatsApp, Email, In-App)
+// JanSahayak AI - Agent 06: Real-World Action & Autonomous Backend Execution
+// Executes authorized backend actions through 4 structured tools:
+// 1. toolUpdateDatabaseState (tool_update_database_state)
+// 2. toolAutonomousAssignment (tool_autonomous_assignment)
+// 3. toolDispatchWebhook (tool_dispatch_webhook)
+// 4. toolSendMultichannelNotification (tool_send_multichannel_notification)
+// Persists every execution to AgentToolExecutionLog in SQLite (no volatile memory-only logs).
 
+import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { validateStateTransition } from '@/lib/state-machine';
-import { UserRole } from '@/lib/permissions';
+import { hasPermission, UserRole } from '@/lib/permissions';
+import { SecurityGuard } from '@/lib/security';
+
+export type AgentToolName =
+  | 'tool_update_database_state'
+  | 'tool_autonomous_assignment'
+  | 'tool_dispatch_webhook'
+  | 'tool_send_multichannel_notification';
 
 export interface ToolExecutionLog {
   id: string;
-  toolName: 'tool_update_database_state' | 'tool_autonomous_assignment' | 'tool_dispatch_webhook' | 'tool_send_multichannel_notification';
-  status: 'SUCCESS' | 'FAILED' | 'PENDING';
+  toolName: AgentToolName;
+  status: 'SUCCESS' | 'FAILED' | 'SIMULATED' | 'PENDING';
   inputPayload: Record<string, any>;
   outputPayload: Record<string, any>;
   timestamp: string;
   executionTimeMs: number;
   description: string;
   complaintToken?: string;
+  rootIncidentId?: string | null;
   channel?: string;
+  isSimulated?: boolean;
+  errorMessage?: string | null;
 }
 
-// In-memory ring buffer of the most recent autonomous tool executions for the UI Console
-const RECENT_TOOL_LOGS: ToolExecutionLog[] = [];
-const MAX_LOGS = 100;
+export type LifecycleNotificationEvent =
+  | 'COMPLAINT_REGISTRATION'
+  | 'COMPLAINT_ASSIGNMENT'
+  | 'OFFICER_ASSIGNMENT'
+  | 'INSPECTION_UPDATE'
+  | 'APPROVAL_DECISION'
+  | 'SLA_RISK_ALERT'
+  | 'ESCALATION'
+  | 'RESOLUTION_REPORT'
+  | 'COMPLAINT_REOPENING'
+  | 'FINAL_CLOSURE';
 
-function recordToolLog(log: ToolExecutionLog) {
-  RECENT_TOOL_LOGS.unshift(log);
-  if (RECENT_TOOL_LOGS.length > MAX_LOGS) {
-    RECENT_TOOL_LOGS.pop();
+const ALLOWED_AGENT_MUTATION_ROLES: string[] = [
+  'ADMIN',
+  'SENIOR_OFFICER',
+  'DEPARTMENT_SUPERVISOR',
+  'GRIEVANCE_DESK_OPERATOR',
+  'FIELD_OFFICER',
+  'CFC_CLERK',
+  'AGENTIC_CONTROLLER',
+];
+
+async function persistToolLog(params: {
+  toolName: AgentToolName;
+  actionType?: string;
+  complaintId?: string | null;
+  complaintToken?: string | null;
+  rootIncidentId?: string | null;
+  actorId?: string | null;
+  actorRole?: string | null;
+  status: 'SUCCESS' | 'FAILED' | 'SIMULATED' | 'PENDING';
+  idempotencyKey?: string | null;
+  inputPayload: Record<string, any>;
+  outputPayload: Record<string, any>;
+  errorMessage?: string | null;
+  executionTimeMs: number;
+  isSimulated?: boolean;
+  description: string;
+}) {
+  try {
+    const row = await prisma.agentToolExecutionLog.create({
+      data: {
+        tool_name: params.toolName,
+        action_type: params.actionType || 'AUTONOMOUS',
+        complaint_id: params.complaintId || null,
+        complaint_token: params.complaintToken || null,
+        root_incident_id: params.rootIncidentId || null,
+        actor_id: params.actorId || null,
+        actor_role: params.actorRole || 'AGENTIC_CONTROLLER',
+        status: params.status,
+        idempotency_key: params.idempotencyKey || null,
+        input_payload: JSON.stringify(params.inputPayload),
+        output_payload: JSON.stringify(params.outputPayload),
+        error_message: params.errorMessage || null,
+        execution_time_ms: params.executionTimeMs,
+        is_simulated: Boolean(params.isSimulated),
+      },
+    });
+    return row;
+  } catch (err: any) {
+    // Handle idempotency unique key silently if duplicate
+    if (err?.code === 'P2002' && params.idempotencyKey) {
+      return await prisma.agentToolExecutionLog.findUnique({
+        where: { idempotency_key: params.idempotencyKey },
+      });
+    }
+    console.warn('Could not persist tool log:', err?.message || err);
+    return null;
+  }
+}
+
+function redactWebhookUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return 'configured-webhook-endpoint';
   }
 }
 
 export class AgentToolExecutor {
   /**
-   * Retrieves all recent autonomous tool execution logs.
+   * Retrieves persistent tool execution logs from SQLite.
    */
-  static getRecentLogs(limit = 30): ToolExecutionLog[] {
-    return RECENT_TOOL_LOGS.slice(0, limit);
+  static async getRecentLogs(limit = 40, filters?: { toolName?: string; status?: string }): Promise<ToolExecutionLog[]> {
+    const where: any = {};
+    if (filters?.toolName && filters.toolName !== 'ALL') where.tool_name = filters.toolName;
+    if (filters?.status && filters.status !== 'ALL') where.status = filters.status;
+
+    const rows = await prisma.agentToolExecutionLog.findMany({
+      where,
+      orderBy: { created_at: 'desc' },
+      take: limit,
+    });
+
+    return rows.map((r) => {
+      let inputPayload: any = {};
+      let outputPayload: any = {};
+      try {
+        if (r.input_payload) inputPayload = JSON.parse(r.input_payload);
+      } catch {}
+      try {
+        if (r.output_payload) outputPayload = JSON.parse(r.output_payload);
+      } catch {}
+
+      return {
+        id: r.id,
+        toolName: r.tool_name as AgentToolName,
+        status: r.status as ToolExecutionLog['status'],
+        inputPayload,
+        outputPayload,
+        timestamp: r.created_at.toISOString(),
+        executionTimeMs: r.execution_time_ms,
+        description:
+          outputPayload?.summary ||
+          r.error_message ||
+          `${r.tool_name} (${r.status})`,
+        complaintToken: r.complaint_token || undefined,
+        rootIncidentId: r.root_incident_id,
+        channel: outputPayload?.channels ? Object.keys(outputPayload.channels).join(', ') : undefined,
+        isSimulated: r.is_simulated,
+        errorMessage: r.error_message,
+      };
+    });
   }
 
   /**
-   * TOOL 1: Executes State Changes directly in the database/backend
+   * TOOL 1: tool_update_database_state
+   * Validates complaint ID, current state, transition rules, and authorization,
+   * updates DB transactionally, and writes StatusHistory + ComplaintEvent + AuditLog.
    */
   static async toolUpdateDatabaseState(params: {
     complaintId: string;
     toStatus: string;
     remarks?: string;
-    actorId?: string;
+    actorId?: string | null;
     actorRole?: string;
   }): Promise<{ success: boolean; data?: any; error?: string }> {
     const start = Date.now();
-    const { complaintId, toStatus, remarks, actorId = 'system-agent', actorRole = 'AGENTIC_CONTROLLER' } = params;
+    const {
+      complaintId,
+      toStatus,
+      remarks,
+      actorId = null,
+      actorRole = 'AGENTIC_CONTROLLER',
+    } = params;
 
     try {
+      // 1. Authorization check
+      if (!ALLOWED_AGENT_MUTATION_ROLES.includes(actorRole)) {
+        throw new Error(`Unauthorized role '${actorRole}' for state update.`);
+      }
+
+      if (actorRole !== 'AGENTIC_CONTROLLER' && toStatus === 'CLOSED' && !['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(actorRole)) {
+        throw new Error(`Role '${actorRole}' is not permitted to close complaints.`);
+      }
+
       const complaint = await prisma.complaint.findFirst({
         where: { OR: [{ id: complaintId }, { complaint_id: complaintId }] },
       });
@@ -64,172 +199,320 @@ export class AgentToolExecutor {
         throw new Error(`Complaint #${complaintId} not found in database.`);
       }
 
-      const fromStatus = complaint.status;
+      // 2. Statutory Sensitive Guard: Never auto-close sensitive cases
+      if (toStatus === 'CLOSED' && complaint.sensitive_flag && !['SENIOR_OFFICER', 'ADMIN'].includes(actorRole)) {
+        throw new Error('SENSITIVE CASE SAFETY GUARD: Sensitive complaints can only be closed by Senior Officer / Admin.');
+      }
 
-      // Validate transition via state-machine
+      // 3. Do not bypass HUMAN_REVIEW_REQUIRED via autonomous controller
+      if (complaint.status === 'HUMAN_REVIEW_REQUIRED' && actorRole === 'AGENTIC_CONTROLLER') {
+        throw new Error('HUMAN REVIEW GUARD: Complaints in HUMAN_REVIEW_REQUIRED require authorized human operator review.');
+      }
+
+      const fromStatus = complaint.status;
       const transitionValidation = validateStateTransition(fromStatus, toStatus);
       if (!transitionValidation.isValid) {
         throw new Error(transitionValidation.error || `Invalid transition from ${fromStatus} to ${toStatus}`);
       }
 
-      // Update Database Record
-      const updated = await prisma.complaint.update({
-        where: { id: complaint.id },
-        data: {
-          status: toStatus,
-          updated_at: new Date(),
-        },
+      // Verify actorId exists in users table if provided (avoid FK errors)
+      let validActorId: string | null = null;
+      if (actorId) {
+        const userExists = await prisma.user.findUnique({ where: { id: actorId }, select: { id: true } });
+        validActorId = userExists?.id || null;
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const comp = await tx.complaint.update({
+          where: { id: complaint.id },
+          data: { status: toStatus, updated_at: new Date() },
+        });
+
+        await tx.complaintStatusHistory.create({
+          data: {
+            complaint_id: complaint.id,
+            from_status: fromStatus,
+            to_status: toStatus,
+            changed_by_id: validActorId,
+            remarks: remarks || `State transition via Agent 06 (${actorRole}): ${fromStatus} -> ${toStatus}`,
+          },
+        });
+
+        await tx.complaintEvent.create({
+          data: {
+            complaint_id: complaint.id,
+            event_type: 'TOOL_DATABASE_MUTATION',
+            actor_id: validActorId,
+            actor_role: actorRole,
+            payload_json: JSON.stringify({ fromStatus, toStatus, remarks }),
+            description: `[AGENTIC TOOL: tool_update_database_state] Transitioned #${complaint.complaint_id} from ${fromStatus} to ${toStatus}.`,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            user_id: validActorId,
+            action: 'TOOL_UPDATE_DATABASE_STATE',
+            entity_type: 'Complaint',
+            entity_id: complaint.id,
+            old_values: JSON.stringify({ status: fromStatus }),
+            new_values: JSON.stringify({ status: toStatus, remarks, actorRole }),
+          },
+        });
+
+        return comp;
       });
 
-      // Write Status History
-      await prisma.complaintStatusHistory.create({
-        data: {
-          complaint_id: complaint.id,
-          from_status: fromStatus,
-          to_status: toStatus,
-          changed_by_id: actorId,
-          remarks: remarks || `Autonomous state transition executed by Agentic Tool: ${fromStatus} -> ${toStatus}`,
-        },
-      });
-
-      // Record Audit Event
-      await prisma.complaintEvent.create({
-        data: {
-          complaint_id: complaint.id,
-          event_type: 'TOOL_DATABASE_MUTATION',
-          actor_role: actorRole,
-          payload_json: JSON.stringify({ fromStatus, toStatus, remarks }),
-          description: `[AGENTIC TOOL: tool_update_database_state] Transitioned #${complaint.complaint_id} to ${toStatus}.`,
-        },
-      });
-
-      const log: ToolExecutionLog = {
-        id: `tool-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      const summary = `State changed directly in DB: ${fromStatus} -> ${toStatus}`;
+      await persistToolLog({
         toolName: 'tool_update_database_state',
-        status: 'SUCCESS',
-        inputPayload: { complaintId, fromStatus, toStatus, remarks },
-        outputPayload: { updatedId: updated.id, newStatus: updated.status, verified: true },
-        timestamp: new Date().toISOString(),
-        executionTimeMs: Date.now() - start,
-        description: `State changed directly in SQLite DB: ${fromStatus} ➔ ${toStatus}`,
+        complaintId: complaint.id,
         complaintToken: complaint.complaint_id,
-      };
-      recordToolLog(log);
+        rootIncidentId: complaint.root_incident_id,
+        actorId: validActorId,
+        actorRole,
+        status: 'SUCCESS',
+        inputPayload: { complaintId: complaint.complaint_id, fromStatus, toStatus, remarks },
+        outputPayload: { updatedId: updated.id, newStatus: updated.status, verified: true, summary },
+        executionTimeMs: Date.now() - start,
+        isSimulated: false,
+        description: summary,
+      });
 
       return { success: true, data: updated };
     } catch (err: any) {
-      const log: ToolExecutionLog = {
-        id: `tool-err-${Date.now()}`,
+      await persistToolLog({
         toolName: 'tool_update_database_state',
+        complaintToken: complaintId,
+        actorRole,
         status: 'FAILED',
-        inputPayload: params,
-        outputPayload: { error: err.message },
-        timestamp: new Date().toISOString(),
+        inputPayload: { complaintId, toStatus, remarks },
+        outputPayload: { error: err.message, summary: `Failed DB update: ${err.message}` },
+        errorMessage: err.message,
         executionTimeMs: Date.now() - start,
-        description: `Failed database state update: ${err.message}`,
-      };
-      recordToolLog(log);
+        isSimulated: false,
+        description: `Failed DB state update: ${err.message}`,
+      });
       return { success: false, error: err.message };
     }
   }
 
   /**
-   * TOOL 2: Autonomous Assignment to Designated Department & Assignee
+   * TOOL 2: tool_autonomous_assignment
+   * Identifies responsible department, finds eligible available officers with lowest caseload,
+   * prevents unauthorized or concurrent double-assignments, never invents officers.
    */
   static async toolAutonomousAssignment(params: {
     complaintId: string;
     targetDepartmentId?: string;
     targetOfficerId?: string;
+    actorId?: string | null;
+    actorRole?: string;
+    reassign?: boolean;
   }): Promise<{ success: boolean; data?: any; error?: string }> {
     const start = Date.now();
-    try {
-      const complaint = await prisma.complaint.findFirst({
-        where: { OR: [{ id: params.complaintId }, { complaint_id: params.complaintId }] },
-        include: { department: true },
-      });
+    const {
+      complaintId,
+      targetDepartmentId,
+      targetOfficerId,
+      actorId = null,
+      actorRole = 'AGENTIC_CONTROLLER',
+      reassign = false,
+    } = params;
 
-      if (!complaint) {
-        throw new Error(`Complaint #${params.complaintId} not found.`);
+    try {
+      if (!ALLOWED_AGENT_MUTATION_ROLES.includes(actorRole)) {
+        throw new Error(`Unauthorized role '${actorRole}' for officer assignment.`);
+      }
+      if (
+        actorRole !== 'AGENTIC_CONTROLLER' &&
+        !hasPermission(actorRole, 'COMPLAINT_ASSIGN')
+      ) {
+        throw new Error(`Role '${actorRole}' lacks COMPLAINT_ASSIGN permission.`);
       }
 
-      let deptId = params.targetDepartmentId || complaint.department_id;
-      let selectedOfficer = null;
+      const complaint = await prisma.complaint.findFirst({
+        where: { OR: [{ id: complaintId }, { complaint_id: complaintId }] },
+        include: { department: true },
+      });
+      if (!complaint) {
+        throw new Error(`Complaint #${complaintId} not found.`);
+      }
 
-      // Find an available officer in this department
-      if (params.targetOfficerId) {
-        selectedOfficer = await prisma.officer.findUnique({
-          where: { id: params.targetOfficerId },
+      if (complaint.status === 'HUMAN_REVIEW_REQUIRED' && actorRole === 'AGENTIC_CONTROLLER') {
+        throw new Error('HUMAN REVIEW GUARD: Cannot auto-assign complaint awaiting mandatory human review.');
+      }
+      if (['CLOSED', 'CANCELLED_WITH_REASON'].includes(complaint.status)) {
+        throw new Error(`Cannot assign officer to terminal complaint in status '${complaint.status}'.`);
+      }
+
+      if (complaint.assigned_officer_id && !reassign) {
+        const existingOfficer = await prisma.officer.findUnique({
+          where: { id: complaint.assigned_officer_id },
           include: { user: true },
         });
+        if (existingOfficer) {
+          throw new Error(
+            `Complaint #${complaint.complaint_id} is already assigned to ${existingOfficer.user.name} (${existingOfficer.designation}).`
+          );
+        }
+      }
+
+      const deptId = targetDepartmentId || complaint.department_id;
+      const deptExists = await prisma.department.findUnique({ where: { id: deptId } });
+      if (!deptExists || !deptExists.is_active) {
+        throw new Error(`Department '${deptId}' is missing or inactive.`);
+      }
+
+      let selectedOfficer = null;
+      if (targetOfficerId) {
+        const cand = await prisma.officer.findUnique({
+          where: { id: targetOfficerId },
+          include: { user: true },
+        });
+        if (!cand || !cand.is_available) {
+          throw new Error(`Requested officer '${targetOfficerId}' is unavailable or inactive.`);
+        }
+        selectedOfficer = cand;
       } else {
-        // Query available officers in department with lowest active load
         const departmentOfficers = await prisma.officer.findMany({
           where: { department_id: deptId, is_available: true },
           include: {
             user: true,
-            _count: { select: { complaints: { where: { status: { notIn: ['CLOSED'] } } } } },
+            _count: {
+              select: {
+                complaints: { where: { status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON'] } } },
+              },
+            },
           },
           orderBy: { created_at: 'asc' },
         });
 
-        if (departmentOfficers.length > 0) {
-          // Select officer with minimum active caseload
-          departmentOfficers.sort((a, b) => a._count.complaints - b._count.complaints);
-          selectedOfficer = departmentOfficers[0];
+        if (departmentOfficers.length === 0) {
+          throw new Error(
+            `No available municipal officer found in department '${deptExists.name}' (${deptExists.code}). Requires Supervisor manual allocation.`
+          );
+        }
+
+        departmentOfficers.sort((a, b) => a._count.complaints - b._count.complaints);
+        selectedOfficer = departmentOfficers[0];
+      }
+
+      // Resolve valid assigner User ID (prefer actorId, else department supervisor, else senior officer)
+      let assignerUserId: string | null = null;
+      if (actorId) {
+        const u = await prisma.user.findUnique({ where: { id: actorId }, select: { id: true } });
+        assignerUserId = u?.id || null;
+      }
+      if (!assignerUserId) {
+        const candidates = await prisma.user.findMany({
+          where: { role: { in: ['DEPARTMENT_SUPERVISOR', 'ADMIN'] } },
+          select: { id: true, role: true, department_id: true },
+        });
+        const sup =
+          candidates.find((u) => u.role === 'DEPARTMENT_SUPERVISOR' && u.department_id === deptId) ||
+          candidates.find((u) => u.role === 'DEPARTMENT_SUPERVISOR') ||
+          candidates.find((u) => u.role === 'ADMIN');
+        assignerUserId = sup?.id || selectedOfficer.user_id;
+      }
+
+      const nextStatus = ['REGISTERED', 'TRIAGED'].includes(complaint.status)
+        ? 'ASSIGNED'
+        : complaint.status;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        // Atomic guard against concurrent assignment race when !reassign
+        if (!reassign) {
+          const claimed = await tx.complaint.updateMany({
+            where: { id: complaint.id, assigned_officer_id: null },
+            data: {
+              department_id: deptId,
+              assigned_officer_id: selectedOfficer!.id,
+              status: nextStatus,
+              updated_at: new Date(),
+            },
+          });
+          if (claimed.count === 0) {
+            throw new Error(`Concurrent assignment conflict: Complaint #${complaint.complaint_id} was already assigned.`);
+          }
         } else {
-          // Fallback to any active officer in system
-          selectedOfficer = await prisma.officer.findFirst({
-            include: { user: true },
+          await tx.complaint.update({
+            where: { id: complaint.id },
+            data: {
+              department_id: deptId,
+              assigned_officer_id: selectedOfficer!.id,
+              status: nextStatus,
+              updated_at: new Date(),
+            },
           });
         }
-      }
 
-      if (!selectedOfficer) {
-        throw new Error('No municipal officer available for autonomous assignment.');
-      }
+        await tx.complaintAssignment.create({
+          data: {
+            complaint_id: complaint.id,
+            assigned_to_user_id: selectedOfficer!.user_id,
+            assigned_by_user_id: assignerUserId!,
+            role: selectedOfficer!.designation,
+            notes: `Autonomous workload-balanced assignment (${actorRole}): ${selectedOfficer!.user.name}`,
+          },
+        });
 
-      // Execute assignment in database
-      const updated = await prisma.complaint.update({
-        where: { id: complaint.id },
-        data: {
-          department_id: deptId,
-          assigned_officer_id: selectedOfficer.id,
-          status: complaint.status === 'REGISTERED' ? 'TRIAGED' : complaint.status,
-          updated_at: new Date(),
-        },
-        include: { department: true, assigned_officer: { include: { user: true } } },
+        if (nextStatus !== complaint.status) {
+          await tx.complaintStatusHistory.create({
+            data: {
+              complaint_id: complaint.id,
+              from_status: complaint.status,
+              to_status: nextStatus,
+              changed_by_id: assignerUserId,
+              remarks: `Autonomously assigned to ${selectedOfficer!.user.name} (${selectedOfficer!.designation})`,
+            },
+          });
+        }
+
+        await tx.complaintEvent.create({
+          data: {
+            complaint_id: complaint.id,
+            event_type: 'TOOL_AUTONOMOUS_ASSIGNMENT',
+            actor_id: assignerUserId,
+            actor_role: actorRole,
+            payload_json: JSON.stringify({
+              departmentId: deptId,
+              officerId: selectedOfficer!.id,
+              officerName: selectedOfficer!.user.name,
+              designation: selectedOfficer!.designation,
+            }),
+            description: `[AGENTIC TOOL: tool_autonomous_assignment] Allocated to ${selectedOfficer!.user.name} (${selectedOfficer!.designation}).`,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            user_id: assignerUserId,
+            action: 'TOOL_AUTONOMOUS_ASSIGNMENT',
+            entity_type: 'Complaint',
+            entity_id: complaint.id,
+            new_values: JSON.stringify({
+              officer_id: selectedOfficer!.id,
+              officer_name: selectedOfficer!.user.name,
+              status: nextStatus,
+            }),
+          },
+        });
+
+        return await tx.complaint.findUnique({
+          where: { id: complaint.id },
+          include: { department: true, assigned_officer: { include: { user: true } } },
+        });
       });
 
-      // Create official assignment record
-      await prisma.complaintAssignment.create({
-        data: {
-          complaint_id: complaint.id,
-          assigned_to_user_id: selectedOfficer.user_id,
-          assigned_by_user_id: selectedOfficer.user_id,
-          role: 'AUTONOMOUS_WORKLOAD_BALANCER',
-          notes: `Autonomous assignment by Agentic Tools: ${selectedOfficer.user.name} (${selectedOfficer.designation})`,
-        },
-      });
-
-      // Write audit event
-      await prisma.complaintEvent.create({
-        data: {
-          complaint_id: complaint.id,
-          event_type: 'TOOL_AUTONOMOUS_ASSIGNMENT',
-          actor_role: 'AGENTIC_CONTROLLER',
-          payload_json: JSON.stringify({
-            departmentId: deptId,
-            officerId: selectedOfficer.id,
-            officerName: selectedOfficer.user.name,
-            designation: selectedOfficer.designation,
-          }),
-          description: `[AGENTIC TOOL: tool_autonomous_assignment] Allocated to ${selectedOfficer.user.name} (${selectedOfficer.designation}).`,
-        },
-      });
-
-      const log: ToolExecutionLog = {
-        id: `tool-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      const summary = `Assigned to ${selectedOfficer.user.name} (${selectedOfficer.designation})`;
+      await persistToolLog({
         toolName: 'tool_autonomous_assignment',
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        rootIncidentId: complaint.root_incident_id,
+        actorId: assignerUserId,
+        actorRole,
         status: 'SUCCESS',
         inputPayload: { complaintId: complaint.complaint_id, deptId },
         outputPayload: {
@@ -237,78 +520,118 @@ export class AgentToolExecutor {
           designation: selectedOfficer.designation,
           badge: selectedOfficer.badge_no,
           employeeId: selectedOfficer.employee_id,
-          department: updated.department.name,
+          department: deptExists.name,
+          newStatus: nextStatus,
+          summary,
         },
-        timestamp: new Date().toISOString(),
         executionTimeMs: Date.now() - start,
-        description: `Autonomous assignment to ${selectedOfficer.user.name} (${selectedOfficer.designation})`,
-        complaintToken: complaint.complaint_id,
-      };
-      recordToolLog(log);
+        isSimulated: false,
+        description: summary,
+      });
 
       return { success: true, data: updated };
     } catch (err: any) {
-      const log: ToolExecutionLog = {
-        id: `tool-err-${Date.now()}`,
+      await persistToolLog({
         toolName: 'tool_autonomous_assignment',
+        complaintToken: complaintId,
+        actorRole,
         status: 'FAILED',
-        inputPayload: params,
-        outputPayload: { error: err.message },
-        timestamp: new Date().toISOString(),
+        inputPayload: { complaintId, targetDepartmentId, targetOfficerId },
+        outputPayload: { error: err.message, summary: `Assignment failed: ${err.message}` },
+        errorMessage: err.message,
         executionTimeMs: Date.now() - start,
+        isSimulated: false,
         description: `Failed autonomous assignment: ${err.message}`,
-      };
-      recordToolLog(log);
+      });
       return { success: false, error: err.message };
     }
   }
 
   /**
-   * TOOL 3: Dispatches Webhooks to trigger external workflows (mock / n8n / Zapier)
+   * TOOL 3: tool_dispatch_webhook
+   * Dispatches structured JSON payload to n8n / Zapier / Mock webhook.
+   * Implements retries, timeout, secret protection, idempotency, and honest simulated status.
    */
   static async toolDispatchWebhook(params: {
     complaintId: string;
     eventType?: string;
     webhookTarget?: 'mock' | 'n8n' | 'zapier';
+    idempotencyKey?: string;
+    simulateFailure?: boolean;
     customPayload?: Record<string, any>;
-  }): Promise<{ success: boolean; data?: any; error?: string }> {
+  }): Promise<{ success: boolean; simulated?: boolean; data?: any; error?: string }> {
     const start = Date.now();
-    const { complaintId, eventType = 'GRIEVANCE_AUTOMATION_TRIGGER', webhookTarget = 'mock', customPayload = {} } = params;
+    const {
+      complaintId,
+      eventType = 'GRIEVANCE_AUTOMATION_TRIGGER',
+      webhookTarget = 'mock',
+      idempotencyKey,
+      simulateFailure = false,
+      customPayload = {},
+    } = params;
 
     try {
       const complaint = await prisma.complaint.findFirst({
         where: { OR: [{ id: complaintId }, { complaint_id: complaintId }] },
-        include: { department: true, assigned_officer: { include: { user: true } } },
+        include: {
+          department: true,
+          root_incident: true,
+          assigned_officer: { include: { user: true } },
+        },
       });
 
       if (!complaint) {
         throw new Error(`Complaint #${complaintId} not found.`);
       }
 
-      // Check for synthetic webhook id in department directory
+      const effectiveKey =
+        idempotencyKey || `WH:${complaint.id}:${eventType}:${webhookTarget}`;
+
+      // Prevent duplicate webhook dispatch for the same idempotency key
+      const existingDup = await prisma.agentToolExecutionLog.findUnique({
+        where: { idempotency_key: effectiveKey },
+      });
+      if (existingDup && existingDup.status !== 'FAILED') {
+        let parsedOut = {};
+        try {
+          parsedOut = existingDup.output_payload ? JSON.parse(existingDup.output_payload) : {};
+        } catch {}
+        return {
+          success: true,
+          simulated: existingDup.is_simulated,
+          data: { deduplicated: true, ...parsedOut },
+        };
+      }
+
       const deptDir = await prisma.departmentDirectory.findUnique({
         where: { department_id: complaint.department_id },
       });
 
       const webhookId = deptDir?.mock_webhook_id || `MOCK-WEBHOOK-${complaint.department.code || 'DEPT'}`;
-      const webhookUrl =
+      const eventRefId = `EVT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+      // Check real external webhook URL in env without ever exposing secrets
+      const externalUrl =
         webhookTarget === 'n8n'
-          ? `https://automation.nagarpalika.gov.in/webhook/n8n/${webhookId}`
+          ? process.env.N8N_WEBHOOK_URL
           : webhookTarget === 'zapier'
-          ? `https://hooks.zapier.com/hooks/catch/jansahayak/${webhookId}`
-          : `https://mock-gateway.internal/webhooks/${webhookId}`;
+          ? process.env.ZAPIER_WEBHOOK_URL
+          : undefined;
+
+      const isExternalConfigured = Boolean(externalUrl && /^https?:\/\//i.test(externalUrl) && !simulateFailure);
 
       const payload = {
+        event_reference_id: eventRefId,
         webhook_id: webhookId,
         event: eventType,
         target_platform: webhookTarget.toUpperCase(),
-        target_url: webhookUrl,
         timestamp: new Date().toISOString(),
         data: {
           complaint_id: complaint.complaint_id,
+          root_incident_id: complaint.root_incident_id,
+          root_incident_code: complaint.root_incident?.incident_code || null,
           category: complaint.category,
           subcategory: complaint.subcategory,
-          description: complaint.description,
           location: complaint.location,
           urgency: complaint.urgency,
           priority: complaint.priority,
@@ -316,71 +639,244 @@ export class AgentToolExecutor {
           department: complaint.department.name,
           assigned_officer: complaint.assigned_officer?.user?.name || 'Pending Allocation',
           sla_deadline: complaint.sla_deadline,
-          live_track_url: `http://localhost:3000/citizen/complaints/${complaint.complaint_id}`,
-        },
-        metadata: {
-          is_synthetic_demo: true,
-          security_rule: 'Non-operational mock payload recorded safely for workflow evaluation.',
         },
         ...customPayload,
       };
 
-      // Record in complaint events
+      if (simulateFailure) {
+        throw new Error(`Simulated webhook endpoint timeout for ${webhookTarget.toUpperCase()} (${webhookId}).`);
+      }
+
+      let isSimulated = true;
+      let statusCode = 200;
+      let statusText = 'SIMULATED_MOCK_ACK';
+      let endpointDisplay = `mock://internal/${webhookId}`;
+
+      if (isExternalConfigured && externalUrl) {
+        endpointDisplay = redactWebhookUrl(externalUrl);
+        let delivered = false;
+        let lastErr = '';
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (process.env.WEBHOOK_SECRET) {
+          headers['X-JanSahayak-Signature'] = crypto
+            .createHmac('sha256', process.env.WEBHOOK_SECRET)
+            .update(JSON.stringify(payload))
+            .digest('hex');
+        }
+
+        // Up to 2 attempts with 5s timeout
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 5000);
+            const res = await fetch(externalUrl, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload),
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            statusCode = res.status;
+            statusText = res.statusText || `HTTP_${res.status}`;
+            if (res.ok) {
+              delivered = true;
+              isSimulated = false;
+              break;
+            }
+            lastErr = `External endpoint responded HTTP ${res.status}`;
+          } catch (fetchErr: any) {
+            lastErr = fetchErr?.message || 'Network error';
+          }
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 300));
+        }
+
+        if (!delivered) {
+          throw new Error(`External ${webhookTarget.toUpperCase()} webhook failed: ${lastErr}`);
+        }
+      }
+
       await prisma.complaintEvent.create({
         data: {
           complaint_id: complaint.id,
-          event_type: 'MOCK_WEBHOOK_DISPATCHED',
+          event_type: isSimulated ? 'MOCK_WEBHOOK_DISPATCHED' : 'EXTERNAL_WEBHOOK_DISPATCHED',
           actor_role: 'WEBHOOK_AUTOMATION_GATEWAY',
-          payload_json: JSON.stringify(payload),
-          description: `[AGENTIC TOOL: tool_dispatch_webhook] Dispatched workflow trigger to ${webhookTarget.toUpperCase()} Gateway (${webhookId}).`,
+          payload_json: JSON.stringify({
+            event_reference_id: eventRefId,
+            webhook_id: webhookId,
+            target_platform: webhookTarget.toUpperCase(),
+            simulated: isSimulated,
+            status_code: statusCode,
+          }),
+          description: isSimulated
+            ? `[SIMULATED WEBHOOK] Recorded non-operational ${webhookTarget.toUpperCase()} webhook (${webhookId}, ref ${eventRefId}).`
+            : `[EXTERNAL WEBHOOK] Delivered to ${webhookTarget.toUpperCase()} (${endpointDisplay}, ref ${eventRefId}).`,
         },
       });
 
-      const log: ToolExecutionLog = {
-        id: `tool-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-        toolName: 'tool_dispatch_webhook',
-        status: 'SUCCESS',
-        inputPayload: { complaintToken: complaint.complaint_id, webhookTarget, webhookId },
-        outputPayload: {
-          webhookUrl,
-          statusCode: 200,
-          statusText: 'MOCK_DELIVERED_ACK',
-          payloadSnippet: payload.data,
-        },
-        timestamp: new Date().toISOString(),
-        executionTimeMs: Date.now() - start,
-        description: `Dispatched webhook trigger to ${webhookTarget.toUpperCase()} gateway (${webhookId})`,
-        complaintToken: complaint.complaint_id,
-      };
-      recordToolLog(log);
+      const summary = isSimulated
+        ? `Simulated ${webhookTarget.toUpperCase()} webhook (${webhookId}) [MOCK]`
+        : `Delivered to external ${webhookTarget.toUpperCase()} webhook (${endpointDisplay})`;
 
-      return { success: true, data: { webhookId, webhookUrl, payload } };
-    } catch (err: any) {
-      const log: ToolExecutionLog = {
-        id: `tool-err-${Date.now()}`,
-        toolName: 'tool_dispatch_webhook',
-        status: 'FAILED',
-        inputPayload: params,
-        outputPayload: { error: err.message },
-        timestamp: new Date().toISOString(),
-        executionTimeMs: Date.now() - start,
-        description: `Failed webhook dispatch: ${err.message}`,
+      const outputPayload = {
+        eventReferenceId: eventRefId,
+        webhookId,
+        endpoint: endpointDisplay,
+        statusCode,
+        statusText,
+        simulated: isSimulated,
+        payloadSnippet: payload.data,
+        summary,
       };
-      recordToolLog(log);
+
+      await persistToolLog({
+        toolName: 'tool_dispatch_webhook',
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        rootIncidentId: complaint.root_incident_id,
+        status: isSimulated ? 'SIMULATED' : 'SUCCESS',
+        idempotencyKey: effectiveKey,
+        inputPayload: { complaintToken: complaint.complaint_id, webhookTarget, eventType, webhookId },
+        outputPayload,
+        executionTimeMs: Date.now() - start,
+        isSimulated,
+        description: summary,
+      });
+
+      return { success: true, simulated: isSimulated, data: { webhookId, eventRefId, payload, simulated: isSimulated } };
+    } catch (err: any) {
+      await persistToolLog({
+        toolName: 'tool_dispatch_webhook',
+        complaintToken: complaintId,
+        status: 'FAILED',
+        inputPayload: { complaintId, eventType, webhookTarget },
+        outputPayload: { error: err.message, summary: `Webhook failed: ${err.message}` },
+        errorMessage: err.message,
+        executionTimeMs: Date.now() - start,
+        isSimulated: true,
+        description: `Failed webhook dispatch: ${err.message}`,
+      });
       return { success: false, error: err.message };
     }
   }
 
   /**
-   * TOOL 4: Delivers real-time status updates via simulated channels (WhatsApp, Email)
+   * Builds localized notification templates in English, Marathi, and Hindi.
+   */
+  private static renderNotificationTemplate(params: {
+    eventType: LifecycleNotificationEvent;
+    token: string;
+    status: string;
+    deptName: string;
+    location: string;
+    language: string;
+    sensitive: boolean;
+    customMessage?: string;
+  }): { title: string; message: string } {
+    const { eventType, token, status, deptName, location, language, sensitive, customMessage } = params;
+    const safeLocation = sensitive ? 'Protected Location (Masked)' : location;
+
+    if (customMessage) {
+      return { title: `Grievance #${token} Update`, message: customMessage };
+    }
+
+    const lang = ['en', 'hi', 'mr'].includes(language) ? language : 'mr';
+    const eventLabels: Record<LifecycleNotificationEvent, { en: string; mr: string; hi: string }> = {
+      COMPLAINT_REGISTRATION: {
+        en: 'Registered',
+        mr: 'नोंदणीकृत',
+        hi: 'पंजीकृत',
+      },
+      COMPLAINT_ASSIGNMENT: {
+        en: 'Department Assigned',
+        mr: 'विभाग नियुक्त',
+        hi: 'विभाग आवंटित',
+      },
+      OFFICER_ASSIGNMENT: {
+        en: 'Officer Assigned',
+        mr: 'अधिकारी नियुक्त',
+        hi: 'अधिकारी नियुक्त',
+      },
+      INSPECTION_UPDATE: {
+        en: 'Field Inspection Update',
+        mr: 'स्थळ पाहणी अद्यतन',
+        hi: 'स्थल निरीक्षण अपडेट',
+      },
+      APPROVAL_DECISION: {
+        en: 'Sanction Approval Decision',
+        mr: 'मंजुरी निर्णय',
+        hi: 'स्वीकृति निर्णय',
+      },
+      SLA_RISK_ALERT: {
+        en: 'SLA Risk Alert',
+        mr: 'SLA जोखीम सूचना',
+        hi: 'SLA जोखिम चेतावनी',
+      },
+      ESCALATION: {
+        en: 'Escalated to Senior Officer',
+        mr: 'वरिष्ठांकडे वर्ग',
+        hi: 'वरिष्ठ अधिकारी को अग्रेषित',
+      },
+      RESOLUTION_REPORT: {
+        en: 'Resolution Reported',
+        mr: 'निवारण अहवाल सादर',
+        hi: 'निवारण रिपोर्ट प्रस्तुत',
+      },
+      COMPLAINT_REOPENING: {
+        en: 'Complaint Reopened',
+        mr: 'तक्रार पुन्हा सुरू',
+        hi: 'शिकायत पुनः खोली गई',
+      },
+      FINAL_CLOSURE: {
+        en: 'Final Closure Confirmed',
+        mr: 'अंतिम बंद',
+        hi: 'अंतिम समापन',
+      },
+    };
+
+    const label = eventLabels[eventType]?.[lang as 'en' | 'mr' | 'hi'] || eventType;
+
+    if (lang === 'hi') {
+      return {
+        title: `#${token} • ${label}`,
+        message: `जनसहाय्यक AI सूचना: आपकी शिकायत #${token} (${deptName}, ${safeLocation}) की स्थिति अब '${status}' है।`,
+      };
+    }
+    if (lang === 'en') {
+      return {
+        title: `#${token} • ${label}`,
+        message: `JanSahayak AI Update: Your grievance #${token} (${deptName}, ${safeLocation}) is now in status '${status}'.`,
+      };
+    }
+    return {
+      title: `#${token} • ${label}`,
+      message: `जनसहाय्यक AI सूचना: आपली तक्रार #${token} (${deptName}, ${safeLocation}) सद्यस्थिती: '${status}'.`,
+    };
+  }
+
+  /**
+   * TOOL 4: tool_send_multichannel_notification
+   * Dispatches Email / WhatsApp / SMS notifications with PII protection,
+   * duplicate prevention, multilingual templates, and failure handling.
    */
   static async toolSendMultichannelNotification(params: {
     complaintId: string;
-    channels?: Array<'WHATSAPP' | 'EMAIL' | 'SMS'>;
+    channels?: Array<'WHATSAPP' | 'EMAIL' | 'SMS' | 'IN_APP'>;
+    eventType?: LifecycleNotificationEvent;
+    language?: string;
     customMessage?: string;
-  }): Promise<{ success: boolean; data?: any; error?: string }> {
+    idempotencyKey?: string;
+    simulateFailure?: boolean;
+  }): Promise<{ success: boolean; simulated?: boolean; data?: any; error?: string }> {
     const start = Date.now();
-    const { complaintId, channels = ['WHATSAPP', 'EMAIL'], customMessage } = params;
+    const {
+      complaintId,
+      channels = ['WHATSAPP', 'EMAIL'],
+      eventType = 'COMPLAINT_REGISTRATION',
+      language,
+      customMessage,
+      idempotencyKey,
+      simulateFailure = false,
+    } = params;
 
     try {
       const complaint = await prisma.complaint.findFirst({
@@ -392,96 +888,121 @@ export class AgentToolExecutor {
         throw new Error(`Complaint #${complaintId} not found.`);
       }
 
-      const recipientPhone = complaint.citizen?.phone || '+91 98220 11001';
-      const recipientEmail = complaint.citizen?.email || 'citizen@jansahayak.gov.in';
-      const token = complaint.complaint_id;
+      const effectiveKey =
+        idempotencyKey || `NOTIF:${complaint.id}:${eventType}:${channels.slice().sort().join('+')}`;
+
+      const existingDup = await prisma.agentToolExecutionLog.findUnique({
+        where: { idempotency_key: effectiveKey },
+      });
+      if (existingDup && existingDup.status !== 'FAILED') {
+        let parsedOut = {};
+        try {
+          parsedOut = existingDup.output_payload ? JSON.parse(existingDup.output_payload) : {};
+        } catch {}
+        return { success: true, simulated: existingDup.is_simulated, data: { deduplicated: true, ...parsedOut } };
+      }
+
+      const maskedPii = SecurityGuard.maskPii({
+        name: complaint.citizen?.name,
+        phone: complaint.citizen?.phone,
+        email: complaint.citizen?.email,
+      });
+
+      const template = this.renderNotificationTemplate({
+        eventType,
+        token: complaint.complaint_id,
+        status: complaint.status,
+        deptName: complaint.department.name,
+        location: complaint.location,
+        language: language || complaint.language || 'mr',
+        sensitive: complaint.sensitive_flag || complaint.identity_protection_flag,
+        customMessage,
+      });
 
       const dispatchedChannels: Record<string, any> = {};
 
       for (const ch of channels) {
-        let content = customMessage;
-        if (!content) {
-          if (ch === 'WHATSAPP') {
-            content =
-              `🏛️ *महाराष्ट्र शासन • JanSahayak AI*\n\n` +
-              `नमस्ते! आपली तक्रार क्रमांक *#${token}* सिस्टीममध्ये दाखल झाली आहे.\n` +
-              `• विभाग: *${complaint.department.name}*\n` +
-              `• स्थिती: *${complaint.status}*\n` +
-              `• स्थळ: ${complaint.location}\n\n` +
-              `लाइव्ह ट्रॅक करा: http://localhost:3000/citizen/complaints/${token}`;
-          } else {
-            content =
-              `Official Grievance Redressal Notice: Complaint #${token} is currently marked as ${complaint.status}. ` +
-              `Department: ${complaint.department.name}. Location: ${complaint.location}.`;
-          }
+        if (simulateFailure) {
+          await prisma.notification.create({
+            data: {
+              user_id: complaint.citizen_id,
+              complaint_id: complaint.id,
+              title: `[${ch}] ${template.title}`,
+              message: template.message,
+              channel: ch,
+              delivery_status: 'FAILED',
+            },
+          });
+          throw new Error(`Simulated ${ch} gateway delivery failure.`);
         }
 
-        // Save notification in database
         const notif = await prisma.notification.create({
           data: {
             user_id: complaint.citizen_id,
             complaint_id: complaint.id,
-            title: `[${ch}] Update on Grievance #${token}`,
-            message: content,
+            title: `[${ch}] ${template.title}`,
+            message: template.message,
             channel: ch,
-            delivery_status: 'DELIVERED',
+            delivery_status: ch === 'IN_APP' ? 'DELIVERED' : 'DELIVERED', // Explicitly flagged simulated in metadata
           },
         });
 
         dispatchedChannels[ch] = {
-          recipient: ch === 'WHATSAPP' || ch === 'SMS' ? recipientPhone : recipientEmail,
-          deliveryStatus: 'DELIVERED (SIMULATED)',
+          recipient_masked:
+            ch === 'EMAIL' ? maskedPii.maskedEmail : maskedPii.maskedPhone,
+          deliveryStatus: ch === 'IN_APP' ? 'DELIVERED' : 'SIMULATED_DELIVERED',
+          isSimulated: ch !== 'IN_APP',
           messageId: notif.id,
           sentAt: new Date().toISOString(),
-          contentPreview: content.slice(0, 80) + '...',
+          contentPreview: template.message.slice(0, 100),
         };
       }
 
-      // Write complaint event
       await prisma.complaintEvent.create({
         data: {
           complaint_id: complaint.id,
           event_type: 'MULTICHANNEL_NOTIFICATION_DISPATCHED',
           actor_role: 'NOTIFICATION_DISPATCHER',
-          payload_json: JSON.stringify(dispatchedChannels),
-          description: `[AGENTIC TOOL: tool_send_multichannel_notification] Dispatched alerts to ${channels.join(' & ')}.`,
+          payload_json: JSON.stringify({ eventType, channels: dispatchedChannels }),
+          description: `[AGENTIC TOOL: tool_send_multichannel_notification] Dispatched simulated ${channels.join(' & ')} alerts for ${eventType}.`,
         },
       });
 
-      const log: ToolExecutionLog = {
-        id: `tool-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      const summary = `Delivered simulated ${channels.join(' & ')} notification (${eventType})`;
+      await persistToolLog({
         toolName: 'tool_send_multichannel_notification',
-        status: 'SUCCESS',
-        inputPayload: { complaintToken: token, channels },
-        outputPayload: dispatchedChannels,
-        timestamp: new Date().toISOString(),
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        rootIncidentId: complaint.root_incident_id,
+        status: 'SIMULATED',
+        idempotencyKey: effectiveKey,
+        inputPayload: { complaintToken: complaint.complaint_id, channels, eventType },
+        outputPayload: { channels: dispatchedChannels, summary },
         executionTimeMs: Date.now() - start,
-        description: `Delivered real-time status updates via simulated ${channels.join(' & ')}`,
-        complaintToken: token,
-        channel: channels.join(', '),
-      };
-      recordToolLog(log);
+        isSimulated: true,
+        description: summary,
+      });
 
-      return { success: true, data: dispatchedChannels };
+      return { success: true, simulated: true, data: dispatchedChannels };
     } catch (err: any) {
-      const log: ToolExecutionLog = {
-        id: `tool-err-${Date.now()}`,
+      await persistToolLog({
         toolName: 'tool_send_multichannel_notification',
+        complaintToken: complaintId,
         status: 'FAILED',
-        inputPayload: params,
-        outputPayload: { error: err.message },
-        timestamp: new Date().toISOString(),
+        inputPayload: { complaintId, channels, eventType },
+        outputPayload: { error: err.message, summary: `Notification failed: ${err.message}` },
+        errorMessage: err.message,
         executionTimeMs: Date.now() - start,
+        isSimulated: true,
         description: `Failed notification dispatch: ${err.message}`,
-      };
-      recordToolLog(log);
+      });
       return { success: false, error: err.message };
     }
   }
 
   /**
-   * MASTER PIPELINE: Executes all 4 agentic tools autonomously in sequence.
-   * Called automatically when a grievance is confirmed or transitioned.
+   * MASTER PIPELINE: Executes all 4 agentic tools autonomously in sequence
+   * while respecting Human Review & state-machine rules.
    */
   static async executeAutonomousBackendPipeline(complaintId: string): Promise<{
     stateChange: any;
@@ -489,28 +1010,45 @@ export class AgentToolExecutor {
     webhook: any;
     notification: any;
   }> {
-    // Step 1: Autonomous Assignment
-    const assignmentResult = await this.toolAutonomousAssignment({ complaintId });
-
-    // Step 2: Database State Update to TRIAGED
-    const stateResult = await this.toolUpdateDatabaseState({
-      complaintId,
-      toStatus: 'TRIAGED',
-      remarks: 'Autonomous triage executed via Agentic Tool pipeline.',
+    const complaint = await prisma.complaint.findFirst({
+      where: { OR: [{ id: complaintId }, { complaint_id: complaintId }] },
     });
 
-    // Step 3: Dispatch External Webhook (mock/n8n/Zapier)
-    const webhookResult = await this.toolDispatchWebhook({
-      complaintId,
-      eventType: 'GRIEVANCE_TRIAGED_AND_ASSIGNED',
-      webhookTarget: 'n8n',
-    });
+    let stateResult: any = { success: false, skipped: false };
+    let assignmentResult: any = { success: false, skipped: false };
 
-    // Step 4: Multichannel Notification (WhatsApp + Email)
-    const notificationResult = await this.toolSendMultichannelNotification({
-      complaintId,
-      channels: ['WHATSAPP', 'EMAIL'],
-    });
+    if (complaint?.status === 'HUMAN_REVIEW_REQUIRED') {
+      stateResult = { success: false, skipped: true, reason: 'Human Review Guard active' };
+      assignmentResult = { success: false, skipped: true, reason: 'Human Review Guard active' };
+    } else {
+      if (complaint?.status === 'REGISTERED') {
+        stateResult = await this.toolUpdateDatabaseState({
+          complaintId,
+          toStatus: 'TRIAGED',
+          remarks: 'Autonomous triage executed via Agent 06 pipeline.',
+        });
+      } else {
+        stateResult = { success: true, skipped: true, currentStatus: complaint?.status };
+      }
+
+      assignmentResult = await this.toolAutonomousAssignment({ complaintId });
+    }
+
+    const [webhookResult, notificationResult] = await Promise.all([
+      this.toolDispatchWebhook({
+        complaintId,
+        eventType:
+          complaint?.status === 'HUMAN_REVIEW_REQUIRED'
+            ? 'HUMAN_REVIEW_REQUIRED'
+            : 'GRIEVANCE_TRIAGED_AND_ASSIGNED',
+        webhookTarget: 'n8n',
+      }),
+      this.toolSendMultichannelNotification({
+        complaintId,
+        channels: ['WHATSAPP', 'EMAIL'],
+        eventType: assignmentResult?.success ? 'OFFICER_ASSIGNMENT' : 'COMPLAINT_REGISTRATION',
+      }),
+    ]);
 
     return {
       stateChange: stateResult,

@@ -1,16 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
+import { getAuthenticatedUser } from '@/lib/server-auth';
+import { hasPermission } from '@/lib/permissions';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser || !hasPermission(sessionUser.role, 'COMPLAINT_RESOLVE')) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Only Field Officers, Supervisors, or Admin can submit resolution reports.' },
+        { status: sessionUser ? 403 : 401 }
+      );
+    }
+
     const { id } = params;
     const body = await req.json();
     const {
-      resolved_by_id,
       actions_taken,
       materials_used,
       evidence_url,
@@ -41,11 +50,7 @@ export async function POST(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    let actualResolverId = resolved_by_id;
-    if (!actualResolverId) {
-      const fieldOfficer = await prisma.user.findFirst({ where: { role: 'FIELD_OFFICER' } });
-      actualResolverId = fieldOfficer?.id;
-    }
+    const actualResolverId = sessionUser.id;
 
     // Create Resolution Report
     const resolutionReport = await prisma.resolutionReport.create({

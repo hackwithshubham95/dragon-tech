@@ -116,10 +116,17 @@ export async function POST(req: NextRequest) {
     const chainOfThought = [
       {
         agent: 'Agent 1: Intake & NLU Agent',
-        status: 'SUCCESS',
+        status: intakeResult.ai_failed ? 'FALLBACK_HUMAN_REVIEW' : 'SUCCESS',
         durationMs: t1Duration,
-        summary: `Parsed raw civic input (${intakeResult.language.toUpperCase()}). Extracted category: '${intakeResult.category}' (confidence: ${intakeResult.confidence}).`,
+        summary: `Parsed raw civic input (${intakeResult.language.toUpperCase()}) via ${
+          intakeResult.is_mock ? `Mock AI (${intakeResult.model_used})` : `Live Gemini (${intakeResult.model_used})`
+        }. Extracted category: '${intakeResult.category}' (confidence: ${intakeResult.confidence}).`,
         details: {
+          provider_mode: intakeResult.provider_mode,
+          is_mock: intakeResult.is_mock,
+          model_used: intakeResult.model_used,
+          ai_failed: intakeResult.ai_failed,
+          fallback_reason: intakeResult.fallback_reason || null,
           detected_language: intakeResult.language,
           confidence_score: intakeResult.confidence,
           urgency: intakeResult.urgency,
@@ -196,7 +203,11 @@ export async function POST(req: NextRequest) {
       chain_of_thought: chainOfThought,
       pipeline_decision: {
         status: policyResult.suggested_initial_status,
-        can_auto_resolve: !policyResult.sensitive_case && !isBelowConfidenceThreshold && policyResult.auto_routing_allowed,
+        can_auto_resolve:
+          !policyResult.sensitive_case &&
+          !policyResult.mandatory_human_review &&
+          !isBelowConfidenceThreshold &&
+          policyResult.auto_routing_allowed,
         responsible_dept: policyResult.department_name,
         sla_hours: policyResult.default_sla_hours,
       },

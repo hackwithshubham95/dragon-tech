@@ -23,11 +23,11 @@ export default function RoleSwitcherBar() {
     <div className="bg-slate-900 text-white border-b border-slate-800 text-xs py-2 px-3 sm:px-6">
       <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            LIVE SYSTEM ACTIVE
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#15803D] text-white font-semibold text-[11px]">
+            <span className="w-1.5 h-1.5 rounded-full bg-white" />
+            OFFICIAL DEMO PORTAL
           </span>
-          <span className="hidden sm:inline text-slate-300 font-medium">
+          <span className="hidden sm:inline text-slate-200 font-medium">
             महाराष्ट्र शासन • नागरी तक्रार निवारण व सेवा हक्क प्रणाली
           </span>
         </div>
@@ -41,14 +41,14 @@ export default function RoleSwitcherBar() {
                 key={r.key}
                 onClick={() => switchRole(r.key)}
                 disabled={loading}
-                className={`px-2 py-1 rounded transition text-[11px] font-medium flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded transition-colors duration-150 text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
                   isActive
-                    ? 'bg-amber-400 text-slate-950 font-bold shadow-sm ring-1 ring-amber-300'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700'
+                    ? 'bg-orange-500 text-white font-bold shadow-sm'
+                    : 'bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white border border-slate-700'
                 }`}
                 title={`Switch session to ${r.label}`}
               >
-                {isActive && <UserCheck className="w-3 h-3 text-slate-950" />}
+                {isActive && <UserCheck className="w-3 h-3 text-white" />}
                 {r.label}
               </button>
             );

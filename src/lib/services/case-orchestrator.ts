@@ -1,6 +1,6 @@
 // JanSahayak AI - Master Case Orchestrator
-// Coordinates Intake Agent, Policy Agent, RAG Memory, Duplicate Detection,
-// SLA-Risk monitoring, and routes all actions strictly through ControlledToolActions.
+// Unified Pipeline connecting Agents 1, 2, 3, 04 (Duplicate Detection),
+// 05 (Predictive SLA Monitoring), and 06 (Autonomous Backend Execution).
 // Core principle: "AI recommends, coordinates, and records; authorised municipal personnel inspect, approve, perform, verify, and close."
 
 import { prisma } from '@/lib/prisma';
@@ -11,6 +11,7 @@ import { DuplicateService, DuplicateDetectionResult } from './duplicate-service'
 import { ControlledToolActions, ActionContext } from './tool-actions';
 import { NotificationService } from './notification-service';
 import { AgentToolExecutor } from './agent-tool-executor';
+import { SlaRiskService, SlaRiskAnalysis } from './sla-risk-service';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -25,54 +26,54 @@ export interface ConfirmedRegistrationResult {
   complaint?: any;
   policy?: PolicyEvaluationResult;
   initialStatus?: string;
+  duplicateAnalysis?: DuplicateDetectionResult;
+  rootIncident?: any;
+  agent06Execution?: any;
+  slaRisk?: SlaRiskAnalysis;
   error?: string;
   message?: string;
 }
 
 export class CaseOrchestrator {
   /**
-   * Stage 1: AI Intake & Policy Analysis
-   * Invoked when citizen types/records grievance.
+   * Stage 1: AI Intake, Policy, RAG & Duplicate Pre-Analysis
    * Produces structured intake, evaluates policy rules, searches historical cases,
-   * checks duplicates, and returns structured confirmation package for citizen sign-off.
-   * NOTE: Does NOT register complaint in database until citizen confirms!
+   * scans duplicates, and returns confirmation package for citizen sign-off.
+   * NOTE: Never registers complaint in database until citizen confirms.
    */
   static async analyzeIntake(input: IntakeInput): Promise<IntakeAnalysisPackage> {
-    // 1. Run AI Intake Adapter
     const intakeAdapter = getAiIntakeAdapter();
     const intakeResult = await intakeAdapter.extractGrievance(input);
 
-    // 2. Evaluate Policy & Safety Rules using Category Master as runtime source of truth
     const policyResult = await PolicyService.evaluateFromMaster(intakeResult);
 
-    // 4. Retrieve Top 3 Similar Historical Cases via RAG Memory
-    const historicalCases = await RagCaseMemoryService.searchSimilarCases({
-      text: intakeResult.description,
-      category: intakeResult.category,
-      location: intakeResult.location_text,
-      limit: 3,
-    });
-
-    // 5. Scan for Duplicates in the same department & time window
-    const duplicateAnalysis = await DuplicateService.detectDuplicates({
-      department_id: policyResult.department_id,
-      category: intakeResult.category,
-      location: intakeResult.location_text,
-      description: intakeResult.description,
-      timeWindowDays: 14,
-    });
+    const [historicalCases, duplicateAnalysis] = await Promise.all([
+      RagCaseMemoryService.searchSimilarCases({
+        text: intakeResult.description,
+        category: intakeResult.category,
+        categoryId: policyResult.category_id,
+        location: intakeResult.location_text,
+        limit: 3,
+      }),
+      DuplicateService.detectDuplicates({
+        department_id: policyResult.department_id,
+        category: intakeResult.category,
+        location: intakeResult.location_text,
+        description: intakeResult.description,
+      }),
+    ]);
 
     return {
       intake: intakeResult,
       policy: policyResult,
       similarHistoricalCases: historicalCases,
       duplicateAnalysis,
-      requiresCitizenConfirmation: true, // Citizen must review and confirm before registration
+      requiresCitizenConfirmation: true,
     };
   }
 
   /**
-   * Stage 2: Confirmed Registration & Controlled Pipeline Execution
+   * Stage 2: Confirmed Registration & Unified Agent 04 + 06 + 05 Pipeline
    * Invoked ONLY after citizen confirms or edits the extracted grievance fields.
    */
   static async confirmAndRegister(
@@ -85,6 +86,8 @@ export class CaseOrchestrator {
       confirmedUrgency: string;
       confirmedDepartmentId: string;
       confirmedZoneId?: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
       originalText: string;
       language: string;
       evidenceUrl?: string;
@@ -104,6 +107,8 @@ export class CaseOrchestrator {
       confirmedUrgency,
       confirmedDepartmentId,
       confirmedZoneId,
+      latitude = null,
+      longitude = null,
       originalText,
       language,
       evidenceUrl,
@@ -113,7 +118,10 @@ export class CaseOrchestrator {
       matchedDuplicateIds = [],
     } = params;
 
-    // 1. Re-evaluate policy for final confirmed data against runtime GrievanceCategoryMaster
+    // Ensure background SLA monitoring is active on server
+    SlaRiskService.ensurePeriodicMonitoringStarted();
+
+    // 1. Agent 2: Re-evaluate policy against runtime GrievanceCategoryMaster
     const aiResultMock: AiIntakeResult = {
       category: confirmedCategory,
       subcategory: confirmedSubcategory || '',
@@ -124,20 +132,32 @@ export class CaseOrchestrator {
       missing_details: [],
       language: language || 'mr',
       sensitive: aiExtractedJson?.sensitive || false,
-      confidence: aiExtractedJson?.confidence || 0.95,
+      confidence: typeof aiExtractedJson?.confidence === 'number' ? aiExtractedJson.confidence : 0.95,
       public_safety_flag: aiExtractedJson?.public_safety_flag || false,
       legal_or_enforcement_flag: aiExtractedJson?.legal_or_enforcement_flag || false,
       suggested_department_code: (aiExtractedJson?.suggested_department_code as any) || 'SWM',
+      provider_mode: aiExtractedJson?.provider_mode || 'MOCK_FALLBACK',
+      is_mock: typeof aiExtractedJson?.is_mock === 'boolean' ? aiExtractedJson.is_mock : true,
+      model_used: aiExtractedJson?.model_used || 'mock-deterministic-v1',
+      ai_failed: Boolean(aiExtractedJson?.ai_failed),
+      fallback_reason: aiExtractedJson?.fallback_reason,
     };
 
     const policyEval = await PolicyService.evaluateFromMaster(aiResultMock);
+    const effectiveDepartmentId = confirmedDepartmentId || policyEval.department_id;
+    const initialStatus = policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED';
 
-    // Initial status determined by policy rules (e.g. Low confidence or sensitive enforcement -> HUMAN_REVIEW_REQUIRED)
-    const initialStatus = policyEval.mandatory_human_review
-      ? 'HUMAN_REVIEW_REQUIRED'
-      : 'REGISTERED';
+    // 2. Agent 04: Run server-side Multi-Factor Duplicate Detection BEFORE registering
+    const duplicateAnalysis = await DuplicateService.detectDuplicates({
+      department_id: effectiveDepartmentId,
+      category: confirmedCategory,
+      location: confirmedLocation,
+      description: confirmedDescription,
+      latitude,
+      longitude,
+    });
 
-    // 2. Invoke Controlled Tool Action: createComplaint
+    // 3. Controlled Tool Action: createComplaint (ALWAYS preserves individual citizen token & record)
     const creationResult = await ControlledToolActions.createComplaint(
       {
         citizenId,
@@ -147,9 +167,11 @@ export class CaseOrchestrator {
         subcategory: confirmedSubcategory,
         description: confirmedDescription,
         location: confirmedLocation,
+        latitude,
+        longitude,
         urgency: confirmedUrgency,
         priority: policyEval.priority,
-        departmentId: confirmedDepartmentId || policyEval.department_id,
+        departmentId: effectiveDepartmentId,
         zoneId: confirmedZoneId || policyEval.zone_id,
         sensitiveFlag: policyEval.sensitive_case,
         identityProtectionFlag: policyEval.identity_protection_required,
@@ -172,7 +194,7 @@ export class CaseOrchestrator {
 
     const complaint = creationResult.data;
 
-    // 3. Log RAG historical retrieval in complaint audit trail
+    // 4. Log RAG historical retrieval in complaint audit trail
     if (retrievedHistoricalCaseIds.length > 0) {
       await prisma.complaintEvent.create({
         data: {
@@ -188,20 +210,37 @@ export class CaseOrchestrator {
       });
     }
 
-    // 4. Handle Duplicate / Root Incident grouping if applicable
-    if (matchedDuplicateIds.length > 0) {
-      await DuplicateService.linkToRootIncident({
+    // 5. Agent 04 Root Incident Linking (without deleting or merging any citizen complaint)
+    let rootIncident = null;
+    const autoGroupMatches = duplicateAnalysis.matched_complaints
+      .filter((m) => m.similarity_score >= duplicateAnalysis.thresholds.strong)
+      .map((m) => m.id);
+    const idsToGroup = Array.from(new Set([...matchedDuplicateIds, ...autoGroupMatches])).filter(
+      (id) => id !== complaint.id
+    );
+
+    if (idsToGroup.length > 0) {
+      rootIncident = await DuplicateService.linkToRootIncident({
         complaintId: complaint.id,
         departmentId: complaint.department_id,
         zoneId: complaint.zone_id,
         category: complaint.category,
         location: complaint.location,
-        matchedComplaintIds: matchedDuplicateIds,
+        matchedComplaintIds: idsToGroup,
         actorId: context.actorId,
+        detectionResult: duplicateAnalysis,
       });
     }
 
-    // 5. If policy dictates mandatory human review, create HumanReview task record
+    // Persist uncertain matches (0.40 - 0.64) for authorized staff review
+    if (duplicateAnalysis.uncertain_candidates.length > 0) {
+      await DuplicateService.recordUncertainCandidatesForReview({
+        complaintId: complaint.id,
+        candidates: duplicateAnalysis.uncertain_candidates,
+      });
+    }
+
+    // 6. Mandatory Human Review Task if policy requires oversight
     if (policyEval.mandatory_human_review) {
       const reviewReason =
         policyEval.mandatory_human_review_reasons.join('; ') ||
@@ -215,7 +254,6 @@ export class CaseOrchestrator {
         context
       );
 
-      // Notify citizen of human review queue status
       await NotificationService.sendNotification({
         userId: complaint.citizen_id,
         complaintId: complaint.id,
@@ -224,34 +262,45 @@ export class CaseOrchestrator {
       });
     }
 
-    // 6. Trigger synthetic non-operational mock department webhook
-    await NotificationService.triggerMockDepartmentWebhook({
-      departmentId: complaint.department_id,
-      complaintId: complaint.id,
-      complaintToken: complaint.complaint_id,
-      eventType: 'COMPLAINT_REGISTERED',
-    });
-
-    // 7. Agentic Tools Execution: External Webhook (n8n/Zapier) & Simulated Multichannel Notifications (WhatsApp/Email)
+    // 7. Agent 06: Autonomous Backend Execution (DB triage + officer assignment + webhook + multichannel alert)
+    let agent06Execution: any = null;
     try {
-      await AgentToolExecutor.toolDispatchWebhook({
-        complaintId: complaint.id,
-        eventType: 'GRIEVANCE_REGISTERED_AUTONOMOUS',
-        webhookTarget: 'n8n',
-      });
-      await AgentToolExecutor.toolSendMultichannelNotification({
-        complaintId: complaint.id,
-        channels: ['WHATSAPP', 'EMAIL'],
-      });
+      agent06Execution = await AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id);
     } catch (toolErr) {
-      console.warn('Agentic tool post-dispatch notice:', toolErr);
+      console.warn('Agent 06 execution notice:', toolErr);
+    }
+
+    // 8. Agent 05: Predictive SLA Analysis & Proactive Check
+    const [latestComplaint, benchmarks] = await Promise.all([
+      prisma.complaint.findUnique({
+        where: { id: complaint.id },
+        include: {
+          department: { select: { name: true } },
+          assigned_officer: { include: { user: { select: { name: true } } } },
+          root_incident: true,
+        },
+      }),
+      SlaRiskService.buildHistoricalBenchmarkMap(),
+    ]);
+    const catKey = (complaint.subcategory || complaint.category || '').toLowerCase().trim();
+    const hist = benchmarks.byCategory.get(catKey) || benchmarks.byCategory.get(complaint.category.toLowerCase()) || null;
+    const slaRisk = latestComplaint
+      ? SlaRiskService.analyzeComplaintSla(latestComplaint, { historicalStats: hist })
+      : undefined;
+
+    if (slaRisk?.predicted_breach) {
+      await SlaRiskService.runMonitoringCycle('POST_REGISTRATION', complaint.department_id);
     }
 
     return {
       success: true,
-      complaint,
+      complaint: latestComplaint || complaint,
       policy: policyEval,
-      initialStatus,
+      initialStatus: latestComplaint?.status || initialStatus,
+      duplicateAnalysis,
+      rootIncident,
+      agent06Execution,
+      slaRisk,
     };
   }
 }

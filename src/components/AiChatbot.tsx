@@ -45,6 +45,22 @@ interface StructuredDraft {
   missing_details: string[];
   raw_text: string;
   language: string;
+  confidence?: number;
+  provider_mode?: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
+  is_mock?: boolean;
+  model_used?: string;
+  ai_failed?: boolean;
+  fallback_reason?: string;
+  mandatory_human_review?: boolean;
+  human_review_reasons?: string[];
+}
+
+interface AiMeta {
+  provider_mode: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
+  is_mock: boolean;
+  model_used: string;
+  ai_failed?: boolean;
+  fallback_reason?: string;
 }
 
 interface Message {
@@ -52,6 +68,7 @@ interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  aiMeta?: AiMeta;
   structuredDraft?: StructuredDraft;
   confirmedTicket?: {
     id: string;
@@ -242,6 +259,7 @@ export default function AiChatbot({
         role: 'assistant',
         content: data.reply,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        aiMeta: data.aiMeta,
         structuredDraft: data.structuredDraft,
         trackedComplaint: data.trackedComplaint,
         quickReplies: data.quickReplies,
@@ -335,25 +353,25 @@ export default function AiChatbot({
     <div
       className={`flex flex-col bg-white overflow-hidden ${
         isInline
-          ? 'h-[750px] rounded-2xl border border-slate-200 shadow-sm'
-          : 'h-[620px] w-full sm:w-[440px] rounded-2xl border border-slate-300 shadow-2xl ring-1 ring-slate-900/10'
+          ? 'h-[750px] rounded-xl border border-slate-200 shadow-sm'
+          : 'h-[620px] w-full sm:w-[440px] rounded-xl border border-slate-200 shadow-xl'
       }`}
     >
       {/* Chatbot Header */}
-      <div className="bg-gradient-to-r from-orange-600 via-orange-700 to-amber-600 text-white px-4 py-3 flex items-center justify-between shrink-0 shadow-xs">
+      <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between shrink-0 border-b-2 border-orange-500">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-white/15 backdrop-blur-xs border border-white/20 flex items-center justify-center font-bold text-lg shadow-2xs">
+          <div className="w-9 h-9 rounded-lg bg-orange-600 border border-orange-500 flex items-center justify-center font-bold text-lg">
             <Bot className="w-5 h-5 text-white" />
           </div>
           <div>
             <div className="flex items-center gap-1.5">
               <span className="font-bold text-sm tracking-tight">JanSahayak AI</span>
-              <span className="text-[10px] bg-white/20 text-white px-1.5 py-0.2 rounded font-semibold">
+              <span className="text-[10px] bg-orange-500 text-white px-1.5 py-0.5 rounded font-bold">
                 Mitra
               </span>
             </div>
-            <p className="text-[11px] text-orange-100 flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <p className="text-[11px] text-slate-200 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               Multimodal Civic Assistant • संभाषण सहाय्यक
             </p>
           </div>
@@ -361,27 +379,27 @@ export default function AiChatbot({
 
         <div className="flex items-center gap-1.5">
           {/* Language Selector */}
-          <div className="flex bg-black/20 rounded-lg p-0.5 text-[11px] font-semibold border border-white/20">
+          <div className="flex bg-slate-800 rounded-lg p-0.5 text-[11px] font-semibold border border-slate-700">
             <button
               onClick={() => setLanguage('mr')}
-              className={`px-1.5 py-0.5 rounded transition ${
-                language === 'mr' ? 'bg-white text-orange-700 shadow-xs' : 'text-orange-100 hover:text-white'
+              className={`px-1.5 py-0.5 rounded transition-colors ${
+                language === 'mr' ? 'bg-white text-slate-900' : 'text-slate-200 hover:text-white'
               }`}
             >
               मराठी
             </button>
             <button
               onClick={() => setLanguage('hi')}
-              className={`px-1.5 py-0.5 rounded transition ${
-                language === 'hi' ? 'bg-white text-orange-700 shadow-xs' : 'text-orange-100 hover:text-white'
+              className={`px-1.5 py-0.5 rounded transition-colors ${
+                language === 'hi' ? 'bg-white text-slate-900' : 'text-slate-200 hover:text-white'
               }`}
             >
               हिंदी
             </button>
             <button
               onClick={() => setLanguage('en')}
-              className={`px-1.5 py-0.5 rounded transition ${
-                language === 'en' ? 'bg-white text-orange-700 shadow-xs' : 'text-orange-100 hover:text-white'
+              className={`px-1.5 py-0.5 rounded transition-colors ${
+                language === 'en' ? 'bg-white text-slate-900' : 'text-slate-200 hover:text-white'
               }`}
             >
               EN
@@ -391,8 +409,8 @@ export default function AiChatbot({
           {/* TTS Audio Toggle */}
           <button
             onClick={() => setTtsEnabled(!ttsEnabled)}
-            className={`p-1.5 rounded-lg border transition ${
-              ttsEnabled ? 'bg-white text-orange-600 border-white' : 'bg-black/20 text-white/80 border-white/20 hover:bg-black/30'
+            className={`p-1.5 rounded-lg border transition-colors ${
+              ttsEnabled ? 'bg-white text-slate-900 border-white' : 'bg-slate-800 text-white/80 border-slate-700 hover:bg-slate-700'
             }`}
             title={ttsEnabled ? 'Mute AI voice' : 'Enable AI voice speech'}
           >
@@ -438,6 +456,17 @@ export default function AiChatbot({
                     <>
                       <Bot className="w-3 h-3 text-orange-600" />
                       <span>JanSahayak AI</span>
+                      {msg.aiMeta && (
+                        <span
+                          className={`ml-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${
+                            msg.aiMeta.is_mock
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          }`}
+                        >
+                          {msg.aiMeta.is_mock ? 'Mock AI' : 'Live Gemini'}
+                        </span>
+                      )}
                     </>
                   )}
                 </span>
@@ -478,16 +507,57 @@ export default function AiChatbot({
 
               {/* Citizen Confirmation Gate (Interactive Draft Card) */}
               {msg.structuredDraft && (
-                <div className="mt-3 p-3.5 rounded-xl bg-gradient-to-b from-orange-50 to-amber-50 border-2 border-orange-300 space-y-3 text-slate-900 shadow-sm">
-                  <div className="flex items-center justify-between border-b border-orange-200 pb-2">
-                    <div className="flex items-center gap-1.5 text-orange-950 font-bold text-xs">
+                <div className="mt-3 p-3.5 rounded-xl bg-white border-2 border-orange-400 space-y-3 text-slate-800 shadow-sm">
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                    <div className="flex items-center gap-1.5 text-slate-900 font-bold text-xs">
                       <Shield className="w-4 h-4 text-orange-600" />
                       <span>नागरिक सत्यापन कार्ड (Confirmation Gate)</span>
                     </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-orange-600 text-white font-bold">
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-orange-600 text-white font-bold">
                       Pending Citizen Approval
                     </span>
                   </div>
+
+                  {/* AI Provider Telemetry & Confidence Strip */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/80 border border-orange-200/80 text-[10px]">
+                    {msg.structuredDraft.is_mock ? (
+                      <span className="inline-flex items-center gap-1 font-bold text-amber-900">
+                        <Bot className="w-3 h-3 text-amber-700" />
+                        <span>Mock AI Fallback</span>
+                        <span className="font-mono text-[9px] text-slate-500">
+                          ({msg.structuredDraft.model_used || 'mock-deterministic-v1'})
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-bold text-emerald-800">
+                        <Sparkles className="w-3 h-3 text-emerald-600" />
+                        <span>Live Gemini ({msg.structuredDraft.model_used || 'gemini-3.6-flash'})</span>
+                      </span>
+                    )}
+                    {typeof msg.structuredDraft.confidence === 'number' && (
+                      <span
+                        className={`font-bold px-1.5 py-0.5 rounded ${
+                          msg.structuredDraft.confidence < 0.75
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-emerald-50 text-emerald-800'
+                        }`}
+                      >
+                        Confidence: {Math.round(msg.structuredDraft.confidence * 100)}%
+                      </span>
+                    )}
+                  </div>
+
+                  {(msg.structuredDraft.mandatory_human_review || msg.structuredDraft.ai_failed) && (
+                    <div className="p-2 rounded-lg bg-amber-100/80 border border-amber-300 text-amber-950 text-[10px] flex items-start gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Human Review Queued:</strong>{' '}
+                        {msg.structuredDraft.ai_failed
+                          ? 'Live AI fallback active — Desk Operator will verify before dispatch.'
+                          : 'Policy / low-confidence gate triggered — Desk Operator will review.'}
+                      </span>
+                    </div>
+                  )}
 
                   {editingDraftId !== msg.id ? (
                     /* Read-Only Summary of AI Extraction */

@@ -214,10 +214,16 @@ model Complaint {
   inspection_reports InspectionReport[]
   work_orders        WorkOrder[]
   resolution_reports ResolutionReport[]
-  approvals          Approval[]
-  human_reviews      HumanReview[]
-  notifications      Notification[]
+  approvals                  Approval[]
+  human_reviews              HumanReview[]
+  notifications              Notification[]
+  sla_risk_alerts            SlaRiskAlert[]
+  duplicate_source_reviews   DuplicateCandidateReview[] @relation("DuplicateSource")
+  duplicate_target_reviews   DuplicateCandidateReview[] @relation("DuplicateCandidate")
 
+  @@index([department_id, status, created_at])
+  @@index([root_incident_id])
+  @@index([sla_deadline])
   @@map("complaints")
 }
 
@@ -311,6 +317,7 @@ model RootIncident {
   zone       DepartmentZone? @relation(fields: [zone_id], references: [id], onDelete: SetNull)
   complaints Complaint[]
 
+  @@index([department_id, status])
   @@map("root_incidents")
 }
 
@@ -546,5 +553,101 @@ model MockGrievanceHistory {
   department_directory DepartmentDirectory     @relation(fields: [department_id], references: [department_id], onDelete: Cascade)
 
   @@map("mock_grievance_history")
+}
+
+// ============================================================================
+// AGENTIC AI EXECUTION, PREDICTIVE SLA & DUPLICATE REVIEW MODELS
+// ============================================================================
+
+model AgentToolExecutionLog {
+  id                String   @id @default(uuid())
+  tool_name         String
+  action_type       String   @default("AUTONOMOUS")
+  complaint_id      String?
+  complaint_token   String?
+  root_incident_id  String?
+  actor_id          String?
+  actor_role        String?
+  status            String
+  idempotency_key   String?  @unique
+  input_payload     String?
+  output_payload    String?
+  error_message     String?
+  execution_time_ms Int      @default(0)
+  is_simulated      Boolean  @default(true)
+  created_at        DateTime @default(now())
+
+  @@index([tool_name, created_at])
+  @@index([complaint_id])
+  @@index([status])
+  @@map("agent_tool_execution_logs")
+}
+
+model SlaRiskAlert {
+  id                 String    @id @default(uuid())
+  complaint_id       String
+  complaint_token    String
+  department_id      String
+  risk_level         String
+  risk_score         Float
+  progress_pct       Float
+  predicted_breach   Boolean   @default(false)
+  reason             String
+  recommended_action String
+  alert_key          String    @unique
+  status             String    @default("OPEN")
+  acknowledged_by_id String?
+  acknowledged_at    DateTime?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@index([department_id, status])
+  @@index([risk_level, created_at])
+  @@map("sla_risk_alerts")
+}
+
+model MonitoringRun {
+  id                       String    @id @default(uuid())
+  trigger_type             String    @default("MANUAL")
+  status                   String    @default("RUNNING")
+  scanned_count            Int       @default(0)
+  high_risk_count          Int       @default(0)
+  predicted_breach_count   Int       @default(0)
+  breached_count           Int       @default(0)
+  alerts_created           Int       @default(0)
+  recurring_patterns_found Int       @default(0)
+  duration_ms              Int       @default(0)
+  error_message            String?
+  started_at               DateTime  @default(now())
+  completed_at             DateTime?
+
+  @@index([started_at])
+  @@map("monitoring_runs")
+}
+
+model DuplicateCandidateReview {
+  id                     String    @id @default(uuid())
+  source_complaint_id    String
+  candidate_complaint_id String
+  root_incident_id       String?
+  similarity_score       Float
+  confidence_band        String
+  factor_breakdown_json  String?
+  explanation            String
+  status                 String    @default("PENDING_REVIEW")
+  reviewed_by_id         String?
+  review_notes           String?
+  reviewed_at            DateTime?
+  created_at             DateTime  @default(now())
+  updated_at             DateTime  @updatedAt
+
+  source_complaint    Complaint @relation("DuplicateSource", fields: [source_complaint_id], references: [id], onDelete: Cascade)
+  candidate_complaint Complaint @relation("DuplicateCandidate", fields: [candidate_complaint_id], references: [id], onDelete: Cascade)
+
+  @@unique([source_complaint_id, candidate_complaint_id])
+  @@index([status, created_at])
+  @@map("duplicate_candidate_reviews")
 }
 

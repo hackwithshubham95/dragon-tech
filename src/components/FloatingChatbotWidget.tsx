@@ -11,22 +11,22 @@ export default function FloatingChatbotWidget() {
     <div className="fixed bottom-5 right-5 z-50 flex flex-col items-end">
       {/* Floating Chat Window */}
       {isOpen && (
-        <div className="mb-3 animate-in fade-in slide-in-from-bottom-5 duration-200">
+        <div className="mb-3 animate-fadeIn">
           <AiChatbot isInline={false} onClose={() => setIsOpen(false)} />
         </div>
       )}
 
-      {/* Floating Trigger Bubble Button */}
+      {/* Floating Trigger Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="group flex items-center gap-2.5 px-4 py-3 rounded-full bg-gradient-to-r from-orange-600 to-amber-600 text-white font-bold text-xs shadow-xl hover:shadow-orange-500/25 hover:scale-105 active:scale-95 transition-all border border-orange-400 cursor-pointer"
+        className="group flex items-center gap-2.5 px-4 py-3 rounded-full bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-lg hover:shadow-xl transition-all duration-200 border border-orange-500 cursor-pointer"
         title="Open JanSahayak AI Conversational Chatbot"
       >
         <div className="relative">
-          <div className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center">
+          <div className="w-7 h-7 rounded-full bg-orange-700 flex items-center justify-center border border-white/25">
             {isOpen ? <X className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
           </div>
-          <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-orange-600 animate-pulse" />
+          <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-orange-600" />
         </div>
 
         <div className="text-left">

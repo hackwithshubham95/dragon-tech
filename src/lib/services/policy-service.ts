@@ -66,37 +66,53 @@ export interface CategoryMasterRow {
  * Maps common civic expressions directly to statutory category IDs (C001 - C030).
  */
 const STATUTORY_CATEGORY_KEYWORDS: Record<string, string[]> = {
-  C001: ['pothole', 'potholes', 'खड्डे', 'खड्डा', 'रस्ता खराब', 'रस्त्याची दुरवस्था', 'damaged road', 'road damage', 'asphalt'],
-  C002: ['footpath', 'sidewalk', 'फूटपाथ', 'पादचारी मार्ग', 'pavement', 'पादचारी'],
-  C003: ['pipeline leak', 'pipe leak', 'pipe burst', 'पाणी गळती', 'पाइपलाइन', 'पाईप फुटला', 'पाण्याची पाईप', 'water leakage'],
-  C004: ['irregular water', 'no water', 'पाणीपुरवठा', 'पाणी येत नाही', 'पाण्याची टंचाई', 'कम दाबाने पाणी', 'लो प्रेशर', 'water supply'],
-  C005: ['dirty water', 'contaminated', 'water quality', 'दूषित पाणी', 'पिवळे पाणी', 'दुर्गंधीयुक्त पाणी', 'गढूळ पाणी'],
-  C006: ['missed waste', 'garbage not collected', 'घंटागाडी', 'कचरा उचलला नाही', 'गाडी आली नाही', 'door to door waste', 'door-to-door'],
-  C007: ['open dumping', 'litter', 'कचऱ्याचे ढीग', 'उघड्यावर कचरा', 'डम्पिंग', 'डंपिंग', 'कचरा साचला', 'overflowing garbage bin', 'garbage dump', 'कचराकुंडी'],
-  C008: ['drainage', 'gutter', 'गटार', 'सांडपाणी', 'नाला', 'blocked drain', 'wastewater overflow', 'open drain overflow', 'manhole', 'गटार तुंबली'],
-  C009: ['streetlight', 'पथदिवा', 'पथदिवे', 'स्ट्रीटलाईट', 'दिवा लागत नाही', 'light not working', 'dark street', 'खांबावरील दिवा'],
-  C010: ['exposed wire', 'electrical hazard', 'विजेची तार', 'विजेचा खांब', 'शॉक', 'ठिणग्या', 'electric spark', 'hanging wire', 'तारा लटकत', 'करंट'],
-  C011: ['phc', 'dispensary', 'दवाखाना', 'आरोग्य केंद्र', 'health centre', 'hospital facility', 'प्राथमिक आरोग्य'],
-  C012: ['public toilet', 'urinal', 'सार्वजनिक शौचालय', 'शौचालय घाण', 'sanitation condition', 'दुर्गंधी शौचालय'],
-  C013: ['certificate delay', 'दाखला', 'जन्म दाखला', 'मृत्यू दाखला', 'विलंब', 'delayed certificate', 'उत्पन्न दाखला'],
+  C001: ['pothole', 'potholes', 'खड्डे', 'खड्डा', 'गड्ढा', 'गड्ढे', 'सड़क', 'रस्ता खराब', 'रस्त्याची दुरवस्था', 'रस्ते खराब', 'damaged road', 'road damage', 'asphalt', 'khadda', 'khadde', 'rasta kharab'],
+  C002: ['footpath', 'sidewalk', 'फूटपाथ', 'फुटपाथ', 'पादचारी मार्ग', 'pavement', 'पादचारी'],
+  C003: ['pipeline leak', 'pipe leak', 'pipe burst', 'पाणी गळती', 'पाइपलाइन', 'पाईप फुटला', 'पाईप फुटली', 'पाण्याची पाईप', 'नळ गळत', 'पाइप गळत', 'रिसाव', 'water leakage'],
+  C004: ['irregular water', 'no water', 'पाणीपुरवठा', 'पाणी येत नाही', 'पानी नहीं आ रहा', 'पाण्याची टंचाई', 'नळाला पाणी', 'कम दाबाने पाणी', 'लो प्रेशर', 'water supply', 'pani nahi', 'nalala pani'],
+  C005: ['dirty water', 'contaminated', 'water quality', 'दूषित पाणी', 'दूषित पानी', 'गंदा पानी', 'पिवळे पाणी', 'दुर्गंधीयुक्त पाणी', 'बदबूदार पानी', 'गढूळ पाणी', 'घाण पाणी', 'dushit pani'],
+  C006: ['missed waste', 'garbage not collected', 'घंटागाडी', 'कचरा उचलला नाही', 'कचरा गाड़ी', 'गाडी आली नाही', 'गाड़ी नहीं आई', 'कूड़ा', 'door to door waste', 'door-to-door', 'ghantagadi'],
+  C007: ['open dumping', 'litter', 'कचऱ्याचे ढीग', 'कचरे का ढेर', 'उघड्यावर कचरा', 'डम्पिंग', 'डंपिंग', 'कचरा साचला', 'कचऱ्याचा ढीग', 'overflowing garbage bin', 'garbage dump', 'कचराकुंडी', 'kachra'],
+  C008: ['drainage', 'gutter', 'गटार', 'गटारे', 'गटर', 'नाली', 'नालिया', 'सांडपाणी', 'चेंबर', 'नाला', 'नाले', 'तुंबले', 'गटार तुंबली', 'blocked drain', 'wastewater overflow', 'open drain overflow', 'manhole', 'मैनहोल', 'sandpani', 'gatar'],
+  C009: ['streetlight', 'पथदिवा', 'पथदिवे', 'स्ट्रीटलाईट', 'स्ट्रीट लाइट', 'दिवा लागत नाही', 'दिवे बंद', 'बत्ती गुल', 'काळोख', 'अंधेरा', 'light not working', 'dark street', 'खांबावरील दिवा', 'diva band'],
+  C010: ['exposed wire', 'electrical hazard', 'विजेची तार', 'विजेच्या तारा', 'विजेचा खांब', 'बिजली के खंभे', 'शॉक', 'ठिणग्या', 'चिंगारी', 'electric spark', 'hanging wire', 'तारा लटकत', 'करंट', 'शॉर्ट सर्किट'],
+  C011: ['phc', 'dispensary', 'दवाखाना', 'अस्पताल', 'आरोग्य केंद्र', 'health centre', 'hospital facility', 'प्राथमिक आरोग्य'],
+  C012: ['public toilet', 'urinal', 'सार्वजनिक शौचालय', 'शौचालय घाण', 'sanitation condition', 'दुर्गंधी शौचालय', 'शौचालय'],
+  C013: ['certificate delay', 'दाखला', 'प्रमाण पत्र', 'जन्म दाखला', 'मृत्यू दाखला', 'विलंब', 'delayed certificate', 'उत्पन्न दाखला'],
   C014: ['land record', 'सातबारा', '7/12', 'फेरफार', 'जमीन नोंद', 'तलाठी'],
   C015: ['gram panchayat', 'ग्रामपंचायत', 'गाव विकास'],
   C016: ['public park', 'garden', 'सार्वजनिक बाग', 'उद्यान', 'बगीचा'],
-  C017: ['women safety', 'harassment', 'महिला सुरक्षा', 'छेडछाड', 'पाठलाग', 'eve teasing', 'molestation', 'महिला छेड'],
-  C018: ['child safety', 'child labour', 'बाल सुरक्षा', 'बाल कामगार', 'child abuse', 'अनाथ बालक'],
-  C019: ['welfare scheme', 'pension', 'योजना अर्ज', 'पेन्शन', 'अनुदान', 'संजय गांधी निराधार'],
-  C020: ['school', 'शाळा', 'शाळेची इमारत', 'वर्गखोली', 'school infrastructure', 'मुख्याध्यापक'],
-  C021: ['bus stop', 'बस स्थानक', 'बस थांबा', 'एसटी बस', 'transport facility', 'बस शेड'],
-  C022: ['agriculture', 'कृषी', 'बियाणे', 'खते', 'farming', 'कृषी अधिकारी'],
-  C023: ['canal', 'irrigation', 'पाटबंधारे', 'कालवा', 'शेतीचे पाणी', 'कॅनॉल'],
-  C024: ['veterinary', 'पशुवैद्यकीय', 'जनावरे', 'पशु दवाखाना', 'गाई म्हशी'],
-  C025: ['ration', 'रेशन दुकान', 'धान्य', 'रास्त भाव', 'रेशनिंग', 'food supplies'],
-  C026: ['threat', 'violence', 'धमकी', 'मारहाण', 'जीव धोक्यात', 'safety concern', 'danger', 'गुंडगिरी'],
-  C027: ['flooding', 'storm', 'पावसाचे पाणी', 'पूर', 'झाड पडले', 'waterlogging', 'घरात पाणी'],
-  C028: ['wrong department', 'चुकीच्या विभागात', 'पुनर्निर्देशन', 'department routing'],
+  C017: ['women safety', 'harassment', 'महिला सुरक्षा', 'छेडछाड', 'छेड़छाड़', 'पाठलाग', 'eve teasing', 'molestation', 'महिला छेड'],
+  C018: ['child safety', 'child labour', 'बाल सुरक्षा', 'बाल कामगार', 'बाल मजदूरी', 'child abuse', 'अनाथ बालक'],
+  C019: ['welfare scheme', 'pension', 'योजना अर्ज', 'पेन्शन', 'पेंशन', 'अनुदान', 'संजय गांधी निराधार'],
+  C020: ['school', 'शाळा', 'स्कूल', 'शाळेची इमारत', 'वर्गखोली', 'school infrastructure', 'मुख्याध्यापक'],
+  C021: ['bus stop', 'बस स्थानक', 'बस थांबा', 'बस स्टैंड', 'एसटी बस', 'transport facility', 'बस शेड'],
+  C022: ['agriculture', 'कृषी', 'कृषि', 'बियाणे', 'खते', 'farming', 'कृषी अधिकारी'],
+  C023: ['canal', 'irrigation', 'पाटबंधारे', 'कालवा', 'नहर', 'शेतीचे पाणी', 'कॅनॉल'],
+  C024: ['veterinary', 'पशुवैद्यकीय', 'पशु चिकित्सालय', 'जनावरे', 'पशु दवाखाना', 'गाई म्हशी'],
+  C025: ['ration', 'रेशन दुकान', 'राशन', 'धान्य', 'रास्त भाव', 'रेशनिंग', 'food supplies'],
+  C026: ['threat', 'violence', 'धमकी', 'मारहाण', 'मारपीट', 'जीव धोक्यात', 'जान को खतरा', 'safety concern', 'danger', 'गुंडगिरी'],
+  C027: ['flooding', 'storm', 'पावसाचे पाणी', 'जलभराव', 'पूर', 'बाढ़', 'झाड पडले', 'पेड़ गिर', 'waterlogging', 'घरात पाणी'],
+  C028: ['wrong department', 'चुकीच्या विभागात', 'गलत विभाग', 'पुनर्निर्देशन', 'department routing'],
   C029: ['repeated', 'unresolved', 'वारंवार तक्रार', 'अजूनही निकाली नाही', 'पेंडिंग', 'पुन्हा तक्रार'],
-  C030: ['confidential medical', 'bribe', 'corruption', 'लाच', 'भ्रष्टाचार', 'हप्ता', 'पैसे मागितले', 'लाचखोरी'],
+  C030: ['confidential medical', 'bribe', 'corruption', 'लाच', 'भ्रष्टाचार', 'रिश्वत', 'घूस', 'हप्ता', 'पैसे मागितले', 'पैसे मांग', 'लाचखोरी'],
 };
+
+const POLICY_CACHE_TTL_MS = 60_000;
+
+type PolicyMasterCache = {
+  categoryMasterRows: CategoryMasterRow[];
+  departments: any[];
+  expiresAt: number;
+};
+
+const globalForPolicy = globalThis as unknown as {
+  __jansahayakPolicyCache?: PolicyMasterCache;
+};
+
+function normalizeIndicDigits(text: string): string {
+  return (text || '').replace(/[०-९]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
+}
 
 export class PolicyService {
   /**
@@ -106,23 +122,33 @@ export class PolicyService {
    */
   static async evaluateFromMaster(
     intake: AiIntakeResult,
-    targetCategoryId?: string
+    targetCategoryId?: string,
+    options?: { bypassCache?: boolean }
   ): Promise<PolicyEvaluationResult> {
-    // 1. Fetch category master records
-    let categoryMasterRows: CategoryMasterRow[] = [];
-    try {
-      categoryMasterRows = await prisma.grievanceCategoryMaster.findMany();
-    } catch (e) {
-      console.warn('Could not query grievanceCategoryMaster from database, using fallback', e);
+    const now = Date.now();
+    const cached = !options?.bypassCache ? globalForPolicy.__jansahayakPolicyCache : undefined;
+    if (cached && cached.expiresAt > now && cached.departments.length > 0) {
+      return this.evaluatePolicy(intake, cached.departments, cached.categoryMasterRows, targetCategoryId);
     }
 
-    // 2. Fetch departments and zones
-    let departments: any[] = [];
-    try {
-      departments = await prisma.department.findMany({
-        include: { zones: true },
-      });
-    } catch (e) {}
+    const [masterResult, deptResult] = await Promise.all([
+      prisma.grievanceCategoryMaster.findMany().catch((e) => {
+        console.warn('Could not query grievanceCategoryMaster from database, using fallback', e);
+        return [] as CategoryMasterRow[];
+      }),
+      prisma.department.findMany({ include: { zones: true } }).catch(() => [] as any[]),
+    ]);
+
+    const categoryMasterRows = masterResult as CategoryMasterRow[];
+    const departments = deptResult as any[];
+
+    if (departments.length > 0 || categoryMasterRows.length > 0) {
+      globalForPolicy.__jansahayakPolicyCache = {
+        categoryMasterRows,
+        departments,
+        expiresAt: now + POLICY_CACHE_TTL_MS,
+      };
+    }
 
     return this.evaluatePolicy(intake, departments, categoryMasterRows, targetCategoryId);
   }
@@ -167,14 +193,26 @@ export class PolicyService {
           }
         }
 
-        // 2. Check remaining routine categories
+        // 2. Check remaining routine categories by highest keyword specificity score
         if (!matchedMaster) {
+          let bestCode: string | null = null;
+          let bestScore = 0;
           for (const [catCode, keywords] of Object.entries(STATUTORY_CATEGORY_KEYWORDS)) {
             if (sensitiveOrder.includes(catCode)) continue;
-            if (keywords.some((kw) => rawDescription.includes(kw.toLowerCase()))) {
-              matchedMaster = categoryMasterRows.find((c) => c.category_id === catCode) || null;
-              if (matchedMaster) break;
+            let score = 0;
+            for (const kw of keywords) {
+              const lowerKw = kw.toLowerCase();
+              if (rawDescription.includes(lowerKw)) {
+                score += 1 + Math.min(lowerKw.length / 10, 1);
+              }
             }
+            if (score > bestScore) {
+              bestScore = score;
+              bestCode = catCode;
+            }
+          }
+          if (bestCode) {
+            matchedMaster = categoryMasterRows.find((c) => c.category_id === bestCode) || null;
           }
         }
       }
@@ -277,13 +315,22 @@ export class PolicyService {
 
     const matchedDepartmentObj = departments.find((d) => d.id === deptId || d.code === deptCode);
     if (matchedDepartmentObj?.zones && matchedDepartmentObj.zones.length > 0) {
-      const locText = intake.location_text.toLowerCase();
+      const locText = normalizeIndicDigits(intake.location_text).toLowerCase();
       const foundZone = matchedDepartmentObj.zones.find(
-        (z) =>
-          locText.includes(z.name.toLowerCase()) ||
-          locText.includes(z.zone_code.toLowerCase()) ||
-          locText.includes(`ward ${z.zone_code.replace(/\D/g, '')}`) ||
-          locText.includes(`प्रभाग ${z.zone_code.replace(/\D/g, '')}`)
+        (z) => {
+          const zoneDigits = z.zone_code.replace(/\D/g, '');
+          return (
+            locText.includes(z.name.toLowerCase()) ||
+            locText.includes(z.zone_code.toLowerCase()) ||
+            (zoneDigits.length > 0 &&
+              (locText.includes(`ward ${zoneDigits}`) ||
+                locText.includes(`ward no ${zoneDigits}`) ||
+                locText.includes(`ward no. ${zoneDigits}`) ||
+                locText.includes(`prabhag ${zoneDigits}`) ||
+                locText.includes(`प्रभाग ${zoneDigits}`) ||
+                locText.includes(`प्रभाग क्र. ${zoneDigits}`)))
+          );
+        }
       );
       if (foundZone) {
         matchedZoneId = foundZone.id;
@@ -315,12 +362,22 @@ export class PolicyService {
     }
 
     // Rule 5: Low-confidence cases must go to human review
-    if (intake.confidence < 0.75) {
+    const confidenceThreshold = Number(process.env.AI_CONFIDENCE_THRESHOLD || 0.75);
+    if (intake.confidence < confidenceThreshold) {
       mandatoryHumanReview = true;
       humanReviewReasons.push(
-        `Low AI Confidence (${Math.round(intake.confidence * 100)}% < 75% threshold) - operator verification required.`
+        `Low AI Confidence (${Math.round(intake.confidence * 100)}% < ${Math.round(confidenceThreshold * 100)}% threshold) - operator verification required.`
       );
       applicableRules.push('RULE-AI-CONF-01: Low confidence triage diverted to Desk Operator.');
+    }
+
+    // Rule 6: AI failure / fallback cases must go to human review
+    if (intake.ai_failed) {
+      mandatoryHumanReview = true;
+      humanReviewReasons.push(
+        `AI Extraction Fallback Active${intake.fallback_reason ? `: ${intake.fallback_reason}` : ' - manual desk verification required.'}`
+      );
+      applicableRules.push('RULE-AI-FALLBACK-01: Live AI unavailable or failed; diverted to Human Review.');
     }
 
     // Rule 6: Safety-related complaints must receive human oversight

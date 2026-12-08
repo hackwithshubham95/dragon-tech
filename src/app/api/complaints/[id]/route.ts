@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function GET(
   req: NextRequest,
@@ -76,9 +77,10 @@ export async function GET(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    // Citizen Data Isolation & Sensitive Case Protection
-    const userRole = req.headers.get('x-user-role');
-    const userId = req.headers.get('x-user-id');
+    // Citizen Data Isolation & Sensitive Case Protection (verified via signed server session)
+    const sessionUser = getAuthenticatedUser(req);
+    const userRole = sessionUser?.role || null;
+    const userId = sessionUser?.id || null;
 
     if (userRole === 'CITIZEN' && userId) {
       if (!SecurityGuard.canCitizenAccessComplaint({ id: userId, role: 'CITIZEN', email: '' }, complaint.citizen_id)) {
@@ -89,7 +91,7 @@ export async function GET(
       }
     }
 
-    if (complaint.sensitive_flag && userRole && !['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(userRole)) {
+    if (complaint.sensitive_flag && !['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(userRole || '')) {
       if (userRole === 'CITIZEN' && userId === complaint.citizen_id) {
         // Complainant can see their own status, but internal panchnama details remain protected
       } else {
