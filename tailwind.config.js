@@ -4,33 +4,48 @@ module.exports = {
     "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/lib/**/*.{js,ts,jsx,tsx,mdx}",
   ],
   theme: {
     extend: {
       colors: {
-        maha: {
-          saffron: "#FF9933",
-          navy: "#0A2540",
-          blue: "#1E40AF",
-          green: "#138808",
-          dark: "#0F172A",
-          light: "#F8FAFC",
-          card: "#FFFFFF",
-          border: "#E2E8F0",
+        paper: "var(--color-paper)",
+        "paper-2": "var(--color-paper-2)",
+        surface: "var(--color-surface)",
+        ink: "var(--color-ink)",
+        muted: "var(--color-muted)",
+        line: "var(--color-line)",
+        brand: {
+          DEFAULT: "var(--color-brand)",
+          600: "var(--color-brand-600)",
+          400: "var(--color-brand-400)",
+          50: "var(--color-brand-50)",
         },
-        civic: {
-          green: "#16A34A",
-          yellow: "#CA8A04",
-          red: "#DC2626",
-          purple: "#7C3AED",
-          blue: "#2563EB",
-        }
+        accent: {
+          DEFAULT: "var(--color-accent)",
+          600: "var(--color-accent-600)",
+          50: "var(--color-accent-50)",
+        },
+        danger: {
+          DEFAULT: "var(--color-danger)",
+          50: "var(--color-danger-50)",
+        },
+        ok: {
+          DEFAULT: "var(--color-ok)",
+          50: "var(--color-ok-50)",
+        },
+        night: {
+          DEFAULT: "var(--color-night)",
+          2: "var(--color-night-2)",
+          3: "var(--color-night-3)",
+        },
       },
       fontFamily: {
-        sans: ["var(--font-inter)", "system-ui", "sans-serif"],
+        display: ["Fraunces", "Tiro Devanagari Marathi", "Georgia", "serif"],
+        sans: ["Mukta", "Tiro Devanagari Marathi", "system-ui", "sans-serif"],
+        mono: ["IBM Plex Mono", "ui-monospace", "SFMono-Regular", "monospace"],
       },
     },
   },
   plugins: [],
 };
-

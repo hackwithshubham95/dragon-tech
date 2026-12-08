@@ -1,19 +1,28 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { UserSession, DEMO_ACCOUNTS } from '@/lib/auth';
+import { mapRoleToDesignation } from '@/lib/roles';
+import type { Profile } from '@/lib/ui-api';
 
 interface AuthContextType {
   user: UserSession | null;
+  profile: Profile | null;
   loading: boolean;
+  isAdmin: boolean;
+  designation: string;
   login: (credentials: {
     identifier?: string;
     email?: string;
     phone?: string;
     role?: string;
     password?: string;
+    signup?: boolean;
+    full_name?: string;
   }) => Promise<{ success: boolean; user?: UserSession; redirectUrl?: string; error?: string }>;
   switchRole: (role: string) => Promise<void>;
+  refreshProfile: () => Promise<void>;
+  signOut: () => Promise<void>;
   logout: () => void;
   unreadCount: number;
   refreshUnread: () => void;
@@ -21,37 +30,58 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
+  profile: null,
   loading: true,
+  isAdmin: false,
+  designation: 'citizen',
   login: async () => ({ success: false, error: 'Not initialized' }),
   switchRole: async () => {},
+  refreshProfile: async () => {},
+  signOut: async () => {},
   logout: () => {},
   unreadCount: 0,
   refreshUnread: () => {},
 });
+
+function toProfile(u: UserSession | null): Profile | null {
+  if (!u) return null;
+  const isStaff = u.role !== 'CITIZEN';
+  return {
+    id: u.id,
+    user_id: u.id,
+    email: u.email,
+    full_name: u.name,
+    phone: u.phone || '',
+    ward_id: null,
+    role: isStaff ? 'admin' : 'citizen',
+    designation: mapRoleToDesignation(u.role),
+    lang: 'en',
+    created_at: new Date().toISOString(),
+  };
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  const fetchSession = async () => {
+  const fetchSession = useCallback(async () => {
     try {
       const res = await fetch('/api/auth/me');
       if (res.ok) {
         const data = await res.json();
         setUser(data.user);
       } else {
-        // Fallback to Citizen Demo
         setUser(DEMO_ACCOUNTS[0]);
       }
-    } catch (e) {
+    } catch {
       setUser(DEMO_ACCOUNTS[0]);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const refreshUnread = async () => {
+  const refreshUnread = useCallback(async () => {
     if (!user) return;
     try {
       const res = await fetch(`/api/notifications?user_id=${user.id}`);
@@ -59,20 +89,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const data = await res.json();
         setUnreadCount(data.unreadCount || 0);
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
-  };
+  }, [user]);
 
   useEffect(() => {
     fetchSession();
-  }, []);
+  }, [fetchSession]);
 
   useEffect(() => {
     if (user) {
       refreshUnread();
     }
-  }, [user]);
+  }, [user, refreshUnread]);
 
   const login = async (credentials: {
     identifier?: string;
@@ -80,6 +110,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     phone?: string;
     role?: string;
     password?: string;
+    signup?: boolean;
+    full_name?: string;
   }) => {
     setLoading(true);
     try {
@@ -112,7 +144,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (res.ok) {
         const data = await res.json();
         setUser(data.user);
-        window.location.reload();
       }
     } catch (e) {
       console.error('Role switch failed:', e);
@@ -121,17 +152,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const logout = () => {
-    switchRole('CITIZEN');
+  const signOut = async () => {
+    await switchRole('CITIZEN');
+    if (typeof window !== 'undefined') {
+      window.location.href = '/login';
+    }
   };
+
+  const logout = () => {
+    void signOut();
+  };
+
+  const profile = toProfile(user);
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        profile,
         loading,
+        isAdmin: profile?.role === 'admin',
+        designation: profile?.designation || 'citizen',
         login,
         switchRole,
+        refreshProfile: fetchSession,
+        signOut,
         logout,
         unreadCount,
         refreshUnread,

@@ -1,0 +1,253 @@
+export type ModuleId =
+  | 'command'
+  | 'grid'
+  | 'charter'
+  | 'ai'
+  | 'ledger'
+  | 'audit'
+  | 'staff'
+  | 'clerk'
+  | 'desk'
+  | 'supervisor'
+  | 'field'
+  | 'estimation';
+
+export interface ModuleDef {
+  id: ModuleId;
+  path: string;
+  label: string;
+  label_mr: string;
+  icon: string;
+  group: 'governance' | 'operations';
+  blurb: string;
+}
+
+export const MODULES: ModuleDef[] = [
+  {
+    id: 'command',
+    path: '/admin',
+    label: 'Executive Command Center',
+    label_mr: 'कार्यकारी कमांड सेंटर',
+    icon: 'LayoutDashboard',
+    group: 'governance',
+    blurb: 'Citywide KPIs, GIS incident map and department league table',
+  },
+  {
+    id: 'grid',
+    path: '/admin/grid',
+    label: 'Grievance Master Grid',
+    label_mr: 'तक्रार मुख्य सूची',
+    icon: 'Table2',
+    group: 'governance',
+    blurb: '19-state filtering, SLA countdowns, bulk actions and clustering',
+  },
+  {
+    id: 'charter',
+    path: '/admin/charter',
+    label: 'SLA Citizen Charter',
+    label_mr: 'नागरी सनद',
+    icon: 'ScrollText',
+    group: 'governance',
+    blurb: 'Baseline resolution hours, escalation ladder and holiday pauses',
+  },
+  {
+    id: 'ai',
+    path: '/admin/ai',
+    label: 'AI & RAG Governance',
+    label_mr: 'AI व RAG प्रशासन',
+    icon: 'BrainCircuit',
+    group: 'governance',
+    blurb: 'Confidence threshold, knowledge base indexing and guardrails',
+  },
+  {
+    id: 'ledger',
+    path: '/admin/ledger',
+    label: 'Sanctions & Financial Ledger',
+    label_mr: 'मंजुरी व आर्थिक नोंदवही',
+    icon: 'Landmark',
+    group: 'governance',
+    blurb: 'Work orders above ₹25,000 with expenditure variance tracking',
+  },
+  {
+    id: 'audit',
+    path: '/admin/audit',
+    label: 'Audit, Trace & RTI',
+    label_mr: 'लेखापरीक्षण व माहिती अधिकार',
+    icon: 'ShieldCheck',
+    group: 'governance',
+    blurb: 'Hash-chained decision trail, PII masking and RTI dossiers',
+  },
+  {
+    id: 'staff',
+    path: '/admin/staff',
+    label: 'Staff & 7-Role RBAC',
+    label_mr: 'कर्मचारी व भूमिका नियंत्रण',
+    icon: 'Users',
+    group: 'governance',
+    blurb: 'Directory, ward beats, leave handover and account provisioning',
+  },
+  {
+    id: 'clerk',
+    path: '/admin/clerk',
+    label: 'Intake Desk',
+    label_mr: 'स्वीकृती कक्ष',
+    icon: 'ClipboardPen',
+    group: 'operations',
+    blurb: 'Walk-in, phone and camp registrations',
+  },
+  {
+    id: 'desk',
+    path: '/admin/desk',
+    label: 'Triage & Routing',
+    label_mr: 'छाननी व नियुक्ती',
+    icon: 'Inbox',
+    group: 'operations',
+    blurb: 'Verify and route grievances to ward engineers',
+  },
+  {
+    id: 'supervisor',
+    path: '/admin/supervisor',
+    label: 'Supervision & SLA',
+    label_mr: 'पर्यवेक्षण व SLA',
+    icon: 'Timer',
+    group: 'operations',
+    blurb: 'Breach watch, escalation and completion sign-off',
+  },
+  {
+    id: 'field',
+    path: '/admin/field',
+    label: 'Field Inspection',
+    label_mr: 'क्षेत्र पाहणी',
+    icon: 'HardHat',
+    group: 'operations',
+    blurb: 'Site findings, severity and cost estimates',
+  },
+  {
+    id: 'estimation',
+    path: '/admin/estimation',
+    label: 'Estimate Review',
+    label_mr: 'अंदाजपत्रक तपासणी',
+    icon: 'Ruler',
+    group: 'operations',
+    blurb: 'Technical scrutiny before financial sanction',
+  },
+];
+
+export interface RoleDef {
+  id: string;
+  label: string;
+  label_mr: string;
+  rank: number;
+  aliases: string[];
+  summary: string;
+}
+
+export const ROLES: RoleDef[] = [
+  { id: 'clerk', label: 'Clerk', label_mr: 'लिपिक', rank: 1, aliases: ['CFC_CLERK'], summary: 'Counter intake and token issue' },
+  {
+    id: 'desk_operator',
+    label: 'Desk Operator',
+    label_mr: 'कक्ष चालक',
+    rank: 2,
+    aliases: ['grievance_desk', 'GRIEVANCE_DESK_OPERATOR'],
+    summary: 'Triage, classification and ward routing',
+  },
+  {
+    id: 'supervisor',
+    label: 'Supervisor',
+    label_mr: 'पर्यवेक्षक',
+    rank: 3,
+    aliases: ['DEPARTMENT_SUPERVISOR'],
+    summary: 'SLA watch, escalation and work verification',
+  },
+  {
+    id: 'field_je',
+    label: 'Field Junior Engineer',
+    label_mr: 'क्षेत्र कनिष्ठ अभियंता',
+    rank: 4,
+    aliases: ['field_engineer', 'FIELD_OFFICER'],
+    summary: 'Site inspection, photos and cost estimates',
+  },
+  {
+    id: 'senior_officer',
+    label: 'Senior Officer',
+    label_mr: 'वरिष्ठ अधिकारी',
+    rank: 5,
+    aliases: ['senior_engineer', 'SENIOR_OFFICER'],
+    summary: 'Financial sanction above ₹25,000 and escalations',
+  },
+  {
+    id: 'admin',
+    label: 'Administrator',
+    label_mr: 'प्रशासक',
+    rank: 6,
+    aliases: ['executive', 'ADMIN'],
+    summary: 'Full governance control including AI and charter policy',
+  },
+  {
+    id: 'auditor',
+    label: 'Auditor',
+    label_mr: 'लेखापरीक्षक',
+    rank: 7,
+    aliases: ['AUDITOR'],
+    summary: 'Read-only audit trail, RTI dossiers and compliance',
+  },
+];
+
+export const ROLE_ACCESS: Record<string, ModuleId[]> = {
+  clerk: ['command', 'grid', 'clerk'],
+  desk_operator: ['command', 'grid', 'clerk', 'desk'],
+  grievance_desk: ['command', 'grid', 'clerk', 'desk'],
+  supervisor: ['command', 'grid', 'charter', 'staff', 'desk', 'supervisor', 'field'],
+  field_je: ['command', 'grid', 'field'],
+  field_engineer: ['command', 'grid', 'field'],
+  senior_engineer: ['command', 'grid', 'ledger', 'field', 'estimation'],
+  senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation'],
+  admin: ['command', 'grid', 'charter', 'ai', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  executive: ['command', 'grid', 'charter', 'ai', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  auditor: ['command', 'grid', 'audit', 'charter', 'ai'],
+};
+
+export const READ_ONLY_ROLES = ['auditor'];
+
+export function canonicalRole(designation: string) {
+  const direct = ROLES.find((r) => r.id === designation);
+  if (direct) return direct;
+  const alias = ROLES.find((r) => r.aliases.includes(designation));
+  return alias || ROLES[0];
+}
+
+export function allowedModules(designation: string): ModuleId[] {
+  return ROLE_ACCESS[designation] || ROLE_ACCESS[canonicalRole(designation).id] || ['command'];
+}
+
+export function canAccess(designation: string, id: ModuleId) {
+  return allowedModules(designation).includes(id);
+}
+
+export function isReadOnly(designation: string) {
+  return READ_ONLY_ROLES.includes(canonicalRole(designation).id);
+}
+
+export function mapRoleToDesignation(role?: string | null): string {
+  switch (role) {
+    case 'CITIZEN':
+      return 'citizen';
+    case 'CFC_CLERK':
+      return 'clerk';
+    case 'GRIEVANCE_DESK_OPERATOR':
+      return 'desk_operator';
+    case 'DEPARTMENT_SUPERVISOR':
+      return 'supervisor';
+    case 'FIELD_OFFICER':
+      return 'field_je';
+    case 'SENIOR_OFFICER':
+      return 'senior_officer';
+    case 'ADMIN':
+      return 'admin';
+    case 'AUDITOR':
+      return 'auditor';
+    default:
+      return 'citizen';
+  }
+}

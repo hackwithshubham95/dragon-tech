@@ -6,13 +6,28 @@ import { getDefaultDashboardPath } from '@/lib/permissions';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { email, role, phone, identifier, password } = body;
+    const { email, role, phone, identifier, password, signup, full_name } = body;
 
     const queryTarget = (identifier || email || phone || '').toString().trim();
-    let user = null;
+    let user: any = null;
 
-    // 1. Search in database by email or phone
-    if (queryTarget) {
+    if (signup && queryTarget) {
+      const existing = await prisma.user.findFirst({ where: { email: queryTarget.toLowerCase() } });
+      if (existing) {
+        return NextResponse.json({ error: 'Account already exists with this email' }, { status: 409 });
+      }
+      user = await prisma.user.create({
+        data: {
+          name: (full_name || queryTarget.split('@')[0] || 'Citizen').trim(),
+          email: queryTarget.toLowerCase(),
+          role: 'CITIZEN',
+          password_hash: password || 'demo1234',
+        },
+        include: { officer: true },
+      });
+    }
+
+    if (!user && queryTarget) {
       user = await prisma.user.findFirst({
         where: {
           OR: [
@@ -26,7 +41,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. Search by role if specified
     if (!user && role) {
       user = await prisma.user.findFirst({
         where: { role },
@@ -34,7 +48,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 3. Fallback to in-memory demo account list
     if (!user) {
       const fallback = DEMO_ACCOUNTS.find(
         (a) =>
@@ -55,11 +68,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Validate password if provided (for demo accounts, accept demo123 or blank)
-    if (password && password.trim() !== 'demo123' && password.trim() !== 'admin123') {
-      // Allow demo bypass, but flag if incorrect password entered
+    if (
+      password &&
+      password.trim() !== 'demo123' &&
+      password.trim() !== 'demo1234' &&
+      password.trim() !== 'admin123' &&
+      user.password_hash !== password.trim()
+    ) {
       return NextResponse.json(
-        { error: 'Invalid password. (Hint: demo password for all accounts is demo123)' },
+        { error: 'Invalid password. (Hint: demo password for all accounts is demo123 or demo1234)' },
         { status: 401 }
       );
     }
@@ -82,7 +99,6 @@ export async function POST(req: NextRequest) {
       redirectUrl,
     });
 
-    // Set persistent session cookie (7 days)
     response.cookies.set('jansahayak_user', JSON.stringify(sessionData), {
       httpOnly: false,
       secure: process.env.NODE_ENV === 'production',

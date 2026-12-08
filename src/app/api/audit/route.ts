@@ -1,0 +1,83 @@
+import crypto from 'crypto';
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+function computeHash(prev: string, payload: string): string {
+  return crypto.createHash('sha256').update(`${prev}|${payload}`).digest('hex');
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const limit = parseInt(searchParams.get('limit') || '300', 10);
+
+    const logs = await prisma.auditLog.findMany({
+      include: { user: { select: { name: true, role: true } } },
+      orderBy: { created_at: 'asc' },
+      take: limit,
+    });
+
+    let prevHash = '0000000000000000000000000000000000000000000000000000000000000000';
+    const chained = logs.map((l, idx) => {
+      let parsed: any = {};
+      try {
+        parsed = l.new_values ? JSON.parse(l.new_values) : {};
+      } catch {
+        parsed = { details: l.new_values };
+      }
+      const actorName = parsed.actor_name || l.user?.name || 'Municipal System';
+      const actorRole = parsed.actor_role || l.user?.role || 'ADMIN';
+      const details = parsed.details || parsed.reason || l.new_values || l.action;
+      const hash = computeHash(prevHash, `${l.id}:${l.action}:${l.entity_id}:${l.created_at.toISOString()}`);
+      const row = {
+        id: idx + 1,
+        entity: l.entity_type,
+        entity_id: l.entity_id || '—',
+        action: l.action,
+        actor_name: actorName,
+        actor_role: String(actorRole).toLowerCase(),
+        details: String(details),
+        ip_hint: l.ip_address || '10.24.0.14 (ULB Intranet)',
+        prev_hash: prevHash,
+        hash,
+        created_at: l.created_at.toISOString(),
+      };
+      prevHash = hash;
+      return row;
+    });
+
+    return NextResponse.json(chained.reverse());
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const b = await req.json();
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [{ name: { contains: b.actor_name || '' } }, { role: 'ADMIN' }],
+      },
+    });
+
+    const created = await prisma.auditLog.create({
+      data: {
+        user_id: user?.id || null,
+        action: b.action || 'CONSOLE_ACTION',
+        entity_type: b.entity || 'grievance',
+        entity_id: String(b.entity_id || ''),
+        new_values: JSON.stringify({
+          actor_name: b.actor_name || 'Administrator',
+          actor_role: b.actor_role || 'admin',
+          details: b.details || '',
+        }),
+        ip_address: '10.24.0.14',
+      },
+    });
+
+    return NextResponse.json({ ok: true, id: created.id }, { status: 201 });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}

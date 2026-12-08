@@ -1,0 +1,278 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import {
+  ArrowLeft,
+  Building2,
+  CalendarClock,
+  FileText,
+  IndianRupee,
+  MapPin,
+  MessageSquarePlus,
+  Phone,
+  Star,
+  UserRound,
+} from 'lucide-react';
+import {
+  apiGet,
+  apiSend,
+  type Approval,
+  type Feedback,
+  type GEvent,
+  type Grievance,
+  type Inspection,
+} from '@/lib/ui-api';
+import { useI18n } from '@/lib/i18n';
+import { useAuth } from '@/context/AuthContext';
+import { useMeta } from '@/context/MetaContext';
+import { useGov } from '@/context/GovContext';
+import { pii, redressalState } from '@/lib/gov';
+import { StateBadge } from '@/components/gov-ui';
+import { Badge, Button, Card, ErrorNote, Spinner, Textarea, cx } from '@/components/ui';
+import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/components/cases';
+import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
+import AdminShell from '@/components/AdminShell';
+
+export default function CaseFileView({ id }: { id: string }) {
+  const { t, pick, tCategory, tDesignation } = useI18n();
+  const { profile, designation } = useAuth();
+  const meta = useMeta();
+  const { maskPII } = useGov();
+
+  const [g, setG] = useState<Grievance | null>(null);
+  const [events, setEvents] = useState<GEvent[]>([]);
+  const [inspections, setInspections] = useState<Inspection[]>([]);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [fb, setFb] = useState<Feedback[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setErr('');
+    try {
+      const [rows, ev, ins, ap, f] = await Promise.all([
+        apiGet<Grievance[]>('grievances', { id }),
+        apiGet<GEvent[]>('events', { grievance_id: id }),
+        apiGet<Inspection[]>('inspections', { grievance_id: id }),
+        apiGet<Approval[]>('approvals', { grievance_id: id }),
+        apiGet<Feedback[]>('feedback', { grievance_id: id }),
+      ]);
+      setG(rows[0] || null);
+      setEvents(ev);
+      setInspections(ins);
+      setApprovals(ap);
+      setFb(f);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t('error'));
+    } finally {
+      setLoading(false);
+    }
+  }, [id, t]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const addNote = async () => {
+    if (!g || note.trim().length < 3) return;
+    setBusy(true);
+    try {
+      await apiSend('events', 'POST', {
+        grievance_id: g.id,
+        stage: g.stage,
+        action: 'note',
+        actor_name: profile?.full_name || 'Official',
+        actor_role: designation,
+        remarks: note.trim(),
+      });
+      setNote('');
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t('error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <AdminShell>
+        <Spinner label={t('loading')} />
+      </AdminShell>
+    );
+  }
+
+  if (!g) {
+    return (
+      <AdminShell>
+        <Card className="p-10 text-center">
+          <p className="font-display text-lg">{t('noData')}</p>
+          <Link href="/admin" className="inline-block mt-4">
+            <Button variant="outline">{t('navOverview')}</Button>
+          </Link>
+        </Card>
+      </AdminShell>
+    );
+  }
+
+  return (
+    <AdminShell>
+      <div className="max-w-6xl mx-auto space-y-5">
+        <Link href="/admin" className="inline-flex items-center gap-1.5 text-[13px] font-bold text-muted hover:text-brand">
+          <ArrowLeft className="w-4 h-4" /> {t('navOverview')}
+        </Link>
+
+        {err && <ErrorNote message={err} onRetry={load} />}
+
+        <Card className="p-5 sm:p-7">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <span className="font-mono text-[12px] font-bold text-brand bg-brand-50 px-2.5 py-1 rounded-lg">{g.token}</span>
+            <StatusBadge status={g.status} />
+            <PriorityBadge priority={g.priority} />
+            {g.escalation_level > 0 && <Badge tone="bg-[#F6E4F1] text-[#7A2D63] border-[#E6C2DA]">Escalation L{g.escalation_level}</Badge>}
+            <Badge tone="bg-paper text-muted border-line">{g.channel.replace(/_/g, ' ')}</Badge>
+            <StateBadge tone={redressalState(g).tone}>{redressalState(g).label}</StateBadge>
+            <span className="text-[12px] text-muted ml-auto">{tCategory(g.category)}</span>
+          </div>
+
+          <h1 className="font-display text-[26px] sm:text-[32px] leading-tight">{g.title}</h1>
+          <p className="text-[14.5px] text-muted mt-2.5 leading-relaxed whitespace-pre-line">{g.description}</p>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-6">
+            {[
+              { Icon: UserRound, label: t('citizenName'), value: pii(g.citizen_name, maskPII) },
+              { Icon: Phone, label: t('phone'), value: pii(g.citizen_phone, maskPII, 'phone') },
+              { Icon: MapPin, label: t('ward'), value: `${meta.wardName(g.ward_id, pick)} · ${g.location_text}` },
+              { Icon: Building2, label: t('department'), value: meta.deptName(g.department_id, pick) },
+              { Icon: UserRound, label: t('assignedTo'), value: g.assigned_to || t('unassigned') },
+              { Icon: FileText, label: 'Next desk', value: tDesignation(g.assigned_role || 'grievance_desk') },
+              { Icon: CalendarClock, label: t('slaPromise'), value: fmtDate(g.due_at) },
+              { Icon: IndianRupee, label: t('estimatedCost'), value: g.estimated_cost ? fmtMoney(g.estimated_cost) : '—' },
+            ].map(({ Icon, label, value }) => (
+              <div key={label} className="rounded-xl border border-line p-3">
+                <p className="text-[10.5px] uppercase tracking-wider text-muted font-bold flex items-center gap-1.5">
+                  <Icon className="w-3.5 h-3.5" /> {label}
+                </p>
+                <p className="text-[13px] font-semibold mt-1 break-words">{value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-6">
+            <SlaBar g={g} />
+          </div>
+
+          <div className="mt-6 pt-5 border-t border-line">
+            <StageTrack stage={g.stage} />
+          </div>
+        </Card>
+
+        <div className="grid lg:grid-cols-[1.35fr_1fr] gap-5">
+          <Card className="p-5 sm:p-6 bg-paper-2">
+            <h2 className="font-display text-xl mb-5">{t('timeline')}</h2>
+            {events.length === 0 ? <p className="text-sm text-muted">{t('noData')}</p> : <TimelineList events={events} />}
+
+            <div className="mt-6 pt-5 border-t border-line">
+              <p className="text-[13px] font-bold mb-2 flex items-center gap-1.5">
+                <MessageSquarePlus className="w-4 h-4 text-brand" /> {t('addNote')}
+              </p>
+              <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('remarks')} className="min-h-[72px]" />
+              <Button className="mt-3" size="sm" loading={busy} onClick={addNote} disabled={note.trim().length < 3}>
+                {t('post')}
+              </Button>
+            </div>
+          </Card>
+
+          <div className="space-y-5">
+            {g.photo_url && (
+              <Card className="p-5">
+                <h2 className="font-display text-xl mb-3">{t('evidence')}</h2>
+                <a href={g.photo_url} target="_blank" rel="noreferrer">
+                  <img src={g.photo_url} alt="evidence" className="w-full rounded-xl border border-line object-cover max-h-56" />
+                </a>
+              </Card>
+            )}
+
+            {inspections.length > 0 && (
+              <Card className="p-5">
+                <h2 className="font-display text-xl mb-3">{t('findings')}</h2>
+                {inspections.map((i) => (
+                  <div key={i.id} className="rounded-xl border border-line p-3.5 mb-2 last:mb-0">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <Badge tone="bg-accent-50 text-[#8A5A09] border-[#F0D6A8]">{i.severity}</Badge>
+                      <span className="text-[11px] text-muted">{fmtDate(i.created_at)}</span>
+                      <span className="ml-auto font-bold text-[13px] text-brand">{fmtMoney(i.estimated_cost)}</span>
+                    </div>
+                    <p className="text-[13px] text-muted">{i.findings}</p>
+                    {i.materials && <p className="text-[12px] text-muted mt-1">Materials: {i.materials}</p>}
+                    <p className="text-[11px] text-muted/80 mt-1.5">— {i.engineer_name}</p>
+                    {i.photo_url && <img src={i.photo_url} alt="site" className="mt-2 h-24 rounded-lg border border-line object-cover" />}
+                  </div>
+                ))}
+              </Card>
+            )}
+
+            {approvals.length > 0 && (
+              <Card className="p-5">
+                <h2 className="font-display text-xl mb-3">Approvals</h2>
+                {approvals.map((a) => (
+                  <div key={a.id} className="rounded-xl border border-line p-3.5 mb-2 last:mb-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <Badge
+                        tone={
+                          a.decision === 'sanctioned'
+                            ? 'bg-ok-50 text-[#1F5E3A] border-[#BCDCC7]'
+                            : a.decision === 'rejected'
+                              ? 'bg-danger-50 text-[#8C2718] border-[#EFC6BE]'
+                              : 'bg-[#E7EEF8] text-[#1D4E89] border-[#C2D5EE]'
+                        }
+                      >
+                        {a.decision}
+                      </Badge>
+                      <span className="ml-auto font-bold text-[13px]">{fmtMoney(a.amount)}</span>
+                    </div>
+                    <p className="text-[13px] text-muted">{a.remarks}</p>
+                    <p className="text-[11px] text-muted/80 mt-1">
+                      — {a.approver_name}, {tDesignation(a.approver_role)} · {fmtDate(a.created_at)}
+                    </p>
+                  </div>
+                ))}
+              </Card>
+            )}
+
+            {fb.length > 0 && (
+              <Card className="p-5">
+                <h2 className="font-display text-xl mb-3">{t('feedbackTitle')}</h2>
+                {fb.map((f) => (
+                  <div key={f.id} className="rounded-xl bg-paper border border-line p-3.5 mb-2 last:mb-0">
+                    <div className="flex items-center gap-1 mb-1.5">
+                      {Array.from({ length: 5 }).map((_, i) => (
+                        <Star key={i} className={cx('w-4 h-4', i < f.rating ? 'fill-accent text-accent' : 'text-[#D9D2C4]')} />
+                      ))}
+                      <span className="text-[11px] text-muted ml-1.5">
+                        {pii(f.citizen_name, maskPII)} · {fmtDate(f.created_at)}
+                      </span>
+                    </div>
+                    <p className="text-[13px] text-muted">{f.comment || '—'}</p>
+                  </div>
+                ))}
+              </Card>
+            )}
+
+            <Card className="p-5">
+              <h2 className="font-display text-xl mb-2">Audit summary</h2>
+              <p className="text-[13px] text-muted leading-relaxed">
+                Registered on {fmtDate(g.created_at)} through the {g.channel.replace(/_/g, ' ')} channel in {meta.wardName(g.ward_id, pick)}.{' '}
+                {events.length} recorded actions, {inspections.length} site inspections and {approvals.length} financial decisions are attached to this file.
+              </p>
+            </Card>
+          </div>
+        </div>
+      </div>
+    </AdminShell>
+  );
+}
