@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import AdminShell from '@/components/AdminShell';
 import {
   Layers,
   Search,
@@ -111,7 +112,8 @@ export default function GlobalTraceHubPage() {
   });
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-16">
+    <AdminShell titleOverride="Live Observability & Trace Hub" subOverride="Masked public decision trace across all complaints">
+      <div className="bg-slate-950 text-slate-100 rounded-2xl overflow-hidden pb-12 border border-slate-800">
       {/* Header */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-indigo-900/40 py-8 px-4 sm:px-6">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -404,7 +406,8 @@ export default function GlobalTraceHubPage() {
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </AdminShell>
   );
 }
 

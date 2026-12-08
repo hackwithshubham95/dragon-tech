@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import AdminShell from '@/components/AdminShell';
 import {
   ShieldAlert,
   Database,
@@ -211,7 +212,8 @@ export default function AgentsWorkbenchPage() {
   const activePresetObj = PRESETS.find((p) => p.id === activePreset);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-16">
+    <AdminShell titleOverride="Agent 2 & 3 Studio" subOverride="Policy Engine & RAG Precedent Reasoning Workbench">
+      <div className="bg-slate-950 text-slate-100 rounded-2xl overflow-hidden pb-12 border border-slate-800">
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-slate-950 border-b border-indigo-900/50 pt-8 pb-8 px-4 sm:px-6">
         <div className="max-w-7xl mx-auto">
@@ -907,6 +909,7 @@ export default function AgentsWorkbenchPage() {
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </AdminShell>
   );
 }

@@ -55,11 +55,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Validate password if provided (for demo accounts, accept demo123 or blank)
-    if (password && password.trim() !== 'demo123' && password.trim() !== 'admin123') {
-      // Allow demo bypass, but flag if incorrect password entered
+    // 4. Validate password if provided (allow matching password_hash or demo passwords)
+    const pwd = password ? password.trim() : '';
+    if (
+      pwd &&
+      pwd !== 'demo123' &&
+      pwd !== 'demo1234' &&
+      pwd !== 'admin123' &&
+      (user as any).password_hash !== pwd
+    ) {
       return NextResponse.json(
-        { error: 'Invalid password. (Hint: demo password for all accounts is demo123)' },
+        { error: 'Invalid password. (Hint: demo password is demo123)' },
         { status: 401 }
       );
     }

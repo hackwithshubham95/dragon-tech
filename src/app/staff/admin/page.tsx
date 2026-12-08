@@ -1,309 +1,429 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useAuth } from '@/context/AuthContext';
-import { DEMO_ACCOUNTS, ROLE_LABELS } from '@/lib/auth';
 import {
-  Settings,
-  Building2,
-  FolderTree,
-  Users,
-  Clock,
-  Shield,
-  CheckCircle2,
+  Activity,
   AlertTriangle,
+  ArrowUpRight,
+  Building2,
+  Clock3,
+  Crosshair,
+  HardHat,
+  IndianRupee,
+  MapPin,
+  Radio,
   RefreshCw,
-  Plus,
-  Zap,
+  RotateCcw,
+  Siren,
+  Trophy,
 } from 'lucide-react';
+import AdminShell from '@/components/AdminShell';
+import { useGov } from '@/context/GovContext';
+import {
+  isEmergency,
+  redressalState,
+  slaInfo,
+  fmtMoney,
+  TONE_DOT,
+  WARD_GEO,
+  type Tone,
+  type UiGrievance,
+} from '@/lib/gov-ui-helpers';
+import { fetchGovDashboard, type GovDashboardPayload } from '@/lib/gov-client';
+import {
+  Chip,
+  GButton,
+  GEmpty,
+  GError,
+  GLoading,
+  Kpi,
+  Meter,
+  Panel,
+  PanelHead,
+  PageTitle,
+  StateBadge,
+  TrendBadge,
+  cx,
+} from '@/components/gov-ui';
 
-interface Department {
-  id: string;
-  name: string;
-  code: string;
-  contact_email: string;
-  is_active: boolean;
-  zones: Array<{ id: string; name: string; zone_code: string }>;
-  categories: Array<{ id: string; name: string; slug: string; default_priority: string; default_sla_hours: number }>;
-}
-
-export default function AdminPage() {
-  const { user } = useAuth();
-  const [departments, setDepartments] = useState<Department[]>([]);
+export default function ExecutiveCommandCenterPage() {
+  const { maskPII } = useGov();
+  const [data, setData] = useState<GovDashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'DEPTS' | 'CATEGORIES' | 'USERS' | 'SLA'>('DEPTS');
+  const [err, setErr] = useState('');
+  const [pin, setPin] = useState<string | null>(null);
+  const [mapDept, setMapDept] = useState<string>('all');
 
-  const loadData = async () => {
+  const load = () => {
     setLoading(true);
-    try {
-      const res = await fetch('/api/departments');
-      if (res.ok) {
-        const data = await res.json();
-        setDepartments(data.departments || []);
-      }
-    } catch (e) {
-      console.error('Failed to load admin settings', e);
-    } finally {
-      setLoading(false);
-    }
+    setErr('');
+    fetchGovDashboard()
+      .then(setData)
+      .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load command data'))
+      .finally(() => setLoading(false));
   };
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  useEffect(load, []);
+
+  const a = data?.analytics;
+  const cases: UiGrievance[] = data?.grievances || [];
+  const departments = data?.departments || [];
+  const emergencies = useMemo(() => cases.filter(isEmergency), [cases]);
+
+  const wardPins = useMemo(() => {
+    return (a?.byWard || []).map((w) => {
+      const rows = cases.filter(
+        (c) =>
+          c.ward_id === w.ward_id &&
+          !['closed', 'rejected'].includes(c.status) &&
+          (mapDept === 'all' || c.department_id === mapDept)
+      );
+      const breached = rows.filter((c) => slaInfo(c).breached).length;
+      const emerg = rows.filter(isEmergency).length;
+      const tone: Tone = emerg > 0 ? 'red' : breached > 0 ? 'amber' : rows.length > 0 ? 'indigo' : 'green';
+      return { ...w, active: rows.length, breachedLive: breached, emerg, tone, geo: WARD_GEO[w.code] || { x: 50, y: 50 } };
+    });
+  }, [a, cases, mapDept]);
+
+  const selected = wardPins.find((w) => w.ward_id === pin) || null;
+  const selectedCases = useMemo(
+    () =>
+      pin
+        ? cases
+            .filter(
+              (c) =>
+                c.ward_id === pin &&
+                !['closed', 'rejected'].includes(c.status) &&
+                (mapDept === 'all' || c.department_id === mapDept)
+            )
+            .slice(0, 6)
+        : [],
+    [pin, cases, mapDept]
+  );
+
+  const league = useMemo(() => {
+    return [...(a?.byDept || [])]
+      .map((d) => {
+        const rows = cases.filter((c) => c.department_id === d.department_id);
+        const done = rows.filter((c) => c.resolved_at || c.closed_at);
+        const speed = done.length
+          ? done.reduce(
+              (s, c) => s + Math.max(1, (new Date(c.resolved_at || c.closed_at || c.updated_at).getTime() - new Date(c.created_at).getTime()) / 3600000),
+              0
+            ) / done.length
+          : 24;
+        const score = d.rate * 0.6 + (100 - Math.min(100, (speed / (d.sla_hours || 48)) * 50)) * 0.4;
+        return { ...d, speed: Math.round(speed), backlog: d.open, score: Math.round(score) };
+      })
+      .sort((x, y) => y.score - x.score);
+  }, [a, cases]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-white text-xs font-bold mb-1">
-            <Settings className="w-3.5 h-3.5 text-amber-400" />
-            प्रशासकीय नियंत्रण कक्ष
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-            Municipal System Administration & Governance
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Configure departments, service categories, role privileges, and SLA citizen charter thresholds
-          </p>
-        </div>
+    <AdminShell>
+      {loading ? (
+        <GLoading rows={6} />
+      ) : (
+        <div className="space-y-5">
+          <PageTitle
+            title="Executive Command Center"
+            sub={`Citywide service-delivery posture across ${wardPins.length || 6} wards, ${departments.length || 5} departments and the 19-state redressal pipeline.`}
+            icon={<Crosshair className="w-5 h-5" />}
+            right={
+              <>
+                <GButton variant="outline" onClick={load}>
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                </GButton>
+                <Link href="/staff/grid">
+                  <GButton variant="accent">
+                    Open Master Grid <ArrowUpRight className="w-3.5 h-3.5" />
+                  </GButton>
+                </Link>
+              </>
+            }
+          />
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
-          <Link
-            href="/staff/agentic-tools"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition"
-          >
-            <Zap className="w-3.5 h-3.5 text-amber-300" />
-            <span>Agentic Tools 06 Console</span>
-          </Link>
-          <button
-            onClick={loadData}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
-          >
-            <RefreshCw className="w-4 h-4" /> Refresh
-          </button>
-        </div>
-      </div>
+          {err && <GError message={err} onRetry={load} />}
 
-      {/* Tabs */}
-      <div className="flex flex-wrap border-b border-slate-200 gap-2 sm:gap-4">
-        {[
-          { key: 'DEPTS', label: 'Departments & Wards', icon: Building2 },
-          { key: 'CATEGORIES', label: 'Complaint Categories', icon: FolderTree },
-          { key: 'USERS', label: 'Users & Roles (7 Roles)', icon: Users },
-          { key: 'SLA', label: 'SLA Rules & Policies', icon: Clock },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key as any)}
-              className={`pb-3 px-2 text-xs font-bold transition flex items-center gap-1.5 border-b-2 ${
-                isActive
-                  ? 'border-orange-600 text-orange-700'
-                  : 'border-transparent text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* TAB 1: Departments */}
-      {activeTab === 'DEPTS' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-sm text-slate-900">
-              5 Active Municipal Redressal Departments
-            </h3>
-            <span className="text-xs text-slate-500">
-              Configured for Simulated Maharashtra Nagarpalika
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {departments.map((d) => (
-              <div key={d.id} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-bold bg-slate-100 text-slate-800 px-2 py-0.5 rounded border border-slate-200">
-                    {d.code}
-                  </span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                    Active
-                  </span>
-                </div>
-
-                <div>
-                  <h4 className="font-bold text-slate-900 text-sm">{d.name}</h4>
-                  <p className="text-xs text-slate-500 mt-1">{d.contact_email}</p>
-                </div>
-
-                <div className="border-t border-slate-100 pt-3 text-xs space-y-1">
-                  <span className="font-semibold text-slate-700 block">Wards / Zones:</span>
-                  <div className="flex flex-wrap gap-1">
-                    {d.zones.map((z) => (
-                      <span
-                        key={z.id}
-                        className="text-[10px] bg-slate-50 border border-slate-200 px-2 py-0.5 rounded text-slate-700"
-                      >
-                        {z.name}
+          {/* Emergency ticker */}
+          <div className="rounded-xl border border-red-200 bg-red-50 overflow-hidden">
+            <div className="flex items-stretch">
+              <div className="bg-red-600 text-white px-3.5 py-2.5 flex items-center gap-2 shrink-0">
+                <Siren className="w-4 h-4 animate-pulse" />
+                <span className="text-[11px] font-bold uppercase tracking-[0.1em]">Emergency</span>
+              </div>
+              <div className="flex-1 overflow-hidden relative py-2.5">
+                {emergencies.length === 0 ? (
+                  <p className="px-4 text-[12.5px] text-red-700 font-semibold">No active emergency incidents in the city right now.</p>
+                ) : (
+                  <div className="flex gap-10 whitespace-nowrap animate-marquee w-max">
+                    {[...emergencies, ...emergencies].map((e, i) => (
+                      <span key={`${e.id}-${i}`} className="text-[12.5px] text-red-700 font-semibold">
+                        ● {e.token} · {e.title} · {e.ward_code} · {slaInfo(e).breached ? 'SLA BREACHED' : `${slaInfo(e).label} left`}
                       </span>
                     ))}
                   </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: Categories */}
-      {activeTab === 'CATEGORIES' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-            <h3 className="font-bold text-sm text-slate-900">
-              Official Complaint Categories & Baseline SLA Hours
-            </h3>
-            <span className="text-xs text-slate-500">10 Municipal Categories</span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
-                <tr>
-                  <th className="py-3 px-4">Category Name</th>
-                  <th className="py-3 px-4">Department</th>
-                  <th className="py-3 px-4">Default Priority</th>
-                  <th className="py-3 px-4">SLA Deadline Hours</th>
-                  <th className="py-3 px-4">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {departments.flatMap((d) =>
-                  d.categories.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50/80 transition">
-                      <td className="py-3.5 px-4 font-bold text-slate-900">{c.name}</td>
-                      <td className="py-3.5 px-4 text-blue-700 font-semibold">{d.name} ({d.code})</td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`font-semibold ${
-                            c.default_priority === 'CRITICAL'
-                              ? 'text-red-600 font-bold'
-                              : c.default_priority === 'HIGH'
-                              ? 'text-orange-600'
-                              : 'text-slate-700'
-                          }`}
-                        >
-                          {c.default_priority}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-800">
-                        {c.default_sla_hours} Hours
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                          Enforced
-                        </span>
-                      </td>
-                    </tr>
-                  ))
                 )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: Users & Roles */}
-      {activeTab === 'USERS' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-100">
-              <h3 className="font-bold text-sm text-slate-900">
-                Configured Demo Accounts Across 7 Municipal Roles
-              </h3>
-              <p className="text-xs text-slate-500">
-                Use top Role Switcher or credentials below to authenticate as any municipal role
-              </p>
+              </div>
             </div>
+          </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
-                  <tr>
-                    <th className="py-3 px-4">Role Key</th>
-                    <th className="py-3 px-4">Officer / User Name</th>
-                    <th className="py-3 px-4">Login Email</th>
-                    <th className="py-3 px-4">Role Description</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {DEMO_ACCOUNTS.map((acc) => {
-                    const rMeta = ROLE_LABELS[acc.role];
-                    return (
-                      <tr key={acc.role} className="hover:bg-slate-50/80 transition">
-                        <td className="py-3.5 px-4 font-mono font-bold text-orange-700">
-                          {acc.role}
+          {/* KPI row */}
+          <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
+            <Kpi
+              label="Total Lodged"
+              value={a?.total ?? 0}
+              trend={<TrendBadge pct={a?.deltas?.lodged ?? 0} />}
+              delta={`${a?.open ?? 0} awaiting first action`}
+              icon={<Activity className="w-4 h-4" />}
+            />
+            <Kpi
+              label="Active Field Works"
+              value={a?.activeWorks ?? 0}
+              trend={<TrendBadge pct={a?.deltas?.closed ?? 0} label="closures w/w" />}
+              delta="sanctioned or under execution"
+              tone="amber"
+              icon={<HardHat className="w-4 h-4" />}
+            />
+            <Kpi
+              label="Pending Sanctions > ₹25k"
+              value={a?.pendingSanctionAbove25k ?? 0}
+              trend={
+                <TrendBadge
+                  pct={a?.pendingSanction ? Math.round(((a.pendingSanctionAbove25k || 0) / a.pendingSanction) * 100) : 0}
+                  invert
+                  label="of sanction queue"
+                />
+              }
+              delta={`${fmtMoney(a?.pendingSanctionAbove25kValue)} locked in queue`}
+              tone="indigo"
+              icon={<IndianRupee className="w-4 h-4" />}
+            />
+            <Kpi
+              label="SLA Breached"
+              value={a?.breached ?? 0}
+              trend={
+                <TrendBadge
+                  pct={
+                    (a?.open ?? 0) + (a?.inProgress ?? 0)
+                      ? Math.round(((a?.breached ?? 0) / ((a?.open ?? 0) + (a?.inProgress ?? 0))) * 100)
+                      : 0
+                  }
+                  invert
+                  label="of live files"
+                />
+              }
+              delta={`${a?.atRisk ?? 0} due within 24 h`}
+              tone="red"
+              icon={<AlertTriangle className="w-4 h-4" />}
+            />
+            <Kpi
+              label="Reopened %"
+              value={`${a?.reopenedPct ?? 0}%`}
+              trend={<TrendBadge pct={a?.reopenedPct ?? 0} invert label="of closed files" />}
+              delta={`${a?.reopenedCount ?? 0} citizen rejections`}
+              tone={(a?.reopenedPct ?? 0) > 10 ? 'red' : 'green'}
+              icon={<RotateCcw className="w-4 h-4" />}
+              footer={<Meter pct={Math.min(100, (a?.reopenedPct ?? 0) * 5)} tone={(a?.reopenedPct ?? 0) > 10 ? 'red' : 'green'} />}
+            />
+          </div>
+
+          <div className="grid xl:grid-cols-[1.45fr_1fr] gap-4">
+            {/* GIS plate */}
+            <Panel>
+              <PanelHead
+                title="GIS Incident Map"
+                sub="Ward pins sized by live load and coloured by worst active state. Click a pin for the ward queue."
+                icon={<MapPin className="w-4 h-4" />}
+                right={
+                  <div className="hidden sm:flex items-center gap-2.5 text-[10.5px] font-semibold text-slate-500">
+                    {(
+                      [
+                        ['red', 'Emergency'],
+                        ['amber', 'Breach'],
+                        ['indigo', 'Active'],
+                        ['green', 'Clear'],
+                      ] as [Tone, string][]
+                    ).map(([t, l]) => (
+                      <span key={l} className="inline-flex items-center gap-1">
+                        <span className={cx('w-2 h-2 rounded-full', TONE_DOT[t])} /> {l}
+                      </span>
+                    ))}
+                  </div>
+                }
+              />
+              <div className="p-4">
+                <div
+                  className="relative w-full rounded-lg border border-slate-200 overflow-hidden"
+                  style={{
+                    aspectRatio: '16 / 10',
+                    backgroundImage:
+                      'linear-gradient(0deg, rgba(15,23,42,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(15,23,42,.05) 1px, transparent 1px), linear-gradient(160deg,#F8FAFC 0%,#EEF2F7 60%,#E7EDF4 100%)',
+                    backgroundSize: '36px 36px, 36px 36px, 100% 100%',
+                  }}
+                >
+                  <svg className="absolute inset-0 w-full h-full" viewBox="0 0 100 62" preserveAspectRatio="none" aria-hidden>
+                    <path d="M-2 44 C 18 38, 30 50, 48 44 S 80 32, 102 38" stroke="#BFDBFE" strokeWidth="3.2" fill="none" />
+                    <path d="M8 8 L 92 54" stroke="#CBD5E1" strokeWidth="1.1" fill="none" />
+                    <path d="M4 52 L 96 14" stroke="#CBD5E1" strokeWidth="1.1" fill="none" />
+                    <path d="M50 2 L 50 60" stroke="#CBD5E1" strokeWidth="1.1" fill="none" strokeDasharray="2 2" />
+                  </svg>
+                  <span className="absolute left-3 top-2.5 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">
+                    Maharashtra Municipal Limits
+                  </span>
+
+                  <div className="absolute right-2.5 top-2.5 z-10 bg-white/95 backdrop-blur border border-slate-200 rounded-lg shadow-md p-2 max-w-[230px]">
+                    <p className="text-[9.5px] font-bold uppercase tracking-[0.1em] text-slate-500 mb-1.5 px-0.5">Filter pins by department</p>
+                    <div className="flex flex-wrap gap-1">
+                      <Chip active={mapDept === 'all'} onClick={() => setMapDept('all')}>
+                        All
+                      </Chip>
+                      {departments.map((d) => (
+                        <Chip key={d.id} active={mapDept === d.id} onClick={() => setMapDept(d.id)}>
+                          {d.code}
+                        </Chip>
+                      ))}
+                    </div>
+                  </div>
+
+                  {wardPins.map((w) => (
+                    <button
+                      type="button"
+                      key={w.ward_id}
+                      onClick={() => setPin(pin === w.ward_id ? null : w.ward_id)}
+                      style={{ left: `${w.geo.x}%`, top: `${w.geo.y}%` }}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 group"
+                      title={`${w.code} · ${w.active} active`}
+                    >
+                      <span
+                        className={cx(
+                          'relative grid place-items-center rounded-full text-white font-bold border-2 border-white shadow-lg transition-transform group-hover:scale-110',
+                          TONE_DOT[w.tone],
+                          pin === w.ward_id && 'ring-4 ring-orange-500/40 scale-110'
+                        )}
+                        style={{
+                          width: `${Math.max(26, Math.min(48, 24 + w.active * 3))}px`,
+                          height: `${Math.max(26, Math.min(48, 24 + w.active * 3))}px`,
+                          fontSize: '11px',
+                        }}
+                      >
+                        {w.active}
+                        {w.emerg > 0 && <span className="absolute inset-0 rounded-full animate-ping bg-red-500/40" />}
+                      </span>
+                      <span className="absolute left-1/2 -translate-x-1/2 mt-1 text-[9.5px] font-bold text-slate-600 whitespace-nowrap bg-white/80 px-1 rounded">
+                        {w.code}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {selected ? (
+                  <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <p className="text-[13px] font-bold text-slate-900">
+                        {selected.code} · {selected.name_en}
+                        <span className="ml-2 font-medium text-slate-500 text-[12px]">
+                          {selected.active} active · {selected.breachedLive} breached · {selected.rate}% resolution
+                        </span>
+                      </p>
+                      <Link href="/staff/grid" className="text-[11.5px] font-bold text-orange-600 hover:underline shrink-0">
+                        Filter grid
+                      </Link>
+                    </div>
+                    <div className="space-y-1.5">
+                      {selectedCases.map((c) => {
+                        const st = redressalState(c);
+                        return (
+                          <Link
+                            key={c.id}
+                            href={`/citizen/complaints/${c.token}`}
+                            className="flex items-center gap-2.5 bg-white rounded-md border border-slate-200 px-2.5 py-1.5 hover:border-slate-400 transition"
+                          >
+                            <span className="font-mono text-[10.5px] font-bold text-slate-500">{c.token}</span>
+                            <span className="text-[12px] text-slate-800 truncate flex-1">{c.title}</span>
+                            <StateBadge tone={st.tone} dot={false}>
+                              {st.label}
+                            </StateBadge>
+                          </Link>
+                        );
+                      })}
+                      {selectedCases.length === 0 && <p className="text-[12px] text-slate-500">No live cases in this ward.</p>}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-3 text-[11.5px] text-slate-500">
+                    {maskPII ? 'PII masking is active — citizen identities are redacted across the console. ' : ''}
+                    Select a ward pin to inspect its live queue.
+                  </p>
+                )}
+              </div>
+            </Panel>
+
+            {/* League table */}
+            <Panel className="flex flex-col">
+              <PanelHead
+                title="Department League Table"
+                sub="Ranked on resolution speed, SLA compliance and open backlog."
+                icon={<Trophy className="w-4 h-4" />}
+              />
+              <div className="flex-1 overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200">
+                    <tr className="text-[10px] uppercase tracking-wider text-slate-500">
+                      <th className="px-3 py-2 font-bold">#</th>
+                      <th className="px-3 py-2 font-bold">Department</th>
+                      <th className="px-3 py-2 font-bold text-right">Speed</th>
+                      <th className="px-3 py-2 font-bold text-right">SLA</th>
+                      <th className="px-3 py-2 font-bold text-right">Backlog</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {league.map((d, i) => (
+                      <tr key={d.department_id} className="hover:bg-slate-50 transition">
+                        <td className="px-3 py-2">
+                          <span
+                            className={cx(
+                              'w-5 h-5 rounded grid place-items-center text-[10px] font-bold',
+                              i === 0 ? 'bg-orange-600 text-white' : i < 3 ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                            )}
+                          >
+                            {i + 1}
+                          </span>
                         </td>
-                        <td className="py-3.5 px-4 font-bold text-slate-900">{acc.name}</td>
-                        <td className="py-3.5 px-4 font-mono text-slate-600">{acc.email}</td>
-                        <td className="py-3.5 px-4 text-slate-500 max-w-xs">{rMeta?.desc}</td>
+                        <td className="px-3 py-2">
+                          <p className="text-[12.5px] font-semibold text-slate-800 leading-tight flex items-center gap-1.5">
+                            <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate max-w-[150px]">{d.name_en}</span>
+                          </p>
+                          <div className="mt-1 w-28">
+                            <Meter pct={d.rate} tone={d.rate >= 70 ? 'green' : d.rate >= 45 ? 'amber' : 'red'} height="h-1" />
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-right text-[12px] tabular-nums text-slate-700">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock3 className="w-3 h-3 text-slate-400" />
+                            {d.speed ? `${d.speed}h` : '—'}
+                          </span>
+                        </td>
+                        <td
+                          className={cx(
+                            'px-3 py-2 text-right text-[12px] tabular-nums font-bold',
+                            d.rate >= 70 ? 'text-emerald-600' : d.rate >= 45 ? 'text-amber-600' : 'text-red-600'
+                          )}
+                        >
+                          {d.rate}%
+                        </td>
+                        <td className="px-3 py-2 text-right text-[12px] tabular-nums text-slate-700">{d.backlog}</td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+                {league.length === 0 && <GEmpty icon={<Radio className="w-5 h-5" />} title="No department data" />}
+              </div>
+            </Panel>
           </div>
         </div>
       )}
-
-      {/* TAB 4: SLA Rules & Policies */}
-      {activeTab === 'SLA' && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">
-                  Nagarpalika Citizen Charter (नागरी सनद) SLA Policy Rules
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Mandatory escalation timers enacted under Maharashtra Municipal Redressal Act
-                </p>
-              </div>
-              <span className="text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                Active Policy v2026.1
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <span className="font-bold text-slate-800 block">Dangerous Pole / Electrocution</span>
-                <p className="text-slate-600">Immediate 6-hour emergency SLA with auto-escalation to Senior Officer.</p>
-                <span className="font-mono text-rose-700 font-bold block">Resolution: 6h • Escalation: 2h</span>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <span className="font-bold text-slate-800 block">Potable Water Mains Rupture</span>
-                <p className="text-slate-600">12-hour high priority SLA with rapid plumber gang mobilization.</p>
-                <span className="font-mono text-indigo-700 font-bold block">Resolution: 12h • Escalation: 6h</span>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <span className="font-bold text-slate-800 block">Solid Waste Missed Collection</span>
-                <p className="text-slate-600">24-hour resolution SLA with door-to-door reserve ghanta-gadi dispatch.</p>
-                <span className="font-mono text-amber-700 font-bold block">Resolution: 24h • Escalation: 18h</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+    </AdminShell>
   );
 }
-

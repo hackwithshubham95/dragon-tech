@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import AdminShell from '@/components/AdminShell';
 import {
   Wrench,
   Bot,
@@ -106,7 +107,8 @@ export default function AgenticToolsPage() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <AdminShell>
+      <div className="space-y-6">
       {/* Header with Hackathon Spec Card 06 */}
       <div className="bg-slate-950 text-white rounded-3xl p-6 sm:p-8 border border-slate-800 shadow-xl space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
@@ -501,6 +503,7 @@ export default function AgenticToolsPage() {
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </AdminShell>
   );
 }

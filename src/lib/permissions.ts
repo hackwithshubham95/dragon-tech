@@ -82,8 +82,9 @@ export function hasPermission(role: string, action: PermissionAction): boolean {
 export function getDefaultDashboardPath(role: string): string {
   switch (role) {
     case 'CITIZEN':
-      return '/citizen/complaints';
+      return '/';
     case 'CFC_CLERK':
+      return '/staff/clerk';
     case 'GRIEVANCE_DESK_OPERATOR':
       return '/staff/grievance-desk';
     case 'DEPARTMENT_SUPERVISOR':
@@ -91,11 +92,11 @@ export function getDefaultDashboardPath(role: string): string {
     case 'FIELD_OFFICER':
       return '/staff/field-officer';
     case 'SENIOR_OFFICER':
-      return '/staff/senior-officer';
+      return '/staff/ledger';
     case 'ADMIN':
       return '/staff/admin';
     default:
-      return '/citizen';
+      return '/';
   }
 }
 

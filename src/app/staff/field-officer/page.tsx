@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import AdminShell from '@/components/AdminShell';
 import { useAuth } from '@/context/AuthContext';
 import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
 import {
@@ -235,7 +236,8 @@ export default function FieldOfficerPage() {
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <AdminShell>
+      <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -794,6 +796,7 @@ export default function FieldOfficerPage() {
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </AdminShell>
   );
 }

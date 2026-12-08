@@ -1,798 +1,394 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { useAuth } from '@/context/AuthContext';
 import {
-  PlusCircle,
-  MapPin,
-  Camera,
-  Shield,
-  AlertTriangle,
-  CheckCircle2,
-  Sparkles,
-  Info,
-  Mic,
-  MicOff,
-  Edit3,
+  ArrowLeft,
   ArrowRight,
-  RotateCcw,
-  BookOpen,
-  Users,
-  Search,
   Bot,
-  MessageSquare,
+  Camera,
+  CheckCircle2,
+  CircleHelp,
+  Construction,
+  Copy,
+  Droplets,
+  FileCheck2,
+  Globe,
+  HeartPulse,
+  Lightbulb,
+  MapPin,
+  ShieldAlert,
+  Trash2,
+  Trees,
+  Waves,
+  type LucideIcon,
 } from 'lucide-react';
+import CitizenShell from '@/components/CitizenShell';
+import { CATEGORIES, useI18n } from '@/lib/i18n-ui';
+import { useAuth } from '@/context/AuthContext';
+import { Button, Card, ErrorNote, Field, Input, Select, Textarea, cx } from '@/components/ui';
+import { fetchGovDashboard } from '@/lib/gov-client';
+import { fmtDate } from '@/lib/gov-ui-helpers';
 
-interface Department {
-  id: string;
-  code: string;
-  name: string;
-  zones: Array<{ id: string; name: string; zone_code: string }>;
-  categories: Array<{ id: string; name: string; slug: string; default_priority: string; default_sla_hours: number }>;
-}
+const CATEGORY_ICONS: Record<string, LucideIcon> = {
+  Droplets,
+  Waves,
+  Construction,
+  Lightbulb,
+  Trash2,
+  HeartPulse,
+  ShieldAlert,
+  Trees,
+  CircleHelp,
+};
 
-const PREFILL_TEMPLATES = [
-  {
-    label: 'कचरा उचलला नाही (SWM - Routine)',
-    deptCode: 'SWM',
-    category: 'Garbage not collected',
-    text: 'आमच्या गल्लीमध्ये मागील ३ दिवसांपासून घंटागाडी आलेली नाही. सर्व कचरा रस्त्यावर साचला आहे. कृपया त्वरित गाडी पाठवावी.',
-    location: 'Lane 4, Near Maruti Mandir, Shivaji Nagar, Ward 1',
-    urgency: 'MEDIUM',
-    evidence: 'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80',
-  },
-  {
-    label: 'अवैध कचरा डम्पिंग (SWM - Sensitive)',
-    deptCode: 'SWM',
-    category: 'Illegal garbage dumping',
-    text: 'गोदावरी नदीपात्रात रात्री व्यावसायिक वाहनातून मोठ्या प्रमाणावर घातक औद्योगिक आणि बायोमेडिकल कचरा फेकला जात आहे. तात्काळ पाहणी करून कारवाई करावी.',
-    location: 'Near Old Godavari Bridge, River Bed Road, Ward 2',
-    urgency: 'HIGH',
-    evidence: 'https://images.unsplash.com/photo-1611288875525-412f8e121703?auto=format&fit=crop&w=800&q=80',
-  },
-  {
-    label: 'पिण्याच्या पाण्याची गळती (Water Supply)',
-    deptCode: 'WTR',
-    category: 'Water pipeline leakage',
-    text: 'मेन रोडवरील पिण्याच्या पाण्याची मुख्य पाइपलाइन फुटली आहे. हजारो लिटर पाणी वाया जात आहे आणि रस्त्यावर पूर आला आहे.',
-    location: 'Opposite Central Bus Stand, Station Road, Ward 4',
-    urgency: 'HIGH',
-    evidence: 'https://images.unsplash.com/photo-1584467735871-8e85353a8413?auto=format&fit=crop&w=800&q=80',
-  },
-  {
-    label: 'धोकादायक विजेचा खांब (Electrical Hazard)',
-    deptCode: 'ELE',
-    category: 'Dangerous or leaning pole',
-    text: 'शाळेसमोरील विजेचा खांब एका बाजूला झुकला आहे, जिवंत तारा लटकत असून ठिणग्या उडत आहेत. मोठा अपघात होण्यापूर्वी तात्काळ दुरुस्त करा!',
-    location: 'Zilla Parishad Primary School Road, Garkheda, Ward 6',
-    urgency: 'EMERGENCY',
-    evidence: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=800&q=80',
-  },
-  {
-    label: 'रस्त्यावर मोठा खड्डा (PWD Road)',
-    deptCode: 'PWD',
-    category: 'Road damage or pothole',
-    text: 'रस्त्यावर खूप मोठा खड्डा पडला आहे, काल रात्री दुचाकीस्वार पडून अपघात झाला आहे. अपघाताचा धोका टाळण्यासाठी डांबरीकरण करावे.',
-    location: 'MIDC Bypass Corner, Opp Hotel Panchavati, Ward 5',
-    urgency: 'HIGH',
-    evidence: 'https://images.unsplash.com/photo-1515162816999-a0c47dc192f7?auto=format&fit=crop&w=800&q=80',
-  },
-];
-
-function SubmitComplaintForm() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
+export default function NewGrievancePage() {
+  const { t, lang } = useI18n();
   const { user } = useAuth();
 
-  // Master Data
-  const [departments, setDepartments] = useState<Department[]>([]);
+  const [departments, setDepartments] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [wards, setWards] = useState<Array<{ id: string; code: string; name: string }>>([]);
 
-  // Step 1: Raw Input State
-  const [originalText, setOriginalText] = useState('');
-  const [voiceTranscript, setVoiceTranscript] = useState('');
-  const [isRecording, setIsRecording] = useState(false);
-  const [location, setLocation] = useState('');
-  const [language, setLanguage] = useState('mr');
-  const [evidenceUrl, setEvidenceUrl] = useState('');
-
-  // Step 2: AI Analysis & Confirmation State
-  const [step, setStep] = useState<'INPUT' | 'CONFIRMATION'>('INPUT');
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analysisResult, setAnalysisResult] = useState<any>(null);
-
-  // Editable confirmed fields
-  const [confirmedCategory, setConfirmedCategory] = useState('');
-  const [confirmedSubcategory, setConfirmedSubcategory] = useState('');
-  const [confirmedDescription, setConfirmedDescription] = useState('');
-  const [confirmedLocation, setConfirmedLocation] = useState('');
-  const [confirmedUrgency, setConfirmedUrgency] = useState('MEDIUM');
-  const [confirmedDeptId, setConfirmedDeptId] = useState('');
-  const [confirmedZoneId, setConfirmedZoneId] = useState('');
-  const [clarificationAnswer, setClarificationAnswer] = useState('');
-
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [step, setStep] = useState(0);
+  const [categoryKey, setCategoryKey] = useState('');
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [priority, setPriority] = useState('MEDIUM');
+  const [wardId, setWardId] = useState('');
+  const [address, setAddress] = useState('');
+  const [landmark, setLandmark] = useState('');
+  const [photoName, setPhotoName] = useState('');
+  const [isPublic, setIsPublic] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [created, setCreated] = useState<{ complaint_id: string; description: string; sla_deadline: string } | null>(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    async function loadDepts() {
-      try {
-        const res = await fetch('/api/departments');
-        if (res.ok) {
-          const data = await res.json();
-          setDepartments(data.departments || []);
+    fetchGovDashboard()
+      .then((d) => {
+        setDepartments(d.departments);
+        setWards(d.wards);
+        if (d.wards[0]) setWardId(d.wards[0].id);
+      })
+      .catch(() => undefined);
+  }, []);
 
-          const deptCode = searchParams.get('dept');
-          if (deptCode && data.departments) {
-            const matched = data.departments.find((d: Department) => d.code === deptCode);
-            if (matched) {
-              setConfirmedDeptId(matched.id);
-            }
-          } else if (data.departments?.length > 0) {
-            setConfirmedDeptId(data.departments[0].id);
-          }
-        }
-      } catch (e) {
-        console.error('Failed to load departments', e);
-      }
-    }
-    loadDepts();
-  }, [searchParams]);
+  const steps = [t('stepCategory'), t('stepDetails'), t('stepLocation'), t('stepEvidence'), t('stepReview')];
+  const selectedCat = CATEGORIES.find((c) => c.key === categoryKey);
+  const dept = useMemo(() => {
+    const code = selectedCat?.deptCode || 'SWM';
+    return departments.find((d) => d.code === code) || departments[0];
+  }, [selectedCat, departments]);
 
-  const applyTemplate = (t: typeof PREFILL_TEMPLATES[0]) => {
-    setOriginalText(t.text);
-    setLocation(t.location);
-    setEvidenceUrl(t.evidence);
-    setConfirmedCategory(t.category);
-    setConfirmedUrgency(t.urgency);
+  const canNext = () => {
+    if (step === 0) return !!categoryKey;
+    if (step === 1) return title.trim().length >= 5 && description.trim().length >= 10;
+    if (step === 2) return address.trim().length >= 3;
+    return true;
   };
 
-  // Web Speech API Voice Dictation (Marathi, Hindi, English) with fallback
-  const [recognitionInstance, setRecognitionInstance] = useState<any>(null);
-
-  const toggleVoiceRecording = () => {
-    if (isRecording) {
-      if (recognitionInstance) {
-        try {
-          recognitionInstance.stop();
-        } catch (e) {}
-      }
-      setIsRecording(false);
-      return;
-    }
-
-    const SpeechRecognition =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-
-    if (SpeechRecognition) {
-      try {
-        const recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = true;
-        recognition.lang = language === 'mr' ? 'mr-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
-
-        recognition.onstart = () => {
-          setIsRecording(true);
-        };
-
-        recognition.onresult = (event: any) => {
-          const transcript = Array.from(event.results)
-            .map((result: any) => result[0].transcript)
-            .join('');
-          setVoiceTranscript(transcript);
-          setOriginalText(transcript);
-        };
-
-        recognition.onerror = (event: any) => {
-          console.warn('Speech recognition event notice:', event.error);
-          setIsRecording(false);
-          if (!originalText) {
-            const fallbackSample =
-              language === 'hi'
-                ? 'हमारे मोहल्ले में पिछले तीन दिनों से कचरे की गाड़ी नहीं आई है, पूरा कचरा सड़क पर फैला हुआ है। प्रभाग क्र. २, क्रांति चौक।'
-                : language === 'en'
-                ? 'Garbage has not been collected from our street for the last 3 days. Overflowing bins near Shivaji Nagar, Ward 1.'
-                : 'आमच्या गल्लीमध्ये कचराकुंडी पूर्णपणे भरून वाहत आहे, दुर्गंधीमुळे नागरिक त्रस्त आहेत. प्रभाग क्रमांक २, क्रांती चौक.';
-            setVoiceTranscript(fallbackSample);
-            setOriginalText(fallbackSample);
-          }
-        };
-
-        recognition.onend = () => {
-          setIsRecording(false);
-        };
-
-        setRecognitionInstance(recognition);
-        recognition.start();
-        return;
-      } catch (err) {
-        console.warn('SpeechRecognition initialization failed, using simulated fallback:', err);
-      }
-    }
-
-    // Simulated dictation fallback if SpeechRecognition is unavailable
-    setIsRecording(true);
-    setTimeout(() => {
-      const fallbackSample =
-        language === 'hi'
-          ? 'हमारे मोहल्ले में पिछले तीन दिनों से कचरे की गाड़ी नहीं आई है, पूरा कचरा सड़क पर फैला हुआ है। प्रभाग क्र. २, क्रांति चौक।'
-          : language === 'en'
-          ? 'Garbage has not been collected from our street for the last 3 days. Overflowing bins near Shivaji Nagar, Ward 1.'
-          : 'आमच्या गल्लीमध्ये कचराकुंडी पूर्णपणे भरून वाहत आहे, दुर्गंधीमुळे नागरिक त्रस्त आहेत. प्रभाग क्रमांक २, क्रांती चौक.';
-      setVoiceTranscript(fallbackSample);
-      if (!originalText) {
-        setOriginalText(fallbackSample);
-      }
-      setIsRecording(false);
-    }, 2000);
-  };
-
-  // Stage 1: Call AI Intake Agent
-  const handleAnalyzeWithAi = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-
-    const textToAnalyze = (originalText || voiceTranscript).trim();
-    if (!textToAnalyze) {
-      setErrorMsg('Please describe your grievance or use voice dictation before continuing.');
-      return;
-    }
-
-    setAnalyzing(true);
+  const submit = async () => {
+    setErr('');
+    setBusy(true);
     try {
-      const res = await fetch('/api/ai/intake', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: textToAnalyze,
-          voiceTranscript: voiceTranscript || undefined,
-          language,
-          location: location || undefined,
-          photoMetadata: {
-            hasPhoto: Boolean(evidenceUrl),
-            photoUrl: evidenceUrl || undefined,
-          },
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'AI Intake failed');
-      }
-
-      const pkg = data.analysis;
-      setAnalysisResult(pkg);
-
-      // Initialize confirmed editable fields with AI extraction
-      setConfirmedCategory(pkg.intake.category);
-      setConfirmedSubcategory(pkg.intake.subcategory || '');
-      setConfirmedDescription(pkg.intake.description);
-      setConfirmedLocation(pkg.intake.location_text);
-      setConfirmedUrgency(pkg.intake.urgency);
-      setConfirmedDeptId(pkg.policy.department_id);
-      setConfirmedZoneId(pkg.policy.zone_id || '');
-
-      // Advance to Citizen Confirmation Stage
-      setStep('CONFIRMATION');
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Error executing AI analysis');
-    } finally {
-      setAnalyzing(false);
-    }
-  };
-
-  // Stage 2: Citizen Confirmation & Final Registration
-  const handleFinalConfirmSubmit = async () => {
-    setErrorMsg('');
-    setIsSubmitting(true);
-
-    try {
-      // Append clarification if provided
-      let finalDesc = confirmedDescription;
-      if (clarificationAnswer.trim()) {
-        finalDesc += `\n[Citizen Clarification]: ${clarificationAnswer.trim()}`;
-      }
-
-      const payload = {
-        citizenId: user?.id,
-        confirmedCategory,
-        confirmedSubcategory,
-        confirmedDescription: finalDesc,
-        confirmedLocation,
-        confirmedUrgency,
-        confirmedDepartmentId: confirmedDeptId,
-        confirmedZoneId: confirmedZoneId || undefined,
-        originalText: originalText || confirmedDescription,
-        language,
-        evidenceUrl: evidenceUrl || undefined,
-        affectedPopulation: analysisResult?.intake?.affected_population,
-        aiExtractedJson: {
-          ...analysisResult?.intake,
-          policy: analysisResult?.policy,
-        },
-        retrievedHistoricalCaseIds: (analysisResult?.similarHistoricalCases || []).map(
-          (c: any) => c.case_id
-        ),
-        matchedDuplicateIds: (analysisResult?.duplicateAnalysis?.matched_complaints || []).map(
-          (m: any) => m.id
-        ),
-        actorRole: user?.role || 'CITIZEN',
-      };
-
+      const fullText = `${title.trim()}. ${description.trim()}${landmark ? ` (Near ${landmark.trim()})` : ''}`;
       const res = await fetch('/api/complaints/register-confirmed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          citizen_id: user?.id || 'citizen-demo-1',
+          original_text: fullText,
+          language: lang,
+          category: selectedCat?.categoryName || 'General Civic Issue',
+          subcategory: selectedCat?.label[0] || '',
+          description: fullText,
+          location: address.trim(),
+          urgency: priority === 'CRITICAL' ? 'EMERGENCY' : priority,
+          priority,
+          department_id: dept?.id,
+          zone_id: wardId || null,
+          sensitive_flag: categoryKey === 'safety',
+          identity_protection_flag: categoryKey === 'safety',
+          confidence_score: 0.94,
+          actor_id: user?.id || 'citizen-demo-1',
+          actor_role: 'CITIZEN',
+        }),
       });
-
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Final registration failed');
-      }
-
-      // Navigate to the newly generated grievance detail view
-      router.push(`/citizen/complaints/${data.complaint.complaint_id}`);
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Submission error');
+      if (!res.ok || !data.success) throw new Error(data.error || 'Submission failed');
+      setCreated(data.complaint);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Submission failed');
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
   };
 
-  return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8">
-      {/* Title & Charter Badge */}
-      <div className="mb-6">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100 text-orange-900 text-xs font-bold mb-2 border border-orange-200">
-          <Sparkles className="w-4 h-4 text-orange-600" />
-          AI-Assisted Municipal Grievance Inward • जनसहाय्यक कृत्रिम बुद्धिमत्ता कक्ष
-        </div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-          Submit Civic Grievance • नागरी तक्रार नोंदवा
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-600 mt-1">
-          &ldquo;AI recommends and records; authorised municipal personnel inspect, approve, and resolve.&rdquo;
-        </p>
-
-        {/* AI Chatbot Shortcut Pill */}
-        <div className="pt-2">
-          <Link
-            href="/citizen/chat"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 text-white font-bold text-xs shadow-xs hover:shadow-md transition hover:scale-[1.01]"
-          >
-            <Bot className="w-4 h-4 text-emerald-200" />
-            <span>Prefer voice or natural chat? Try the JanSahayak AI Chatbot</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-      </div>
-
-      {/* Quick Prefill Bar for Evaluator Testing */}
-      {step === 'INPUT' && (
-        <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-4 mb-6 shadow-2xs">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-amber-600" />
-              1-Click Test Scenarios (Demonstration Helper):
-            </span>
-            <span className="text-[10px] bg-amber-200 text-amber-900 font-bold px-2 py-0.5 rounded">
-              Demo Scenarios
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {PREFILL_TEMPLATES.map((tmpl) => (
-              <button
-                key={tmpl.label}
-                type="button"
-                onClick={() => applyTemplate(tmpl)}
-                className="text-xs font-medium px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-slate-800 transition shadow-2xs"
-              >
-                + {tmpl.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {/* STAGE 1: INTAKE INPUT FORM */}
-      {step === 'INPUT' && (
-        <form onSubmit={handleAnalyzeWithAi} className="space-y-6">
-          <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs space-y-5">
-            {/* Language Selector */}
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <label className="text-xs font-bold text-slate-700">
-                Language of Filing • तक्रारीची भाषा:
-              </label>
-              <div className="flex gap-2">
-                {[
-                  { key: 'mr', label: 'मराठी (Marathi)' },
-                  { key: 'hi', label: 'हिन्दी (Hindi)' },
-                  { key: 'en', label: 'English' },
-                ].map((l) => (
-                  <button
-                    key={l.key}
-                    type="button"
-                    onClick={() => setLanguage(l.key)}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
-                      language === l.key
-                        ? 'bg-orange-600 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {l.label}
-                  </button>
-                ))}
-              </div>
+  if (created) {
+    return (
+      <CitizenShell>
+        <div className="max-w-xl mx-auto">
+          <Card className="p-8 text-center animate-rise">
+            <div className="w-16 h-16 rounded-2xl bg-ok-50 text-ok grid place-items-center mx-auto">
+              <CheckCircle2 className="w-9 h-9" />
             </div>
+            <h1 className="font-display text-2xl mt-5">{t('submitted')}</h1>
+            <p className="text-sm text-muted mt-1.5">{created.description}</p>
 
-            {/* Grievance Text Input + Voice Recording Button */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  Grievance Description / समस्या वर्णन <span className="text-red-500">*</span>
-                </label>
+            <div className="mt-6 rounded-2xl border-2 border-dashed border-brand/30 bg-brand-50 p-5">
+              <p className="text-[11px] uppercase tracking-wider font-bold text-brand">{t('yourToken')}</p>
+              <div className="flex items-center justify-center gap-2 mt-1.5">
+                <span className="font-mono text-2xl font-bold text-ink tracking-wider">{created.complaint_id}</span>
                 <button
                   type="button"
-                  onClick={toggleVoiceRecording}
-                  className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg transition ${
-                    isRecording
-                      ? 'bg-red-600 text-white animate-pulse'
-                      : 'bg-orange-50 text-orange-700 hover:bg-orange-100 border border-orange-200'
-                  }`}
-                  title="Simulate speech transcription"
+                  onClick={() => {
+                    navigator.clipboard.writeText(created.complaint_id);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1800);
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-white text-brand transition"
                 >
-                  {isRecording ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  {isRecording ? 'Recording (ऐकणे सुरू आहे)...' : '🎙️ Speak Voice (बोलून सांगा)'}
+                  <Copy className="w-4 h-4" />
                 </button>
               </div>
+              {copied && <p className="text-[11px] text-ok font-semibold mt-1">Copied</p>}
+              <p className="text-[12px] text-muted mt-2">
+                {t('slaPromise')}: <span className="font-semibold text-ink">{fmtDate(created.sla_deadline)}</span>
+              </p>
+            </div>
 
-              <textarea
-                rows={4}
-                value={originalText}
-                onChange={(e) => setOriginalText(e.target.value)}
-                placeholder="उदा. आमच्या गल्लीत मागील ३ दिवसांपासून घंटागाडी आलेली नाही, सर्व कचरा रस्त्यावर साचला आहे..."
-                className="w-full text-sm p-3.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:outline-none focus:bg-white bg-slate-50/50"
-                required
-              />
+            <div className="flex flex-wrap justify-center gap-3 mt-6">
+              <Link href={`/citizen/complaints/${created.complaint_id}`}>
+                <Button size="lg">
+                  <FileCheck2 className="w-4 h-4" /> {t('view')}
+                </Button>
+              </Link>
+              <Link href="/citizen/complaints">
+                <Button variant="outline" size="lg">
+                  {t('navMine')}
+                </Button>
+              </Link>
+            </div>
+          </Card>
+        </div>
+      </CitizenShell>
+    );
+  }
 
-              {voiceTranscript && (
-                <div className="mt-2 p-2.5 bg-orange-50/60 border border-orange-200 rounded-lg text-xs text-orange-950 flex items-start gap-2">
-                  <span className="font-bold shrink-0">Voice Transcript:</span>
-                  <span className="italic">{voiceTranscript}</span>
+  return (
+    <CitizenShell>
+      <div className="max-w-3xl mx-auto space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-[30px] leading-tight">{t('navNew')}</h1>
+            <p className="text-sm text-muted mt-1">{t('tagline')}</p>
+          </div>
+          <Link href="/citizen/chat">
+            <Button variant="outline" size="sm">
+              <Bot className="w-4 h-4 text-brand" /> Prefer Voice / AI Chat?
+            </Button>
+          </Link>
+        </div>
+
+        {/* Stepper */}
+        <div className="flex items-center gap-2">
+          {steps.map((label, i) => (
+            <div key={label} className="flex items-center gap-2 flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => i < step && setStep(i)}
+                className={cx(
+                  'w-7 h-7 rounded-full grid place-items-center text-[12px] font-bold shrink-0 transition',
+                  i === step ? 'bg-accent text-[#2B1B03] pulse-ring' : i < step ? 'bg-brand text-white' : 'bg-[#EAE4D8] text-muted'
+                )}
+              >
+                {i < step ? <CheckCircle2 className="w-4 h-4" /> : i + 1}
+              </button>
+              <span className={cx('hidden sm:block text-[12px] truncate', i === step ? 'font-bold text-ink' : 'text-muted')}>
+                {label}
+              </span>
+              {i < steps.length - 1 && <span className={cx('h-[2px] flex-1 rounded', i < step ? 'bg-brand' : 'bg-line')} />}
+            </div>
+          ))}
+        </div>
+
+        <Card className="p-5 sm:p-7">
+          {step === 0 && (
+            <div>
+              <h2 className="font-display text-xl mb-4">{t('stepCategory')}</h2>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {CATEGORIES.map((c) => {
+                  const active = categoryKey === c.key;
+                  const idx = lang === 'mr' ? 1 : lang === 'hi' ? 2 : 0;
+                  const IconComp = CATEGORY_ICONS[c.icon] || CircleHelp;
+                  return (
+                    <button
+                      type="button"
+                      key={c.key}
+                      onClick={() => setCategoryKey(c.key)}
+                      className={cx(
+                        'p-3.5 rounded-2xl border-2 text-left transition-all',
+                        active ? 'border-brand bg-brand-50 shadow-sm' : 'border-line bg-white hover:border-brand-400'
+                      )}
+                    >
+                      <span
+                        className={cx(
+                          'w-9 h-9 rounded-xl grid place-items-center',
+                          active ? 'bg-brand text-white' : 'bg-paper text-brand'
+                        )}
+                      >
+                        <IconComp className="w-4 h-4" />
+                      </span>
+                      <p className="text-[13px] font-bold mt-2 leading-tight">{c.label[idx]}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="space-y-4">
+              <h2 className="font-display text-xl">{t('stepDetails')}</h2>
+              <Field label={t('titleLabel')} required>
+                <Input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Broken water main flooding Shivaji Chowk"
+                />
+              </Field>
+              <Field label={t('descLabel')} required>
+                <Textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Describe what happened, since when, and how many households are affected..."
+                />
+              </Field>
+              <Field label={t('priority')}>
+                <div className="grid grid-cols-4 gap-2">
+                  {(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const).map((p) => (
+                    <button
+                      type="button"
+                      key={p}
+                      onClick={() => setPriority(p)}
+                      className={cx(
+                        'py-2 rounded-xl border text-[13px] font-semibold transition',
+                        priority === p ? 'border-night bg-night text-white' : 'border-line bg-white text-muted hover:text-ink'
+                      )}
+                    >
+                      {t(p.toLowerCase()) || p}
+                    </button>
+                  ))}
                 </div>
-              )}
-            </div>
-
-            {/* Location & Landmark */}
-            <div>
-              <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                Location & Nearby Landmark • पत्ता व जवळची खूण <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder="उदा. गल्ली क्र. ४, मारुती मंदिराजवळ, शिवाजी नगर, प्रभाग क्र. १"
-                  className="w-full text-sm pl-9 pr-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                  required
-                />
-                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              </div>
-            </div>
-
-            {/* Optional Photo / Document Evidence */}
-            <div>
-              <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                Photo Evidence URL • स्थळाचे छायाचित्र (ऐच्छिक / Optional)
-              </label>
-              <div className="relative">
-                <input
-                  type="url"
-                  value={evidenceUrl}
-                  onChange={(e) => setEvidenceUrl(e.target.value)}
-                  placeholder="https://images.unsplash.com/photo-..."
-                  className="w-full text-sm pl-9 pr-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                />
-                <Camera className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                Providing photo evidence significantly expedites field engineer inspection and work order release.
-              </p>
-            </div>
-          </div>
-
-          {/* Action Button: Trigger AI Intake Agent */}
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500">
-              Step 1 of 2: AI extraction precedes citizen confirmation
-            </span>
-            <button
-              type="submit"
-              disabled={analyzing}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm shadow-md transition disabled:opacity-50"
-            >
-              {analyzing ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>AI Analyzing Grievance...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  <span>Analyze with AI (कृत्रिम बुद्धिमत्ता विश्लेषण)</span>
-                  <ArrowRight className="w-4 h-4 ml-1" />
-                </>
-              )}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* STAGE 2: CITIZEN CONFIRMATION & REVIEW CARD */}
-      {step === 'CONFIRMATION' && analysisResult && (
-        <div className="space-y-6">
-          {/* AI Extraction Banner */}
-          <div className="bg-gradient-to-r from-orange-50 via-amber-50 to-emerald-50 border border-orange-200 rounded-xl p-5 shadow-xs">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-bold text-orange-950 uppercase tracking-wide flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                AI Extraction Summary • कृपया माहितीची खात्री करा
-              </span>
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white border border-orange-300 text-orange-800">
-                Confidence: {Math.round((analysisResult.intake?.confidence || 0.9) * 100)}%
-              </span>
-            </div>
-            <p className="text-xs text-slate-600">
-              Please inspect the extracted grievance details below. You have full authority to edit any field, provide missing details, or cancel submission.
-            </p>
-          </div>
-
-          {/* Missing Details Clarification Box (If detected) */}
-          {analysisResult.intake?.missing_details?.length > 0 && (
-            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
-                <Info className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>Information Clarification Requested (माहिती स्पष्टीकरण):</span>
-              </div>
-              <ul className="text-xs text-amber-800 list-disc list-inside space-y-1">
-                {analysisResult.intake.missing_details.map((m: string, idx: number) => (
-                  <li key={idx}>{m}</li>
-                ))}
-              </ul>
-              <div className="pt-2">
-                <label className="text-[11px] font-bold text-amber-900 block mb-1">
-                  Add Clarification / Landmark details (अधिक माहिती जोडा):
-                </label>
-                <input
-                  type="text"
-                  value={clarificationAnswer}
-                  onChange={(e) => setClarificationAnswer(e.target.value)}
-                  placeholder="उदा. प्रभाग क्र. २, छत्रपती संभाजीनगर मुख्य चौक..."
-                  className="w-full text-xs p-2.5 bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
+              </Field>
             </div>
           )}
 
-          {/* Duplicate / Clustered Incident Warning Box */}
-          {analysisResult.duplicateAnalysis?.has_duplicates && (
-            <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-xs text-blue-900 space-y-1">
-              <div className="font-bold flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-blue-700" />
-                Localized Incident Cluster Detected (सामूहिक तक्रार संदर्भ):
-              </div>
-              <p>
-                {analysisResult.duplicateAnalysis.matched_complaints?.length} other citizen(s) recently reported similar civic issues in this vicinity. Your complaint will be linked with{' '}
-                <strong className="underline">
-                  {analysisResult.duplicateAnalysis.existing_root_incident?.incident_code || 'Root Incident INC-1001'}
-                </strong>{' '}
-                to mobilize heavy work crews, while your individual complaint ID will remain fully distinct and tracked.
-              </p>
-            </div>
-          )}
-
-          {/* Sensitive Case Oversight Notice */}
-          {analysisResult.policy?.sensitive_case && (
-            <div className="bg-purple-50 border border-purple-200 rounded-xl p-4 text-xs text-purple-900 flex items-start gap-2.5">
-              <Shield className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-bold block">Sensitive Oversight & Protection Notice:</span>
-                This complaint is flagged as enforcement or whistleblower sensitive. In accordance with municipal charter rules, automated closure is strictly blocked, and the matter will be directly reviewed by the Senior Officer / Addl. Commissioner.
-              </div>
-            </div>
-          )}
-
-          {/* Editable Confirmation Form */}
-          <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center justify-between border-b pb-3">
-              <span>Grievance Particulars (तपशील संपादित करा)</span>
-              <span className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-                <Edit3 className="w-3.5 h-3.5 text-slate-400" /> Editable Fields
-              </span>
-            </h3>
-
-            {/* Department & Category */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Responsible Municipal Department • विभाग:
-                </label>
-                <select
-                  value={confirmedDeptId}
-                  onChange={(e) => setConfirmedDeptId(e.target.value)}
-                  className="w-full text-xs p-2.5 border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-orange-500"
-                >
-                  {departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.code})
+          {step === 2 && (
+            <div className="space-y-4">
+              <h2 className="font-display text-xl">{t('stepLocation')}</h2>
+              <Field label={t('ward')} required>
+                <Select value={wardId} onChange={(e) => setWardId(e.target.value)}>
+                  {wards.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.code} · {w.name}
                     </option>
                   ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Grievance Category • प्रवर्ग:
-                </label>
-                <input
-                  type="text"
-                  value={confirmedCategory}
-                  onChange={(e) => setConfirmedCategory(e.target.value)}
-                  className="w-full text-xs p-2.5 border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-orange-500 font-semibold"
-                />
-              </div>
+                </Select>
+              </Field>
+              <Field label={t('addressLabel')} required>
+                <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Near Main Bus Stand, Ward 2" />
+              </Field>
+              <Field label={t('landmarkLabel')} hint={t('optional')}>
+                <Input value={landmark} onChange={(e) => setLandmark(e.target.value)} placeholder="Opposite Hanuman Mandir" />
+              </Field>
             </div>
+          )}
 
-            {/* Description */}
-            <div>
-              <label className="text-xs font-bold text-slate-700 block mb-1">
-                Description of Complaint • तक्रारीचे स्वरूप:
+          {step === 3 && (
+            <div className="space-y-4">
+              <h2 className="font-display text-xl">{t('stepEvidence')}</h2>
+              <Field label={t('photoLabel')} hint={t('optional')}>
+                <label className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line bg-paper p-8 cursor-pointer hover:border-brand-400 transition">
+                  <Camera className="w-8 h-8 text-brand" />
+                  <span className="text-sm font-semibold">{photoName || t('uploadPhoto')}</span>
+                  <span className="text-[12px] text-muted">JPG or PNG up to 5 MB</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => e.target.files?.[0] && setPhotoName(e.target.files[0].name)}
+                  />
+                </label>
+              </Field>
+
+              <label className="flex items-center gap-3 p-3.5 rounded-xl border border-line bg-paper cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isPublic}
+                  onChange={(e) => setIsPublic(e.target.checked)}
+                  className="w-4 h-4 accent-brand"
+                />
+                <Globe className="w-4 h-4 text-brand shrink-0" />
+                <span className="text-sm font-medium">{t('makePublic')}</span>
               </label>
-              <textarea
-                rows={3}
-                value={confirmedDescription}
-                onChange={(e) => setConfirmedDescription(e.target.value)}
-                className="w-full text-xs p-2.5 border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-orange-500"
-              />
             </div>
+          )}
 
-            {/* Location & Urgency */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Verified Location • पत्ता व ठिकाण:
-                </label>
-                <input
-                  type="text"
-                  value={confirmedLocation}
-                  onChange={(e) => setConfirmedLocation(e.target.value)}
-                  className="w-full text-xs p-2.5 border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Urgency Level • तातडीची पातळी:
-                </label>
-                <select
-                  value={confirmedUrgency}
-                  onChange={(e) => setConfirmedUrgency(e.target.value)}
-                  className="w-full text-xs p-2.5 border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-orange-500"
-                >
-                  <option value="LOW">LOW (सामान्य)</option>
-                  <option value="MEDIUM">MEDIUM (मध्यम)</option>
-                  <option value="HIGH">HIGH (तातडीचे)</option>
-                  <option value="EMERGENCY">EMERGENCY (अतितातडीचे / धोकादायक)</option>
-                </select>
-              </div>
-            </div>
-
-            {/* SLA Target Preview */}
-            <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs flex items-center justify-between text-slate-700">
-              <span>
-                Chartered SLA Target Deadline:{' '}
-                <strong>{analysisResult.policy?.default_sla_hours || 48} Hours</strong>
-              </span>
-              <span className="font-semibold text-emerald-700">
-                Priority: {analysisResult.policy?.priority || 'MEDIUM'}
-              </span>
-            </div>
-          </div>
-
-          {/* RAG Precedent Memory Preview Box */}
-          {analysisResult.similarHistoricalCases?.length > 0 && (
-            <div className="bg-slate-50 rounded-xl border border-slate-200 p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                  <BookOpen className="w-4 h-4 text-indigo-600" />
-                  Historical Precedent Context (मागील समान प्रकरणे):
-                </span>
-                <span className="text-[10px] text-slate-500 italic">
-                  Supporting evidence only • Not an automated decision
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                {analysisResult.similarHistoricalCases.map((hc: any) => (
-                  <div
-                    key={hc.case_id}
-                    className="p-2.5 bg-white rounded-lg border border-slate-200 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between font-bold text-slate-900">
-                      <span>#{hc.case_id}</span>
-                      <span className="text-indigo-600 font-bold text-[10px]">
-                        {Math.round(hc.similarity_score * 100)}% Match
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 line-clamp-2">
-                      {hc.previous_resolution}
-                    </p>
-                    <div className="text-[10px] text-slate-400 font-medium">
-                      Resolved in: {hc.previous_resolution_time_hours} hrs
-                    </div>
-                  </div>
-                ))}
+          {step === 4 && (
+            <div className="space-y-4">
+              <h2 className="font-display text-xl">{t('stepReview')}</h2>
+              <div className="rounded-2xl border border-line bg-paper p-4 space-y-2.5 text-sm">
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">{t('category')}</span>
+                  <span className="font-semibold">{tCategoryLabel(selectedCat?.categoryName || categoryKey)}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">{t('department')}</span>
+                  <span className="font-semibold">{dept?.name || 'Auto-routed by Policy Engine'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">{t('priority')}</span>
+                  <span className="font-semibold">{priority}</span>
+                </div>
+                <div className="pt-2 border-t border-line">
+                  <p className="font-semibold">{title}</p>
+                  <p className="text-muted text-[13px] mt-1">{description}</p>
+                  <p className="text-[12px] text-muted mt-2 inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5" /> {address} {landmark && `· ${landmark}`}
+                  </p>
+                </div>
               </div>
             </div>
           )}
 
-          {/* Final Actions: Confirm & Submit vs Cancel */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => setStep('INPUT')}
-              disabled={isSubmitting}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Cancel / Re-enter Text (रद्द करा)</span>
-            </button>
+          {err && (
+            <div className="mt-4">
+              <ErrorNote message={err} />
+            </div>
+          )}
 
-            <button
-              type="button"
-              onClick={handleFinalConfirmSubmit}
-              disabled={isSubmitting}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-md transition disabled:opacity-50"
-            >
-              {isSubmitting ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Registering Grievance...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirm & Register Grievance (तक्रार दाखल करा)</span>
-                </>
-              )}
-            </button>
+          <div className="flex items-center justify-between gap-3 mt-6 pt-5 border-t border-line">
+            <Button type="button" variant="outline" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
+              <ArrowLeft className="w-4 h-4" /> {t('back')}
+            </Button>
+            {step < steps.length - 1 ? (
+              <Button type="button" onClick={() => setStep((s) => s + 1)} disabled={!canNext()}>
+                {t('next')} <ArrowRight className="w-4 h-4" />
+              </Button>
+            ) : (
+              <Button type="button" variant="accent" size="lg" onClick={submit} loading={busy}>
+                <CheckCircle2 className="w-4 h-4" /> {t('submitGrievance')}
+              </Button>
+            )}
           </div>
-        </div>
-      )}
-    </div>
+        </Card>
+      </div>
+    </CitizenShell>
   );
-}
 
-export default function NewComplaintPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="max-w-4xl mx-auto px-4 py-16 text-center text-xs text-slate-500">
-          Loading submission portal...
-        </div>
-      }
-    >
-      <SubmitComplaintForm />
-    </Suspense>
-  );
+  function tCategoryLabel(v: string) {
+    return v || 'Civic Issue';
+  }
 }

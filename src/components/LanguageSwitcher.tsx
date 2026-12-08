@@ -1,44 +1,39 @@
 'use client';
 
-import React from 'react';
-import { useLanguage, SupportedLanguage } from '@/context/LanguageContext';
-import { Globe } from 'lucide-react';
+import { Languages } from 'lucide-react';
+import { useI18n, type Lang } from '@/lib/i18n-ui';
+import { cx } from './ui';
 
-const LANGUAGES: Array<{ code: SupportedLanguage; label: string; native: string }> = [
-  { code: 'mr', label: 'Marathi', native: 'मराठी' },
-  { code: 'en', label: 'English', native: 'English' },
-  { code: 'hi', label: 'Hindi', native: 'हिन्दी' },
+const OPTIONS: { id: Lang; label: string }[] = [
+  { id: 'en', label: 'EN' },
+  { id: 'mr', label: 'मराठी' },
+  { id: 'hi', label: 'हिंदी' },
 ];
 
-export default function LanguageSwitcher() {
-  const { language, setLanguage } = useLanguage();
-
+export default function LanguageSwitcher({ dark }: { dark?: boolean }) {
+  const { lang, setLang } = useI18n();
   return (
-    <div className="inline-flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-300 text-xs">
-      <div className="px-1.5 text-slate-500 flex items-center gap-1" aria-hidden="true">
-        <Globe className="w-3.5 h-3.5" />
-      </div>
-      <div className="flex items-center gap-0.5" role="group" aria-label="Language selection">
-        {LANGUAGES.map((lang) => {
-          const isActive = language === lang.code;
-          return (
-            <button
-              key={lang.code}
-              type="button"
-              onClick={() => setLanguage(lang.code)}
-              aria-pressed={isActive}
-              aria-label={`Switch language to ${lang.label}`}
-              className={`px-2 py-1 rounded-md font-semibold text-xs transition min-w-[44px] min-h-[30px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-orange-500 ${
-                isActive
-                  ? 'bg-white text-orange-700 shadow-xs border border-orange-200 font-bold'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              {lang.native}
-            </button>
-          );
-        })}
-      </div>
+    <div className={cx('inline-flex items-center gap-0.5 p-1 rounded-xl border', dark ? 'bg-white/10 border-white/15' : 'bg-white border-line')}>
+      <Languages className={cx('w-3.5 h-3.5 ml-1.5 mr-0.5', dark ? 'text-white/60' : 'text-muted')} />
+      {OPTIONS.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          onClick={() => setLang(o.id)}
+          className={cx(
+            'px-2.5 py-1 rounded-lg text-[12px] font-semibold transition',
+            lang === o.id
+              ? dark
+                ? 'bg-accent text-[#2B1B03]'
+                : 'bg-night text-white'
+              : dark
+                ? 'text-white/70 hover:text-white'
+                : 'text-muted hover:text-ink'
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

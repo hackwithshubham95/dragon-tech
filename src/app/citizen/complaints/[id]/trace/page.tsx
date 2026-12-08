@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import CitizenShell from '@/components/CitizenShell';
 import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
 import {
   Shield,
@@ -133,32 +134,37 @@ export default function ComplaintTracePage() {
 
   if (loading) {
     return (
-      <div className="max-w-5xl mx-auto px-4 py-16 text-center">
-        <RefreshCw className="w-8 h-8 animate-spin text-orange-600 mx-auto mb-3" />
-        <h2 className="text-base font-bold text-slate-800">Compiling Audit Decision Trace...</h2>
-        <p className="text-xs text-slate-500">Retrieving controlled service logs, model versions, and policy rules</p>
-      </div>
+      <CitizenShell>
+        <div className="max-w-5xl mx-auto px-4 py-16 text-center">
+          <RefreshCw className="w-8 h-8 animate-spin text-brand mx-auto mb-3" />
+          <h2 className="text-base font-bold text-ink">Compiling Audit Decision Trace...</h2>
+          <p className="text-xs text-muted">Retrieving controlled service logs, model versions, and policy rules</p>
+        </div>
+      </CitizenShell>
     );
   }
 
   if (error || !auditPkg) {
     return (
-      <div className="max-w-xl mx-auto px-4 py-16 text-center">
-        <AlertTriangle className="w-12 h-12 text-rose-500 mx-auto mb-3" />
-        <h2 className="text-lg font-bold text-slate-900">Grievance Audit Record Not Found</h2>
-        <p className="text-xs text-slate-500 mb-6">{error || 'Could not locate audit decision trace for the specified token.'}</p>
-        <Link
-          href="/citizen/complaints"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold"
-        >
-          <ArrowLeft className="w-4 h-4" /> Return to Complaints
-        </Link>
-      </div>
+      <CitizenShell>
+        <div className="max-w-xl mx-auto px-4 py-16 text-center">
+          <AlertTriangle className="w-12 h-12 text-danger mx-auto mb-3" />
+          <h2 className="text-lg font-bold text-ink">Grievance Audit Record Not Found</h2>
+          <p className="text-xs text-muted mb-6">{error || 'Could not locate audit decision trace for the specified token.'}</p>
+          <Link
+            href="/citizen/complaints"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-brand text-white text-xs font-semibold"
+          >
+            <ArrowLeft className="w-4 h-4" /> Return to Complaints
+          </Link>
+        </div>
+      </CitizenShell>
     );
   }
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <CitizenShell>
+      <div className="max-w-6xl mx-auto space-y-6">
       {/* Breadcrumb & Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-2">
@@ -512,6 +518,7 @@ export default function ComplaintTracePage() {
           ))}
         </div>
       </div>
-    </div>
+      </div>
+    </CitizenShell>
   );
 }

@@ -1,345 +1,280 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
-import { useAuth } from '@/context/AuthContext';
-import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
-import ComplaintTimeline from '@/components/ComplaintTimeline';
-import { getAvailableNextStates, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
+import { useParams } from 'next/navigation';
 import {
   ArrowLeft,
-  Calendar,
-  Clock,
-  MapPin,
-  User,
-  Shield,
-  AlertTriangle,
+  Building2,
+  CalendarClock,
   CheckCircle2,
-  FileText,
-  Wrench,
-  Camera,
-  RefreshCw,
-  Send,
+  MapPin,
+  RotateCcw,
+  Shield,
+  Star,
+  UserRound,
 } from 'lucide-react';
+import CitizenShell from '@/components/CitizenShell';
+import { useAuth } from '@/context/AuthContext';
+import { useI18n } from '@/lib/i18n-ui';
+import { Button, Card, ErrorNote, Spinner, Textarea, cx } from '@/components/ui';
+import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/components/cases';
+import { fmtDate, mapRawStatusToSimple, mapRawStatusToStage, type UiGrievance } from '@/lib/gov-ui-helpers';
+import { getAvailableNextStates, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
 
 export default function ComplaintDetailPage() {
   const params = useParams();
-  const router = useRouter();
-  const { user } = useAuth();
   const id = params?.id as string;
+  const { t } = useI18n();
+  const { user } = useAuth();
 
   const [complaint, setComplaint] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [actionRemarks, setActionRemarks] = useState('');
-  const [selectedNextState, setSelectedNextState] = useState('');
-  const [updatingStatus, setUpdatingStatus] = useState(false);
-  const [transitionError, setTransitionError] = useState('');
+  const [err, setErr] = useState('');
+  const [rating, setRating] = useState(5);
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  const loadComplaint = async () => {
+  const load = useCallback(async () => {
+    if (!id) return;
     setLoading(true);
-    setError('');
+    setErr('');
     try {
       const res = await fetch(`/api/complaints/${id}`);
-      if (!res.ok) {
-        throw new Error('Complaint not found or invalid identifier');
-      }
+      if (!res.ok) throw new Error('Complaint not found or invalid identifier');
       const data = await res.json();
       setComplaint(data.complaint);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load grievance details');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t('error'));
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, t]);
 
   useEffect(() => {
-    if (id) {
-      loadComplaint();
-    }
-  }, [id]);
+    load();
+  }, [load]);
 
-  const handleStatusChange = async (targetStatus: string) => {
-    setUpdatingStatus(true);
-    setTransitionError('');
-
+  const sendTransition = async (targetState: string, remarksText: string) => {
+    if (!complaint) return;
+    setBusy(true);
+    setErr('');
     try {
       const res = await fetch(`/api/complaints/${complaint.id}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          to_status: targetStatus,
-          remarks: actionRemarks || `Administrative action by ${user?.name || 'Officer'}`,
-          changed_by_id: user?.id,
+          toState: targetState,
+          actorId: user?.id || 'citizen-demo-1',
+          actorRole: user?.role || 'CITIZEN',
+          remarks: remarksText,
         }),
       });
-
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to update state');
-      }
-
-      setActionRemarks('');
-      setSelectedNextState('');
-      await loadComplaint();
-    } catch (err: any) {
-      setTransitionError(err.message || 'Status transition failed');
+      if (!res.ok) throw new Error(data.error || 'Action failed');
+      setComment('');
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t('error'));
     } finally {
-      setUpdatingStatus(false);
+      setBusy(false);
     }
   };
 
   if (loading) {
     return (
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-16 text-center">
-        <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-orange-500 border-t-transparent" />
-        <p className="text-xs text-slate-500 mt-2 font-medium">Loading grievance record...</p>
-      </div>
+      <CitizenShell>
+        <Spinner label={t('loading')} />
+      </CitizenShell>
     );
   }
 
-  if (error || !complaint) {
+  if (!complaint) {
     return (
-      <div className="max-w-2xl mx-auto px-4 py-16 text-center space-y-4">
-        <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
-          <AlertTriangle className="w-6 h-6" />
-        </div>
-        <h2 className="text-lg font-bold text-slate-900">Grievance Record Not Found</h2>
-        <p className="text-xs text-slate-500">{error || 'Unable to locate complaint with this reference ID.'}</p>
-        <Link
-          href="/citizen/complaints"
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white font-bold text-xs"
-        >
-          <ArrowLeft className="w-4 h-4" /> Back to Grievances List
-        </Link>
-      </div>
+      <CitizenShell>
+        <Card className="p-8 text-center">
+          <p className="font-display text-xl">{t('noData')}</p>
+          <Link href="/citizen/complaints" className="inline-block mt-4">
+            <Button variant="outline">{t('back')}</Button>
+          </Link>
+        </Card>
+      </CitizenShell>
     );
   }
 
-  const role = user?.role || 'CITIZEN';
-  const availableNextStates = getAvailableNextStates(complaint.status, role);
+  const uiG: UiGrievance = {
+    id: complaint.id,
+    token: complaint.complaint_id,
+    title: complaint.description,
+    description: complaint.description,
+    category: complaint.category,
+    status: mapRawStatusToSimple(complaint.status),
+    rawStatus: complaint.status,
+    stage: mapRawStatusToStage(complaint.status),
+    priority: (complaint.priority || 'MEDIUM').toLowerCase(),
+    urgency: complaint.urgency || 'MEDIUM',
+    department_id: complaint.department_id,
+    department_code: complaint.department?.code || 'GEN',
+    department_name: complaint.department?.name || 'Municipal Dept',
+    ward_id: complaint.zone_id || '',
+    ward_code: complaint.zone?.zone_code || 'WARD-01',
+    ward_name: complaint.zone?.name || complaint.location,
+    location_text: complaint.location,
+    citizen_id: complaint.citizen_id,
+    citizen_name: complaint.citizen?.name || 'Citizen',
+    citizen_phone: complaint.citizen?.phone || '',
+    assigned_to: complaint.assigned_officer?.user?.name || null,
+    sensitive_flag: complaint.sensitive_flag,
+    identity_protection_flag: complaint.identity_protection_flag,
+    confidence_score: complaint.confidence_score ?? 0.9,
+    sla_hours: Math.max(
+      12,
+      Math.round((new Date(complaint.sla_deadline).getTime() - new Date(complaint.created_at).getTime()) / 3600000)
+    ),
+    due_at: complaint.sla_deadline,
+    created_at: complaint.created_at,
+    updated_at: complaint.updated_at,
+    resolved_at: null,
+    closed_at: null,
+    estimated_cost: 0,
+    root_incident_code: complaint.root_incident?.incident_code || null,
+    escalation_level: complaint.status === 'ESCALATED' ? 1 : 0,
+    upvotes: 1,
+    channel: 'web',
+  };
+
+  const timelineEvents = (complaint.events || []).map((ev: any) => ({
+    id: ev.id,
+    action: ev.event_type,
+    actor_name: ev.actor_role || 'System',
+    actor_role: ev.actor_role || 'SYSTEM',
+    remarks: ev.description,
+    created_at: ev.created_at,
+  }));
+
+  const canRate = ['RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED'].includes(complaint.status);
+  const nextStates = getAvailableNextStates(complaint.status as ComplaintState, (user?.role || 'CITIZEN') as any);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Back button & Token Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <Link
-          href="/citizen/complaints"
-          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900"
-        >
-          <ArrowLeft className="w-4 h-4" /> Back to All Grievances
-        </Link>
-
-        <div className="flex items-center gap-2">
-          {complaint && (
-            <Link
-              href={`/citizen/complaints/${complaint.complaint_id}/trace`}
-              className="px-3 py-1.5 rounded-lg bg-orange-50 border border-orange-200 text-orange-800 hover:bg-orange-100 text-xs font-bold flex items-center gap-1.5 transition"
-            >
-              <Shield className="w-3.5 h-3.5 text-orange-600" />
-              <span>Decision Trace & Audit</span>
-            </Link>
-          )}
-          <button
-            onClick={loadComplaint}
-            className="p-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 text-xs flex items-center gap-1"
-            title="Refresh record"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
-          </button>
+    <CitizenShell>
+      <div className="max-w-5xl mx-auto space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <Link href="/citizen/complaints" className="inline-flex items-center gap-1.5 text-[13px] font-bold text-muted hover:text-brand">
+            <ArrowLeft className="w-4 h-4" /> {t('navMine')}
+          </Link>
+          <Link href={`/citizen/complaints/${complaint.complaint_id}/trace`} className="text-[12.5px] font-bold text-brand hover:underline">
+            View Decision Trace &rarr;
+          </Link>
         </div>
-      </div>
 
-      {/* Main Header Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2 mb-1">
-              <span className="font-mono text-sm font-extrabold text-slate-900 bg-slate-100 px-3 py-1 rounded-lg border border-slate-200">
-                {complaint.complaint_id}
-              </span>
-              <span className="text-xs font-bold px-2.5 py-1 rounded-md bg-orange-100 text-orange-800 border border-orange-200">
-                {complaint.department.name} ({complaint.department.code})
-              </span>
-              <ComplaintStatusBadge status={complaint.status} size="md" />
-              {complaint.sensitive_flag && (
-                <span className="text-xs font-bold px-2 py-0.5 rounded bg-red-100 text-red-800 border border-red-300 flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" /> SENSITIVE
-                </span>
-              )}
-            </div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-950 mt-2">
-              {complaint.category}
-            </h1>
-          </div>
+        {err && <ErrorNote message={err} onRetry={load} retryLabel={t('retry')} />}
 
-          <div className="text-right sm:shrink-0 text-xs">
-            <span className="text-slate-400 font-medium block">SLA Target Deadline</span>
-            <span className="text-sm font-bold text-slate-900">
-              {new Date(complaint.sla_deadline).toLocaleString('en-IN', {
-                day: '2-digit',
-                month: 'short',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+        <Card className="p-5 sm:p-7">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <span className="font-mono text-[12px] font-bold text-brand bg-brand-50 px-2.5 py-1 rounded-lg">
+              {complaint.complaint_id}
             </span>
-          </div>
-        </div>
-
-        {/* Grievance Body & Location Details */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
-          <div className="md:col-span-2 space-y-4">
-            <div>
-              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
-                Citizen Grievance Description • तक्रार तपशील
-              </h4>
-              <p className="text-sm text-slate-900 bg-slate-50 p-4 rounded-xl border border-slate-200 leading-relaxed font-medium">
-                {complaint.original_text}
-              </p>
-            </div>
-
-            {/* Evidence photos */}
-            {complaint.evidence && complaint.evidence.length > 0 && (
-              <div>
-                <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1">
-                  <Camera className="w-3.5 h-3.5" /> Attached Photographic Evidence ({complaint.evidence.length})
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {complaint.evidence.map((ev: any) => (
-                    <div key={ev.id} className="rounded-xl border border-slate-200 overflow-hidden bg-slate-100">
-                      <img
-                        src={ev.file_url}
-                        alt={ev.caption || 'Evidence'}
-                        className="w-full h-44 object-cover"
-                      />
-                      {ev.caption && (
-                        <div className="p-2 text-[11px] text-slate-600 bg-white border-t border-slate-100">
-                          {ev.caption}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
+            <StatusBadge status={uiG.status} />
+            <PriorityBadge priority={uiG.priority} />
+            {complaint.sensitive_flag && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-danger-50 text-danger border border-[#EFC6BE]">
+                <Shield className="w-3 h-3" /> Sensitive · Protected Identity
+              </span>
             )}
           </div>
 
-          {/* Metadata Sidebar */}
-          <div className="bg-slate-50/80 rounded-xl p-5 border border-slate-200 space-y-3.5 text-xs">
-            <div>
-              <span className="text-slate-400 font-medium block">Location / Ward</span>
-              <span className="font-bold text-slate-900 flex items-center gap-1 mt-0.5">
-                <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                {complaint.location}
+          <h1 className="font-display text-2xl sm:text-[28px] leading-snug">{complaint.category}</h1>
+          <p className="text-[15px] text-muted mt-2 leading-relaxed">{complaint.description}</p>
+
+          <div className="flex flex-wrap gap-x-5 gap-y-2 mt-4 pt-4 border-t border-line text-[13px] text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <MapPin className="w-4 h-4 text-brand" /> {complaint.location}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Building2 className="w-4 h-4 text-brand" /> {complaint.department?.name}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <CalendarClock className="w-4 h-4 text-brand" /> SLA: {fmtDate(complaint.sla_deadline)}
+            </span>
+            {uiG.assigned_to && (
+              <span className="inline-flex items-center gap-1.5">
+                <UserRound className="w-4 h-4 text-brand" /> {uiG.assigned_to}
               </span>
-              {complaint.zone && (
-                <span className="text-[11px] text-slate-600 block mt-0.5">
-                  Ward: {complaint.zone.name} ({complaint.zone.zone_code})
-                </span>
-              )}
-            </div>
-
-            <div className="border-t border-slate-200 pt-3">
-              <span className="text-slate-400 font-medium block">Urgency / Priority</span>
-              <div className="flex items-center gap-2 mt-0.5">
-                <span className="font-bold text-slate-900">{complaint.urgency} Urgency</span>
-                <span>•</span>
-                <span className="font-bold text-slate-700">{complaint.priority} Priority</span>
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 pt-3">
-              <span className="text-slate-400 font-medium block">Lodged By</span>
-              <span className="font-bold text-slate-900 block mt-0.5">
-                {complaint.identity_protection_flag ? 'Protected Citizen Identity' : complaint.citizen?.name}
-              </span>
-              {!complaint.identity_protection_flag && complaint.citizen?.phone && (
-                <span className="text-slate-500 text-[11px] block">{complaint.citizen.phone}</span>
-              )}
-            </div>
-
-            <div className="border-t border-slate-200 pt-3">
-              <span className="text-slate-400 font-medium block">Assigned Municipal Officer</span>
-              {complaint.assigned_officer ? (
-                <div className="mt-0.5">
-                  <span className="font-bold text-indigo-900 block">
-                    {complaint.assigned_officer.user.name}
-                  </span>
-                  <span className="text-[11px] text-slate-600 block">
-                    {complaint.assigned_officer.designation} (Badge: {complaint.assigned_officer.badge_no})
-                  </span>
-                </div>
-              ) : (
-                <span className="text-amber-700 font-semibold block mt-0.5">
-                  Pending Supervisor Allocation
-                </span>
-              )}
-            </div>
+            )}
           </div>
-        </div>
 
-        {/* State Machine Action Bar */}
-        <div className="border-t border-slate-200 pt-6 mt-4">
-          <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
-            Permissible Workflow Action for {role.replace('_', ' ')}
-          </h4>
+          <div className="mt-5">
+            <SlaBar g={uiG} />
+          </div>
 
-          {transitionError && (
-            <div className="mb-3 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>{transitionError}</span>
+          <div className="mt-6 pt-5 border-t border-line">
+            <StageTrack stage={uiG.stage} />
+          </div>
+        </Card>
+
+        {canRate && (
+          <Card className="p-5 sm:p-6 border-ok/30 bg-ok-50/40">
+            <h2 className="font-display text-xl">{t('feedbackTitle')}</h2>
+            <p className="text-sm text-muted mt-1">{t('feedbackSub')}</p>
+            <div className="flex gap-2 my-4">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  type="button"
+                  key={n}
+                  onClick={() => setRating(n)}
+                  className={cx(
+                    'w-10 h-10 rounded-xl border grid place-items-center transition',
+                    n <= rating ? 'bg-accent border-accent text-[#2B1B03]' : 'bg-white border-line text-muted'
+                  )}
+                >
+                  <Star className={cx('w-5 h-5', n <= rating && 'fill-current')} />
+                </button>
+              ))}
             </div>
-          )}
-
-          {availableNextStates.length === 0 ? (
-            <p className="text-xs text-slate-500 italic">
-              No direct actions available in state '{complaint.status}' for current role ({role}).
-            </p>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex flex-col sm:flex-row items-center gap-2">
-                <input
-                  type="text"
-                  value={actionRemarks}
-                  onChange={(e) => setActionRemarks(e.target.value)}
-                  placeholder="Optional remarks or field notes for transition..."
-                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {availableNextStates.map((st) => {
-                  const meta = STATE_METADATA[st as ComplaintState];
-                  return (
-                    <button
-                      key={st}
-                      onClick={() => handleStatusChange(st)}
-                      disabled={updatingStatus}
-                      className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 transition disabled:opacity-50"
-                    >
-                      <Send className="w-3 h-3 text-orange-400" />
-                      <span>Move to: {meta?.label || st}</span>
-                      {meta?.labelMarathi && (
-                        <span className="text-[10px] text-slate-400">({meta.labelMarathi})</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+            <Textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Share feedback on how this issue was resolved..." />
+            <div className="flex flex-wrap gap-3 mt-4">
+              <Button
+                onClick={() => sendTransition('CLOSED', `Citizen confirmed closure (${rating}/5 stars). ${comment}`)}
+                loading={busy}
+              >
+                <CheckCircle2 className="w-4 h-4" /> {t('sendFeedback')}
+              </Button>
+              <Button
+                variant="outline"
+                className="border-danger/40 text-danger"
+                onClick={() => sendTransition('REOPENED', `Citizen reopened issue: ${comment || 'Issue not resolved satisfactorily.'}`)}
+                loading={busy}
+              >
+                <RotateCcw className="w-4 h-4" /> {t('reopen')}
+              </Button>
             </div>
-          )}
-        </div>
+          </Card>
+        )}
+
+        {!canRate && nextStates.length > 0 && user?.role !== 'CITIZEN' && (
+          <Card className="p-5">
+            <h2 className="font-display text-lg mb-3">Quick Officer State Transitions</h2>
+            <div className="flex flex-wrap gap-2">
+              {nextStates.map((st) => (
+                <Button
+                  key={st}
+                  variant="outline"
+                  size="sm"
+                  loading={busy}
+                  onClick={() => sendTransition(st, comment || `Transitioned to ${STATE_METADATA[st].label}`)}
+                >
+                  {STATE_METADATA[st]?.label || st}
+                </Button>
+              ))}
+            </div>
+          </Card>
+        )}
+
+        <Card className="p-5 sm:p-6">
+          <h2 className="font-display text-xl mb-5">{t('timeline')}</h2>
+          <TimelineList events={timelineEvents} />
+        </Card>
       </div>
-
-      {/* Visual Timeline Component */}
-      <ComplaintTimeline
-        currentStatus={complaint.status}
-        statusHistory={complaint.status_history}
-        events={complaint.events}
-      />
-    </div>
+    </CitizenShell>
   );
 }
-

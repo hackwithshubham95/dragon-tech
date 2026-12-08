@@ -1,564 +1,327 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { Building2, CheckCircle2, Eye, EyeOff, Shield, Sparkles, UserPlus, UserRound } from 'lucide-react';
+import AdminAccountForm from '@/components/AdminAccountForm';
 import { useAuth } from '@/context/AuthContext';
-import { DEMO_ACCOUNTS, ROLE_LABELS } from '@/lib/auth';
-import { getDefaultDashboardPath } from '@/lib/permissions';
-import {
-  Lock,
-  Mail,
-  Phone,
-  UserCheck,
-  Shield,
-  ShieldAlert,
-  AlertCircle,
-  ArrowRight,
-  User,
-  CheckCircle2,
-  Building2,
-  FileText,
-  KeyRound,
-  Sparkles,
-  Search,
-} from 'lucide-react';
+import { useI18n } from '@/lib/i18n-ui';
+import { Mark } from '@/components/Brand';
+import LanguageSwitcher from '@/components/LanguageSwitcher';
+import { Button, Card, ErrorNote, Field, Input, cx } from '@/components/ui';
 
-// Officer profiles for Admin/Staff tab
-const STAFF_PROFILES = [
-  {
-    role: 'ADMIN',
-    name: 'Sachin Thorat',
-    designation: 'Municipal IT Systems Administrator',
-    email: 'admin@jansahayak.gov.in',
-    badge: 'प्रशासक (Admin)',
-    color: 'border-slate-800 bg-slate-900 text-white',
-    targetPath: '/staff/admin',
-  },
-  {
-    role: 'SENIOR_OFFICER',
-    name: 'Dr. Pravin Salunkhe',
-    designation: 'Addl. Municipal Commissioner (Executive Sanctions)',
-    email: 'senior@jansahayak.gov.in',
-    badge: 'अतिरिक्त आयुक्त (Senior Officer)',
-    color: 'border-rose-800 bg-rose-700 text-white',
-    targetPath: '/staff/senior-officer',
-  },
-  {
-    role: 'DEPARTMENT_SUPERVISOR',
-    name: 'Er. Anand Gaikwad',
-    designation: 'Department Head - Solid Waste Management (SWM)',
-    email: 'supervisor.swm@jansahayak.gov.in',
-    badge: 'विभाग प्रमुख (Supervisor)',
-    color: 'border-indigo-800 bg-indigo-700 text-white',
-    targetPath: '/staff/supervisor',
-  },
-  {
-    role: 'FIELD_OFFICER',
-    name: 'Sanjay More',
-    designation: 'Sanitary Inspector / Junior Engineer',
-    email: 'field.swm@jansahayak.gov.in',
-    badge: 'क्षेत्रीय अभियंता (Field Officer)',
-    color: 'border-teal-800 bg-teal-700 text-white',
-    targetPath: '/staff/field-officer',
-  },
-  {
-    role: 'GRIEVANCE_DESK_OPERATOR',
-    name: 'Pooja Kulkarni',
-    designation: 'Central Grievance Desk Triage Officer',
-    email: 'grievance@jansahayak.gov.in',
-    badge: 'तक्रार निवारण कक्ष (Grievance Desk)',
-    color: 'border-blue-800 bg-blue-700 text-white',
-    targetPath: '/staff/grievance-desk',
-  },
-  {
-    role: 'CFC_CLERK',
-    name: 'Vijay Shinde',
-    designation: 'Citizen Facilitation Centre (Inward Counter)',
-    email: 'cfc@jansahayak.gov.in',
-    badge: 'नागरी सुविधा केंद्र (CFC Clerk)',
-    color: 'border-amber-700 bg-amber-600 text-white',
-    targetPath: '/citizen/new?inward=1',
-  },
+type Portal = 'citizen' | 'admin';
+
+const DEMO_CITIZENS = [
+  { email: 'citizen@jansahayak.gov.in', password: 'demo123', name: 'Ramesh Patil · Citizen Demo' },
+  { email: 'sunita.citizen@jansahayak.gov.in', password: 'demo123', name: 'Sunita Deshmukh · Citizen Demo 2' },
 ];
 
-function LoginContent() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
+const DEMO_OFFICIALS = [
+  { email: 'cfc@jansahayak.gov.in', password: 'demo123', role: 'CFC_CLERK', name: 'Vijay Shinde — CFC Clerk' },
+  { email: 'grievance@jansahayak.gov.in', password: 'demo123', role: 'GRIEVANCE_DESK_OPERATOR', name: 'Pooja Kulkarni — Grievance Desk' },
+  { email: 'supervisor.swm@jansahayak.gov.in', password: 'demo123', role: 'DEPARTMENT_SUPERVISOR', name: 'Er. Anand Gaikwad — Dept Supervisor' },
+  { email: 'field.swm@jansahayak.gov.in', password: 'demo123', role: 'FIELD_OFFICER', name: 'Sanjay More — Field Officer / JE' },
+  { email: 'senior@jansahayak.gov.in', password: 'demo123', role: 'SENIOR_OFFICER', name: 'Dr. Pravin Salunkhe — Senior Officer' },
+  { email: 'admin@jansahayak.gov.in', password: 'demo123', role: 'ADMIN', name: 'Sachin Thorat — Administrator (Full Access)' },
+];
+
+export default function LoginPage() {
+  const { t } = useI18n();
   const { login } = useAuth();
+  const router = useRouter();
+  const [portal, setPortal] = useState<Portal>('citizen');
+  const [mode, setMode] = useState<'in' | 'up'>('in');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
+  const [signup, setSignup] = useState(false);
 
-  // Tab State: 'CITIZEN' (User) vs 'ADMIN' (Admin/Staff)
-  const initialTab =
-    searchParams.get('tab') === 'admin' || searchParams.get('role') === 'ADMIN'
-      ? 'ADMIN'
-      : 'CITIZEN';
-  const [activeTab, setActiveTab] = useState<'CITIZEN' | 'ADMIN'>(initialTab);
-
-  // Form State
-  const [identifier, setIdentifier] = useState('citizen@jansahayak.gov.in');
-  const [password, setPassword] = useState('demo123');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  // Switch default identifier when tab changes
   useEffect(() => {
-    if (activeTab === 'CITIZEN') {
-      setIdentifier('citizen@jansahayak.gov.in');
-    } else {
-      setIdentifier('admin@jansahayak.gov.in');
-    }
-    setError('');
-  }, [activeTab]);
+    setErr('');
+    setNotice('');
+  }, [portal, mode]);
 
-  const handleFormLogin = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!identifier.trim()) {
-      setError('Please enter your email, mobile number, or officer ID.');
+    setErr('');
+    setNotice('');
+    if (!email.trim() || password.length < 4) {
+      setErr('Enter a valid email and password.');
       return;
     }
+    setBusy(true);
+    try {
+      if (mode === 'up' && portal === 'citizen') {
+        const res = await fetch('/api/gov', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'CREATE_CITIZEN_ACCOUNT',
+            full_name: name.trim(),
+            email: email.trim(),
+            password,
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'Registration failed');
+      }
 
-    setLoading(true);
-    setError('');
+      const result = await login({ email: email.trim(), password });
+      if (!result.success || !result.user) {
+        throw new Error(result.error || 'Sign in failed');
+      }
 
-    const res = await login({
-      identifier: identifier.trim(),
-      password: password.trim(),
-    });
+      if (portal === 'admin' && result.user.role === 'CITIZEN') {
+        setErr(t('notOfficial'));
+        return;
+      }
 
-    if (!res.success) {
-      setError(res.error || 'Authentication failed. Please verify credentials.');
-      setLoading(false);
-      return;
+      router.push(portal === 'admin' ? result.redirectUrl || '/staff/admin' : '/');
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Sign in failed');
+    } finally {
+      setBusy(false);
     }
-
-    // Redirect to assigned dashboard
-    const target = res.redirectUrl || getDefaultDashboardPath(res.user?.role || 'CITIZEN');
-    router.push(target);
   };
 
-  const handleInstantRoleLogin = async (roleName: string, directEmail?: string) => {
-    setLoading(true);
-    setError('');
-
-    const res = await login({
-      role: roleName,
-      identifier: directEmail,
-      password: 'demo123',
-    });
-
-    if (!res.success) {
-      setError(res.error || 'Instant login failed.');
-      setLoading(false);
-      return;
+  const quickDemoLogin = async (demoEmail: string, demoPwd: string, targetRole?: string) => {
+    setEmail(demoEmail);
+    setPassword(demoPwd);
+    setMode('in');
+    setBusy(true);
+    setErr('');
+    try {
+      const result = await login({ email: demoEmail, role: targetRole, password: demoPwd });
+      if (result.success) {
+        router.push(portal === 'admin' ? result.redirectUrl || '/staff/admin' : '/');
+      } else {
+        setErr(result.error || 'Login failed');
+      }
+    } finally {
+      setBusy(false);
     }
-
-    const target = res.redirectUrl || getDefaultDashboardPath(roleName);
-    router.push(target);
   };
+
+  const demos = portal === 'citizen' ? DEMO_CITIZENS : DEMO_OFFICIALS;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-8">
-      {/* Official Maharashtra Emblem Branding Header */}
-      <div className="text-center space-y-2">
-        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-orange-100 text-orange-900 text-xs font-bold border border-orange-200">
-          <span className="w-2 h-2 rounded-full bg-orange-600 animate-ping" />
-          महाराष्ट्र शासन • नागरी तक्रार निवारण सेवा (JanSahayak AI)
-        </div>
-        <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
-          Unified Access Portal • एकत्रित प्रवेश दालन
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-500 max-w-xl mx-auto">
-          Single login portal for Citizens to lodge and track civic complaints, and for Municipal
-          Staff & Administrators to manage redressal operations.
-        </p>
-      </div>
+    <div className="min-h-screen lg:grid lg:grid-cols-[1.05fr_1fr]">
+      {/* Showcase panel */}
+      <div className="relative hidden lg:flex flex-col justify-between bg-night-grad p-12 overflow-hidden">
+        <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full chakra-ring opacity-[0.07]" />
+        <div className="absolute -left-20 bottom-10 w-72 h-72 rounded-full bg-accent/10 blur-3xl" />
 
-      {/* Segmented Tab Switcher (Citizen vs Admin/Staff) */}
-      <div className="bg-slate-100 p-1.5 rounded-2xl flex max-w-md mx-auto border border-slate-200 shadow-inner">
-        <button
-          type="button"
-          onClick={() => setActiveTab('CITIZEN')}
-          className={`flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
-            activeTab === 'CITIZEN'
-              ? 'bg-white text-orange-600 shadow-md ring-1 ring-orange-200'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-          }`}
-        >
-          <User className="w-4 h-4" />
-          <span>नागरिक प्रवेश (Citizen / User)</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('ADMIN')}
-          className={`flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
-            activeTab === 'ADMIN'
-              ? 'bg-slate-900 text-white shadow-md'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-          }`}
-        >
-          <Shield className="w-4 h-4" />
-          <span>प्रशासक व अधिकारी (Admin & Staff)</span>
-        </button>
-      </div>
-
-      {/* Main Login Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        {/* Tab specific top ribbon */}
-        <div
-          className={`px-6 py-4 flex items-center justify-between border-b ${
-            activeTab === 'CITIZEN'
-              ? 'bg-gradient-to-r from-orange-50 to-amber-50 border-orange-100'
-              : 'bg-gradient-to-r from-slate-900 to-slate-800 text-white border-slate-700'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold shadow-xs ${
-                activeTab === 'CITIZEN'
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-amber-400 text-slate-950'
-              }`}
-            >
-              {activeTab === 'CITIZEN' ? <User className="w-5 h-5" /> : <Shield className="w-5 h-5" />}
-            </div>
-            <div>
-              <h2
-                className={`text-sm sm:text-base font-bold ${
-                  activeTab === 'CITIZEN' ? 'text-slate-900' : 'text-white'
-                }`}
-              >
-                {activeTab === 'CITIZEN'
-                  ? 'Citizen Portal • नागरिक प्रवेश'
-                  : 'Administrative Portal • प्रशासक व अधिकारी प्रवेश'}
-              </h2>
-              <p
-                className={`text-[11px] ${
-                  activeTab === 'CITIZEN' ? 'text-slate-500' : 'text-slate-300'
-                }`}
-              >
-                {activeTab === 'CITIZEN'
-                  ? 'Lodge grievances, upload evidence, track resolutions & inspect audit logs'
-                  : 'Authorized access for Municipal IT Administrators, Commissioners, Supervisors & Engineers'}
-              </p>
-            </div>
+        <Link href="/" className="relative flex items-center gap-3">
+          <Mark size={46} />
+          <div>
+            <p className="font-display text-xl text-white">{t('appName')}</p>
+            <p className="text-[11px] uppercase tracking-[0.18em] text-white/50 font-semibold">{t('nagarpalika')}</p>
           </div>
+        </Link>
 
-          <span
-            className={`hidden sm:inline-flex text-[11px] font-bold px-2.5 py-1 rounded-full border ${
-              activeTab === 'CITIZEN'
-                ? 'bg-orange-100 text-orange-800 border-orange-200'
-                : 'bg-slate-800 text-amber-300 border-slate-700'
-            }`}
-          >
-            {activeTab === 'CITIZEN' ? 'Public Redressal' : 'Staff Restricted'}
-          </span>
+        <div className="relative max-w-md">
+          <h1 className="font-display text-[44px] leading-[1.05] text-white animate-rise">{t('heroTitle')}</h1>
+          <p className="text-white/65 mt-4 leading-relaxed">{t('heroSub')}</p>
+
+          <div className="mt-9 space-y-3">
+            {[
+              ['Token-based tracking with a 19-state audit trail', 'Clerk → desk → engineer → sanction, all visible'],
+              ['AI Intake, RAG Precedents & Agentic Execution', 'Marathi · Hindi · English voice & chat support'],
+              ['SLA clocks on every department', 'Automatic escalation when deadlines reach 75%'],
+            ].map(([a, b]) => (
+              <div key={a} className="flex gap-3">
+                <CheckCircle2 className="w-5 h-5 text-accent shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-white text-sm font-semibold">{a}</p>
+                  <p className="text-white/45 text-[13px]">{b}</p>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
 
-        <div className="p-6 sm:p-8 space-y-6">
-          {error && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>{error}</span>
+        <div className="relative flex items-center gap-6 text-white/45 text-[12px] font-semibold">
+          <span>24,000+ residents served</span>
+          <span>6 Municipal Wards</span>
+          <span>20 Policy Departments</span>
+        </div>
+      </div>
+
+      {/* Form panel */}
+      <div className="bg-civic min-h-screen flex flex-col">
+        <div className="flex items-center justify-between p-5 lg:p-6">
+          <Link href="/" className="lg:hidden flex items-center gap-2.5">
+            <Mark size={36} />
+            <div>
+              <p className="font-display text-base leading-tight">{t('appName')}</p>
+              <p className="text-[10px] uppercase tracking-wider text-muted font-bold">{t('nagarpalika')}</p>
             </div>
-          )}
+          </Link>
+          <div className="ml-auto flex items-center gap-2">
+            <Link href="/" className="text-xs font-semibold text-brand hover:underline px-2">
+              {t('navHome')}
+            </Link>
+            <LanguageSwitcher />
+          </div>
+        </div>
 
-          {/* CITIZEN / USER VIEW */}
-          {activeTab === 'CITIZEN' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-start">
-              {/* Left Column: Form Login */}
-              <div className="space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                  <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                    Sign in with Mobile or Email
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setIdentifier('citizen@jansahayak.gov.in')}
-                    className="text-[11px] text-orange-600 hover:underline font-semibold"
-                  >
-                    Use Demo Email
-                  </button>
-                </div>
-
-                <form onSubmit={handleFormLogin} className="space-y-4 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      Mobile Number or Email (मोबाईल क्र. / ईमेल)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        value={identifier}
-                        onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder="citizen@jansahayak.gov.in or +91 98220 11001"
-                        className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-medium focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                        required
-                      />
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-bold text-slate-700 uppercase tracking-wider">
-                        Password / पासवर्ड
-                      </label>
-                      <span className="text-[10px] text-slate-400">Default demo: demo123</span>
-                    </div>
-                    <div className="relative">
-                      <input
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-medium focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                        required
-                      />
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs uppercase tracking-wider shadow-sm transition disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {loading ? (
-                      'Authenticating...'
-                    ) : (
-                      <>
-                        <span>नागरिक प्रवेश • Sign In as Citizen</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </>
-                    )}
-                  </button>
-                </form>
-              </div>
-
-              {/* Right Column: 1-Click Instant Citizen Login & Civic Shortcuts */}
-              <div className="bg-orange-50/60 rounded-2xl border border-orange-100 p-5 sm:p-6 space-y-4">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-orange-600" />
-                  <h3 className="font-bold text-xs uppercase tracking-wider text-orange-950">
-                    Quick Citizen Evaluation Access
-                  </h3>
-                </div>
-
-                <div className="bg-white rounded-xl border border-orange-200 p-4 space-y-3 shadow-2xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-emerald-100 border border-emerald-300 flex items-center justify-center text-emerald-800 font-bold text-sm">
-                      RP
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">Ramesh Patil (नागरिक)</div>
-                      <div className="text-[11px] text-slate-500">citizen@jansahayak.gov.in • Ward 1</div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleInstantRoleLogin('CITIZEN', 'citizen@jansahayak.gov.in')}
-                    disabled={loading}
-                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center gap-2 shadow-xs cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>⚡ 1-Click Instant Citizen Login</span>
-                  </button>
-                </div>
-
-                <div className="pt-2 border-t border-orange-100 space-y-2">
-                  <span className="text-[11px] font-bold text-slate-600 block">
-                    Direct Public Services (No Login Required):
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <Link
-                      href="/citizen/new"
-                      className="p-2.5 rounded-xl bg-white hover:bg-orange-100/50 border border-orange-200 text-slate-800 text-[11px] font-semibold flex items-center gap-2 transition"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-orange-600" />
-                      <span>+ Lodge Grievance</span>
-                    </Link>
-                    <Link
-                      href="/"
-                      className="p-2.5 rounded-xl bg-white hover:bg-orange-100/50 border border-orange-200 text-slate-800 text-[11px] font-semibold flex items-center gap-2 transition"
-                    >
-                      <Search className="w-3.5 h-3.5 text-orange-600" />
-                      <span>Track with Token</span>
-                    </Link>
-                  </div>
-                </div>
-              </div>
+        <div className="flex-1 flex items-center justify-center px-5 pb-10">
+          <div className="w-full max-w-[440px]">
+            {/* Portal selector */}
+            <div className="grid grid-cols-2 gap-3 mb-6">
+              {([
+                { id: 'citizen', Icon: UserRound, title: t('citizenPortal'), desc: t('citizenPortalDesc') },
+                { id: 'admin', Icon: Shield, title: t('adminPortal'), desc: t('adminPortalDesc') },
+              ] as const).map(({ id, Icon, title, desc }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setPortal(id);
+                    setMode('in');
+                  }}
+                  className={cx(
+                    'text-left p-3.5 rounded-2xl border-2 transition-all duration-200',
+                    portal === id
+                      ? id === 'admin'
+                        ? 'border-night bg-night text-white shadow-lg'
+                        : 'border-brand bg-brand text-white shadow-lg'
+                      : 'border-line bg-white hover:border-brand-400'
+                  )}
+                >
+                  <Icon className={cx('w-5 h-5 mb-2', portal === id ? 'text-accent' : 'text-brand')} />
+                  <p className="text-[13px] font-bold leading-tight">{title}</p>
+                  <p className={cx('text-[11px] mt-0.5 leading-snug', portal === id ? 'text-white/60' : 'text-muted')}>{desc}</p>
+                </button>
+              ))}
             </div>
-          )}
 
-          {/* ADMIN & MUNICIPAL STAFF VIEW */}
-          {activeTab === 'ADMIN' && (
-            <div className="space-y-6">
-              {/* Admin / Staff Credential Form */}
-              <div className="bg-slate-50 rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-slate-700" />
-                    <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                      Official Staff Credential Login
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 font-medium">Demo Password: demo123</span>
-                </div>
+            <Card className="p-6">
+              <h2 className="font-display text-2xl">
+                {portal === 'admin' ? t('adminPortal') : mode === 'up' ? t('signUp') : t('citizenPortal')}
+              </h2>
+              <p className="text-[13px] text-muted mt-1 mb-5">
+                {portal === 'admin' ? t('adminPortalDesc') : t('citizenPortalDesc')}
+              </p>
 
-                <form onSubmit={handleFormLogin} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
-                  <div className="sm:col-span-1">
-                    <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      Official Email / ID
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="email"
-                        value={identifier}
-                        onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder="admin@jansahayak.gov.in"
-                        className="w-full text-xs bg-white border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-medium focus:ring-2 focus:ring-slate-800 focus:outline-none"
-                        required
-                      />
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      Security Password
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="w-full text-xs bg-white border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-medium focus:ring-2 focus:ring-slate-800 focus:outline-none"
-                        required
-                      />
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    </div>
-                  </div>
-
-                  <div>
+              <form onSubmit={submit} className="space-y-4">
+                {mode === 'up' && portal === 'citizen' && (
+                  <Field label={t('fullName')} required>
+                    <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Sunita Pawar" required />
+                  </Field>
+                )}
+                <Field label={t('email')} required>
+                  <Input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={portal === 'admin' ? 'admin@jansahayak.gov.in' : 'citizen@jansahayak.gov.in'}
+                    required
+                  />
+                </Field>
+                <Field label={t('password')} required>
+                  <div className="relative">
+                    <Input
+                      type={show ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="pr-11"
+                      required
+                    />
                     <button
-                      type="submit"
-                      disabled={loading}
-                      className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs uppercase tracking-wider shadow-sm transition disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer h-[38px]"
+                      type="button"
+                      onClick={() => setShow((s) => !s)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
                     >
-                      {loading ? 'Authenticating...' : 'Sign In as Officer'}
-                      <ArrowRight className="w-4 h-4" />
+                      {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
-                </form>
-              </div>
+                </Field>
 
-              {/* 1-Click Evaluation Profiles for Hackathon & Review */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900">
-                      1-Click Evaluation Profiles (मूल्यांकन अधिकारी प्रोफाइल)
-                    </h3>
-                    <p className="text-[11px] text-slate-500">
-                      Select any municipal role below to automatically switch session and open their dedicated dashboard:
-                    </p>
-                  </div>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
-                    6 Staff Roles
-                  </span>
-                </div>
+                {err && <ErrorNote message={err} />}
+                {notice && (
+                  <div className="rounded-xl border border-[#BCDCC7] bg-ok-50 text-[#1F5E3A] px-4 py-3 text-sm font-medium">{notice}</div>
+                )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {STAFF_PROFILES.map((p) => (
-                    <div
-                      key={p.role}
-                      className="bg-white rounded-xl border border-slate-200 hover:border-slate-400 p-3.5 space-y-2.5 transition shadow-2xs hover:shadow-xs group flex flex-col justify-between"
+                <Button type="submit" loading={busy} size="lg" variant={portal === 'admin' ? 'dark' : 'primary'} className="w-full">
+                  {mode === 'up' ? t('signUp') : t('login')}
+                </Button>
+              </form>
+
+              {portal === 'citizen' && (
+                <>
+                  <p className="text-center text-[13px] text-muted mt-5">
+                    {mode === 'in' ? 'New to JanSahayak?' : 'Already registered?'}{' '}
+                    <button
+                      type="button"
+                      onClick={() => setMode(mode === 'in' ? 'up' : 'in')}
+                      className="font-bold text-brand hover:underline"
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                              p.role === 'ADMIN'
-                                ? 'bg-slate-900 text-white'
-                                : p.role === 'SENIOR_OFFICER'
-                                ? 'bg-rose-100 text-rose-800'
-                                : p.role === 'DEPARTMENT_SUPERVISOR'
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : p.role === 'FIELD_OFFICER'
-                                ? 'bg-teal-100 text-teal-800'
-                                : 'bg-blue-100 text-blue-800'
-                            }`}
-                          >
-                            {p.badge}
-                          </span>
-                        </div>
-                        <div className="font-bold text-xs text-slate-900 group-hover:text-orange-600 transition">
-                          {p.name}
-                        </div>
-                        <div className="text-[10px] text-slate-500 leading-tight">
-                          {p.designation}
-                        </div>
-                        <div className="text-[10px] text-slate-400 font-mono truncate">
-                          {p.email}
-                        </div>
-                      </div>
+                      {mode === 'in' ? t('signUp') : t('login')}
+                    </button>
+                  </p>
+                </>
+              )}
 
-                      <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setIdentifier(p.email)}
-                          className="flex-1 text-[10px] py-1.5 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
-                        >
-                          Use Email
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleInstantRoleLogin(p.role, p.email)}
-                          disabled={loading}
-                          className="flex-1 text-[10px] py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <span>⚡ Enter</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              {portal === 'admin' && (
+                <>
+                  <div className="flex items-center gap-3 my-5">
+                    <span className="h-px flex-1 bg-line" />
+                    <span className="text-[12px] text-muted font-semibold">{t('or')}</span>
+                    <span className="h-px flex-1 bg-line" />
+                  </div>
+                  <Button type="button" variant="outline" size="lg" className="w-full" onClick={() => setSignup(true)}>
+                    <UserPlus className="w-4 h-4" /> Create official account
+                  </Button>
+                  <p className="text-[12px] text-muted mt-4 flex items-start gap-2 bg-paper rounded-xl p-3 border border-line">
+                    <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-brand" />
+                    Provisioning an account records the officer’s post in the RBAC register and writes an entry to the audit ledger.
+                  </p>
+                </>
+              )}
+            </Card>
+
+            {/* Demo accounts */}
+            <Card className="mt-4 p-4">
+              <p className="text-[11px] uppercase tracking-wider text-muted font-bold flex items-center gap-1.5 mb-2.5">
+                <Sparkles className="w-3.5 h-3.5 text-accent" /> {t('demoAccounts')} (Click for instant sign-in)
+              </p>
+              <div className="grid gap-1.5 max-h-56 overflow-y-auto pr-1">
+                {demos.map((d) => (
+                  <button
+                    key={d.email}
+                    type="button"
+                    onClick={() => quickDemoLogin(d.email, d.password, (d as any).role)}
+                    className="flex items-center justify-between gap-3 text-left px-3 py-2 rounded-xl border border-line bg-white hover:border-brand-400 hover:bg-brand-50/50 transition group"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-[12.5px] font-semibold truncate">{d.name}</span>
+                      <span className="block text-[11px] text-muted font-mono truncate">{d.email}</span>
+                    </span>
+                    <span className="text-[11px] font-bold text-brand opacity-70 group-hover:opacity-100 transition shrink-0">
+                      {t('useThis')} &rarr;
+                    </span>
+                  </button>
+                ))}
               </div>
-            </div>
-          )}
-        </div>
-      </div>
+              <p className="text-[11px] text-muted mt-2.5">
+                Demo password: <span className="font-mono font-bold">demo123</span>
+              </p>
+            </Card>
 
-      {/* Demo Credentials Footer Banner */}
-      <div className="bg-slate-100 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
-        <div>
-          <span className="font-bold text-slate-800">Demo Credentials Hint: </span>
-          All citizen and administrative staff accounts use password{' '}
-          <code className="bg-white px-1.5 py-0.5 rounded font-mono font-bold text-orange-700 border border-slate-300">
-            demo123
-          </code>
-          .
-        </div>
-        <div className="text-[11px] text-slate-500">
-          Simulated Municipal Data • HackFusion 2026
+            <div className="admin-scope">
+              <AdminAccountForm open={signup} onClose={() => setSignup(false)} />
+            </div>
+          </div>
         </div>
       </div>
     </div>
-  );
-}
-
-export default function LoginPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="max-w-4xl mx-auto px-4 py-16 text-center text-slate-500 text-sm">
-          Loading login portal...
-        </div>
-      }
-    >
-      <LoginContent />
-    </Suspense>
   );
 }
