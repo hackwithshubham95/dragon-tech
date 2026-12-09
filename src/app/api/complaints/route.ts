@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import {
+  resolveValidCitizenId,
+  resolveValidDepartment,
+  resolveValidZoneId,
+} from '@/lib/services/fk-resolver';
 
 export async function GET(req: NextRequest) {
   try {
@@ -137,21 +142,33 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Resolve or find citizen user
-    let citizenUserId = citizen_id;
-    if (!citizenUserId) {
-      const defaultCitizen = await prisma.user.findFirst({ where: { role: 'CITIZEN' } });
-      citizenUserId = defaultCitizen?.id;
+    // Validate all foreign keys against existing DB records
+    const citizenResolved = await resolveValidCitizenId(citizen_id, getAuthenticatedUser(req));
+    if ('error' in citizenResolved) {
+      return NextResponse.json({ error: citizenResolved.error }, { status: 400 });
     }
+    const citizenUserId = citizenResolved.id;
+
+    const deptResolved = await resolveValidDepartment(department_id);
+    if ('error' in deptResolved) {
+      return NextResponse.json({ error: deptResolved.error }, { status: 400 });
+    }
+    const validDepartmentId = deptResolved.id;
+    const validZoneId = await resolveValidZoneId(zone_id, sanitizedLocation);
 
     // Generate unique complaint ID: MH-MC-2026-XXXXX
     const count = await prisma.complaint.count();
-    const sequenceNumber = (count + 101).toString().padStart(5, '0');
-    const complaint_id = `MH-MC-2026-${sequenceNumber}`;
+    let sequenceNumber = (count + 101).toString().padStart(5, '0');
+    let complaint_id = `MH-MC-2026-${sequenceNumber}`;
+    const existingToken = await prisma.complaint.findUnique({ where: { complaint_id }, select: { id: true } });
+    if (existingToken) {
+      sequenceNumber = String(Math.floor(10000 + Math.random() * 89999));
+      complaint_id = `MH-MC-2026-${sequenceNumber}`;
+    }
 
     // Calculate SLA deadline
     const categoryRecord = await prisma.complaintCategory.findFirst({
-      where: { name: category, department_id },
+      where: { name: category, department_id: validDepartmentId },
       include: { sla_rules: true },
     });
 
@@ -175,8 +192,8 @@ export async function POST(req: NextRequest) {
         urgency,
         priority: categoryRecord?.default_priority || priority,
         status: initialStatus,
-        department_id,
-        zone_id: zone_id || null,
+        department_id: validDepartmentId,
+        zone_id: validZoneId,
         sensitive_flag: Boolean(sensitive_flag),
         identity_protection_flag: Boolean(identity_protection_flag),
         confidence_score: 0.95, // AI Confidence placeholder ready for Part 2

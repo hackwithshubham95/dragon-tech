@@ -8,6 +8,12 @@ import { prisma } from '@/lib/prisma';
 import { validateStateTransition } from '@/lib/state-machine';
 import { hasPermission, UserRole } from '@/lib/permissions';
 import { NotificationService } from './notification-service';
+import {
+  resolveValidActorId,
+  resolveValidCitizenId,
+  resolveValidDepartment,
+  resolveValidZoneId,
+} from './fk-resolver';
 
 export interface ActionContext {
   actorId: string;
@@ -56,14 +62,35 @@ export class ControlledToolActions {
         return { success: false, error: 'Missing mandatory fields for grievance registration.', message: 'Validation failed' };
       }
 
-      // Generate Unique Grievance Token: MH-MC-2026-XXXXX
+      // Validate all foreign keys against existing database records
+      const citizenResolved = await resolveValidCitizenId(params.citizenId);
+      if ('error' in citizenResolved) {
+        return { success: false, error: citizenResolved.error, message: 'Invalid citizen reference' };
+      }
+      const validCitizenId = citizenResolved.id;
+
+      const deptResolved = await resolveValidDepartment(params.departmentId);
+      if ('error' in deptResolved) {
+        return { success: false, error: deptResolved.error, message: 'Invalid department reference' };
+      }
+      const validDeptId = deptResolved.id;
+
+      const validZoneId = await resolveValidZoneId(params.zoneId, params.location);
+      const validActorId = (await resolveValidActorId(context.actorId, validCitizenId)) || validCitizenId;
+
+      // Generate Unique Grievance Token: MH-MC-2026-XXXXX (guarding against existing tokens)
       const count = await prisma.complaint.count();
-      const sequence = (count + 101).toString().padStart(5, '0');
-      const complaintId = `MH-MC-2026-${sequence}`;
+      let sequence = (count + 101).toString().padStart(5, '0');
+      let complaintId = `MH-MC-2026-${sequence}`;
+      const existingToken = await prisma.complaint.findUnique({ where: { complaint_id: complaintId }, select: { id: true } });
+      if (existingToken) {
+        sequence = String(Math.floor(10000 + Math.random() * 89999));
+        complaintId = `MH-MC-2026-${sequence}`;
+      }
 
       // SLA Target
       const categoryRecord = await prisma.complaintCategory.findFirst({
-        where: { name: params.category, department_id: params.departmentId },
+        where: { name: params.category, department_id: validDeptId },
       });
       const slaHours = categoryRecord?.default_sla_hours || 48;
       const slaDeadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
@@ -73,7 +100,7 @@ export class ControlledToolActions {
       const complaint = await prisma.complaint.create({
         data: {
           complaint_id: complaintId,
-          citizen_id: params.citizenId,
+          citizen_id: validCitizenId,
           original_text: params.originalText,
           language: params.language || 'mr',
           category: params.category,
@@ -85,15 +112,15 @@ export class ControlledToolActions {
           urgency: params.urgency || 'MEDIUM',
           priority: params.priority || categoryRecord?.default_priority || 'MEDIUM',
           status,
-          department_id: params.departmentId,
-          zone_id: params.zoneId || null,
+          department_id: validDeptId,
+          zone_id: validZoneId,
           sensitive_flag: Boolean(params.sensitiveFlag),
           identity_protection_flag: Boolean(params.identityProtectionFlag),
           confidence_score: params.confidenceScore ?? 0.92,
           affected_population: params.affectedPopulation || null,
           ai_extracted_json: params.aiExtractedJson || null,
           sla_deadline: slaDeadline,
-          created_by: context.actorId,
+          created_by: validActorId,
         },
         include: { department: true, zone: true },
       });
@@ -104,7 +131,7 @@ export class ControlledToolActions {
           complaint_id: complaint.id,
           from_status: 'DRAFT',
           to_status: status,
-          changed_by_id: context.actorId,
+          changed_by_id: validActorId,
           remarks: 'Initial complaint registration through controlled intake orchestrator.',
         },
       });
@@ -114,7 +141,7 @@ export class ControlledToolActions {
         data: {
           complaint_id: complaint.id,
           event_type: 'COMPLAINT_REGISTERED',
-          actor_id: context.actorId,
+          actor_id: validActorId,
           actor_role: context.actorRole,
           description: `Grievance registered with token #${complaintId}. Target SLA: ${slaHours}h.`,
         },
@@ -128,7 +155,7 @@ export class ControlledToolActions {
             file_url: params.evidenceUrl,
             file_type: 'image/jpeg',
             caption: 'Citizen uploaded evidence',
-            uploaded_by_id: context.actorId,
+            uploaded_by_id: validActorId,
           },
         });
       }

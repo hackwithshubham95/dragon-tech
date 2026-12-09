@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { resolveValidActorId, resolveValidCitizenId } from '@/lib/services/fk-resolver';
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,14 +32,18 @@ export async function POST(req: NextRequest) {
       matchedDuplicateIds,
     } = body;
 
-    let actualCitizenId = sessionUser?.role === 'CITIZEN' ? sessionUser.id : citizenId;
-    if (!actualCitizenId) {
-      const defaultCitizen = await prisma.user.findFirst({ where: { role: 'CITIZEN' } });
-      actualCitizenId = defaultCitizen?.id || 'demo-citizen-id';
+    const citizenResolved = await resolveValidCitizenId(
+      sessionUser?.role === 'CITIZEN' ? sessionUser.id : citizenId,
+      sessionUser
+    );
+    if ('error' in citizenResolved) {
+      return NextResponse.json({ error: citizenResolved.error }, { status: 400 });
     }
+    const actualCitizenId = citizenResolved.id;
+    const actorId = (await resolveValidActorId(sessionUser?.id, actualCitizenId)) || actualCitizenId;
 
     const context = {
-      actorId: sessionUser?.id || actualCitizenId,
+      actorId,
       actorRole: (sessionUser?.role || 'CITIZEN') as any,
     };
 

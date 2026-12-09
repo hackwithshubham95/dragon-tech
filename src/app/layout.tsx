@@ -5,6 +5,7 @@ import { LanguageProvider } from '@/context/LanguageContext';
 import { I18nProvider } from '@/lib/i18n';
 import { MetaProvider } from '@/context/MetaContext';
 import { GovProvider } from '@/context/GovContext';
+import FloatingChatbotWidget from '@/components/FloatingChatbotWidget';
 
 export const metadata: Metadata = {
   title: 'JanSahayak AI · जनसहाय्यक — Shivneri Nagarpalika',
@@ -28,7 +29,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <LanguageProvider>
             <AuthProvider>
               <MetaProvider>
-                <GovProvider>{children}</GovProvider>
+                <GovProvider>
+                  {children}
+                  <FloatingChatbotWidget />
+                </GovProvider>
               </MetaProvider>
             </AuthProvider>
           </LanguageProvider>

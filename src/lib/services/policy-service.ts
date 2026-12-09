@@ -10,6 +10,7 @@
 
 import { AiIntakeResult } from './ai-intake';
 import { prisma } from '@/lib/prisma';
+import { mapMasterDeptToCode } from './fk-resolver';
 
 export interface PolicyEvaluationResult {
   department_id: string;
@@ -256,20 +257,26 @@ export class PolicyService {
 
     // Apply values from Runtime Source of Truth (GrievanceCategoryMaster)
     if (matchedMaster) {
-      // 1. Responsible Department
-      deptName = matchedMaster.responsible_department;
-      // Match with departmental database record if available
-      const dMatch = departments.find(
-        (d) =>
-          d.name.toLowerCase() === matchedMaster?.responsible_department.toLowerCase() ||
-          d.code.toLowerCase() === matchedMaster?.responsible_department_id.toLowerCase()
+      // 1. Responsible Department: map synthetic master directory ID (D001..D020) to active Prisma Department
+      const canonicalCode = mapMasterDeptToCode(
+        matchedMaster.responsible_department_id,
+        matchedMaster.responsible_department,
+        matchedMaster.category_id
       );
+      const dMatch =
+        departments.find(
+          (d) =>
+            d.name.toLowerCase() === matchedMaster?.responsible_department.toLowerCase() ||
+            d.code.toLowerCase() === matchedMaster?.responsible_department_id.toLowerCase()
+        ) || departments.find((d) => d.code.toUpperCase() === canonicalCode);
+
       if (dMatch) {
         deptId = dMatch.id;
         deptCode = dMatch.code;
+        deptName = dMatch.name;
       } else {
-        deptId = matchedMaster.responsible_department_id;
-        deptCode = matchedMaster.responsible_department_id;
+        deptCode = canonicalCode;
+        deptName = matchedMaster.responsible_department;
       }
 
       // 2. SLA Days -> Hours
@@ -314,30 +321,34 @@ export class PolicyService {
     let matchedZoneName: string | null = null;
 
     const matchedDepartmentObj = departments.find((d) => d.id === deptId || d.code === deptCode);
-    if (matchedDepartmentObj?.zones && matchedDepartmentObj.zones.length > 0) {
+    const deptZones = matchedDepartmentObj?.zones || [];
+    const allZones = departments.flatMap((d) => d.zones || []);
+    const candidateZones = deptZones.length > 0 ? deptZones : allZones;
+    if (candidateZones.length > 0) {
       const locText = normalizeIndicDigits(intake.location_text).toLowerCase();
-      const foundZone = matchedDepartmentObj.zones.find(
-        (z) => {
-          const zoneDigits = z.zone_code.replace(/\D/g, '');
-          return (
-            locText.includes(z.name.toLowerCase()) ||
-            locText.includes(z.zone_code.toLowerCase()) ||
-            (zoneDigits.length > 0 &&
-              (locText.includes(`ward ${zoneDigits}`) ||
-                locText.includes(`ward no ${zoneDigits}`) ||
-                locText.includes(`ward no. ${zoneDigits}`) ||
-                locText.includes(`prabhag ${zoneDigits}`) ||
-                locText.includes(`प्रभाग ${zoneDigits}`) ||
-                locText.includes(`प्रभाग क्र. ${zoneDigits}`)))
-          );
-        }
-      );
+      const matchWardToken = (z: { name: string; zone_code: string }) => {
+        const zoneDigits = z.zone_code.replace(/\D/g, '');
+        const zoneNum = zoneDigits ? String(parseInt(zoneDigits, 10)) : '';
+        return (
+          locText.includes(z.name.toLowerCase()) ||
+          locText.includes(z.zone_code.toLowerCase()) ||
+          (zoneNum.length > 0 &&
+            (locText.includes(`ward ${zoneNum}`) ||
+              locText.includes(`ward no ${zoneNum}`) ||
+              locText.includes(`ward no. ${zoneNum}`) ||
+              locText.includes(`ward ${zoneDigits}`) ||
+              locText.includes(`prabhag ${zoneNum}`) ||
+              locText.includes(`प्रभाग ${zoneNum}`) ||
+              locText.includes(`प्रभाग क्र. ${zoneNum}`)))
+        );
+      };
+      const foundZone = deptZones.find(matchWardToken) || allZones.find(matchWardToken);
       if (foundZone) {
         matchedZoneId = foundZone.id;
         matchedZoneName = foundZone.name;
-      } else {
-        matchedZoneId = matchedDepartmentObj.zones[0].id;
-        matchedZoneName = matchedDepartmentObj.zones[0].name;
+      } else if (deptZones.length > 0) {
+        matchedZoneId = deptZones[0].id;
+        matchedZoneName = deptZones[0].name;
       }
     }
 

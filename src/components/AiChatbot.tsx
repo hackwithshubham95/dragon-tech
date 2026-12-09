@@ -2,29 +2,24 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { useI18n } from '@/lib/i18n';
+import type { Lang } from '@/lib/ui-api';
 import {
   Send,
   Mic,
   MicOff,
-  Sparkles,
   Bot,
   User,
   Shield,
   MapPin,
   Clock,
-  AlertTriangle,
   CheckCircle2,
   Copy,
   ExternalLink,
-  ChevronDown,
-  RotateCcw,
   Volume2,
   VolumeX,
   X,
-  Maximize2,
-  Minimize2,
   Info,
   Check,
 } from 'lucide-react';
@@ -71,15 +66,313 @@ interface Message {
   quickReplies?: string[];
 }
 
-const SAMPLE_QUICK_CHIPS = [
-  { label: '🏛️ ही वेबसाईट काय आहे?', text: 'जनसहाय्यक AI ही वेबसाईट काय आहे आणि कशी काम करते?' },
-  { label: '🤖 Agent 2 व 3 काय करतात?', text: 'Agent 2 आणि Agent 3 काय काम करतात ते सांगा.' },
-  { label: '⏱️ तक्रार प्रक्रिया व SLA', text: 'तक्रार निवारण प्रक्रिया आणि निवारण कालमर्यादा (SLA) काय आहे?' },
-  { label: '🗑️ कचरा उचलला नाही', text: 'आमच्या गल्लीमध्ये ३ दिवसांपासून कचरा साचला आहे, घंटागाडी आलेली नाही. प्रभाग १, शिवाजी नगर.' },
-  { label: '💧 पाण्याची गळती', text: 'मुख्य रस्त्यावर पिण्याच्या पाण्याची पाइपलाइन फुटली असून हजारो लिटर पाणी वाया जात आहे. बस स्थानकासमोर.' },
-  { label: '🛡️ लाचखोरी / गोपनीय तक्रार', text: 'लाचखोरी किंवा भ्रष्टाचाराची गोपनीय तक्रार कशी नोंदवायची?' },
-  { label: '🔍 तक्रार स्टेटस तपासा', text: 'माझी तक्रार स्थिती तपासा' },
-];
+interface ChatLocaleCopy {
+  langBadge: string;
+  subtitle: string;
+  muteTitle: string;
+  unmuteTitle: string;
+  closeTitle: string;
+  welcomeContent: string;
+  welcomeQuickReplies: string[];
+  senderUser: string;
+  senderAi: string;
+  tokenPrefix: string;
+  departmentLabel: string;
+  locationLabel: string;
+  liveTrackBtn: string;
+  confirmationTitle: string;
+  pendingApproval: string;
+  responsibleDept: string;
+  categoryLabel: string;
+  locationAddressLabel: string;
+  urgencyLabel: string;
+  expectedSlaLabel: string;
+  daysUnit: string;
+  hoursUnit: string;
+  suggestedInfoLabel: string;
+  editBtn: string;
+  confirmBtn: string;
+  submittingBtn: string;
+  editLocationLabel: string;
+  editDescriptionLabel: string;
+  editUrgencyLabel: string;
+  urgencyOptions: Record<'LOW' | 'MEDIUM' | 'HIGH' | 'EMERGENCY', string>;
+  cancelBtn: string;
+  saveAndSubmitBtn: string;
+  registeredTitle: string;
+  officialTokenLabel: string;
+  copiedLabel: string;
+  copyLabel: string;
+  deptRowPrefix: string;
+  slaRowPrefix: string;
+  liveTrackingBtn: string;
+  aiTraceBtn: string;
+  thinkingText: string;
+  examplesLabel: string;
+  chips: Array<{ label: string; text: string }>;
+  recordingText: string;
+  stopBtn: string;
+  micTitle: string;
+  placeholder: string;
+  sendTitle: string;
+  footerLeft: string;
+  footerRight: string;
+  sendErrorText: string;
+  submitErrorPrefix: string;
+  fallbackVoiceSample: string;
+  defaultAffectedPopulation: string;
+}
+
+const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
+  en: {
+    langBadge: 'EN',
+    subtitle: 'Official Civic Grievance Assistant',
+    muteTitle: 'Mute AI voice',
+    unmuteTitle: 'Enable AI voice speech',
+    closeTitle: 'Close Assistant',
+    welcomeContent:
+      'Hello! I am **JanSahayak AI Mitra**. 🏛️\n\nDescribe any municipal issue in your ward (garbage, water supply, potholes, streetlights, drainage, or vigilance) by typing or speaking.\n\nI will structure an official draft for your confirmation or check live status for an existing token.',
+    welcomeQuickReplies: [
+      'What does this portal do?',
+      'What do Agent 2 & 3 do?',
+      'Garbage not collected',
+      'Water pipeline leakage',
+      'Check complaint status',
+    ],
+    senderUser: 'Citizen (You)',
+    senderAi: 'JanSahayak AI',
+    tokenPrefix: 'Token',
+    departmentLabel: 'Department',
+    locationLabel: 'Location',
+    liveTrackBtn: 'Track Live Status',
+    confirmationTitle: 'Citizen Confirmation Card',
+    pendingApproval: 'Pending Confirmation',
+    responsibleDept: 'Responsible Department',
+    categoryLabel: 'Category',
+    locationAddressLabel: 'Location / Address',
+    urgencyLabel: 'Urgency',
+    expectedSlaLabel: 'Expected SLA',
+    daysUnit: 'days',
+    hoursUnit: 'hrs',
+    suggestedInfoLabel: 'Recommended details',
+    editBtn: 'Edit',
+    confirmBtn: 'Confirm & Submit',
+    submittingBtn: 'Submitting...',
+    editLocationLabel: 'Location / Landmark',
+    editDescriptionLabel: 'Description',
+    editUrgencyLabel: 'Urgency Level',
+    urgencyOptions: {
+      LOW: 'Low',
+      MEDIUM: 'Medium',
+      HIGH: 'High',
+      EMERGENCY: 'Emergency',
+    },
+    cancelBtn: 'Cancel',
+    saveAndSubmitBtn: 'Save & Submit',
+    registeredTitle: 'Grievance Registered Successfully',
+    officialTokenLabel: 'Official Tracking Token',
+    copiedLabel: 'Copied',
+    copyLabel: 'Copy',
+    deptRowPrefix: 'Department',
+    slaRowPrefix: 'Expected SLA',
+    liveTrackingBtn: 'View Live Tracking',
+    aiTraceBtn: 'AI Trace',
+    thinkingText: 'JanSahayak AI is analyzing your message...',
+    examplesLabel: 'Quick Prompts:',
+    chips: [
+      { label: '🏛️ Portal Overview', text: 'What is JanSahayak AI portal and how does it work?' },
+      { label: '🤖 Policy & RAG Agents', text: 'What do Agent 2 and Agent 3 do?' },
+      { label: '⏱️ Charter SLAs', text: 'What are the resolution SLA deadlines?' },
+      {
+        label: '🗑️ Missed Garbage',
+        text: 'Garbage has not been collected in our lane for 3 days near Shivaji Nagar, Ward 1.',
+      },
+      {
+        label: '💧 Water Leakage',
+        text: 'Main drinking water pipeline is leaking heavily opposite Central Bus Stand, Ward 4.',
+      },
+      { label: '🛡️ Vigilance / Bribery', text: 'How do I report bribery or sensitive corruption confidentially?' },
+      { label: '🔍 Track Status', text: 'Check my complaint status' },
+    ],
+    recordingText: 'Listening (Marathi / Hindi / English)... Speak now',
+    stopBtn: 'Stop',
+    micTitle: 'Voice input (English / Marathi / Hindi)',
+    placeholder: 'Describe your municipal grievance or paste token (MH-MC-...)...',
+    sendTitle: 'Send message',
+    footerLeft: 'Voice & Text Assistant',
+    footerRight: 'Citizen Confirmation Gate',
+    sendErrorText: 'Sorry, a technical error prevented sending your message. Please try again.',
+    submitErrorPrefix: 'Submission error',
+    fallbackVoiceSample: 'Garbage has not been collected from our lane for 3 days near Shivaji Nagar, Ward 1.',
+    defaultAffectedPopulation: 'Ward residents',
+  },
+  mr: {
+    langBadge: 'मराठी',
+    subtitle: 'अधिकृत नागरी तक्रार सहाय्यक',
+    muteTitle: 'AI आवाज बंद करा',
+    unmuteTitle: 'AI आवाज सुरू करा',
+    closeTitle: 'सहाय्यक बंद करा',
+    welcomeContent:
+      'नमस्कार! मी **जनसहाय्यक AI मित्र** आहे. 🏛️\n\nआपल्या वॉर्ड किंवा परिसरातील कोणतीही नागरी समस्या (कचरा, पाणीपुरवठा, खड्डे, पथदिवे, गटार किंवा गोपनीय तक्रार) बोलून किंवा लिहून सांगा.\n\nमी त्वरित आपले अधिकृत तक्रार निवेदन तयार करीन किंवा जुन्या टोकनची स्थिती दाखवीन.',
+    welcomeQuickReplies: [
+      'ही वेबसाईट काय आहे?',
+      'Agent 2 व 3 काय काम करतात?',
+      'आमच्या गल्लीत कचरा साचला आहे',
+      'पाण्याची पाईपलाईन फुटली आहे',
+      'माझी तक्रार स्थिती तपासा',
+    ],
+    senderUser: 'नागरिक (तुम्ही)',
+    senderAi: 'जनसहाय्यक AI',
+    tokenPrefix: 'टोकन',
+    departmentLabel: 'विभाग',
+    locationLabel: 'ठिकाण',
+    liveTrackBtn: 'लाइव्ह ट्रॅक करा',
+    confirmationTitle: 'नागरिक सत्यापन कार्ड',
+    pendingApproval: 'पुष्टी प्रलंबित',
+    responsibleDept: 'जबाबदार विभाग',
+    categoryLabel: 'तक्रार प्रकार',
+    locationAddressLabel: 'तक्रार स्थळ / पत्ता',
+    urgencyLabel: 'तातडी',
+    expectedSlaLabel: 'अपेक्षित SLA',
+    daysUnit: 'दिवस',
+    hoursUnit: 'तास',
+    suggestedInfoLabel: 'सुचवलेली माहिती',
+    editBtn: 'बदला',
+    confirmBtn: 'तक्रार दाखल करा',
+    submittingBtn: 'नोंदणी सुरू आहे...',
+    editLocationLabel: 'स्थळ / खूण',
+    editDescriptionLabel: 'वर्णन',
+    editUrgencyLabel: 'तातडीची पातळी',
+    urgencyOptions: {
+      LOW: 'कमी (Low)',
+      MEDIUM: 'मध्यम (Medium)',
+      HIGH: 'उच्च (High)',
+      EMERGENCY: 'अतितातडीचे (Emergency)',
+    },
+    cancelBtn: 'रद्द करा',
+    saveAndSubmitBtn: 'सेव्ह करा व दाखल करा',
+    registeredTitle: 'तक्रार यशस्वीरित्या नोंदवली गेली!',
+    officialTokenLabel: 'अधिकृत ट्रॅकिंग टोकन',
+    copiedLabel: 'कॉपी झाले',
+    copyLabel: 'कॉपी',
+    deptRowPrefix: 'विभाग',
+    slaRowPrefix: 'अपेक्षित निवारण कालावधी',
+    liveTrackingBtn: 'लाइव्ह ट्रॅकिंग पहा',
+    aiTraceBtn: 'AI ट्रेस',
+    thinkingText: 'जनसहाय्यक AI आपल्या संदेशाचे विश्लेषण करत आहे...',
+    examplesLabel: 'उदाहरणे:',
+    chips: [
+      { label: '🏛️ पोर्टल माहिती', text: 'जनसहाय्यक AI ही वेबसाईट काय आहे आणि कशी काम करते?' },
+      { label: '🤖 Agent 2 व 3 माहिती', text: 'Agent 2 आणि Agent 3 काय काम करतात ते सांगा.' },
+      { label: '⏱️ निवारण कालमर्यादा', text: 'तक्रार निवारण प्रक्रिया आणि निवारण कालमर्यादा (SLA) काय आहे?' },
+      {
+        label: '🗑️ कचरा उचलला नाही',
+        text: 'आमच्या गल्लीमध्ये ३ दिवसांपासून कचरा साचला आहे, घंटागाडी आलेली नाही. प्रभाग १, शिवाजी नगर.',
+      },
+      {
+        label: '💧 पाण्याची गळती',
+        text: 'मुख्य रस्त्यावर पिण्याच्या पाण्याची पाइपलाइन फुटली असून हजारो लिटर पाणी वाया जात आहे. बस स्थानकासमोर, प्रभाग ४.',
+      },
+      { label: '🛡️ लाचखोरी तक्रार', text: 'लाचखोरी किंवा भ्रष्टाचाराची गोपनीय तक्रार कशी नोंदवायची?' },
+      { label: '🔍 स्थिती तपासा', text: 'माझी तक्रार स्थिती तपासा' },
+    ],
+    recordingText: 'ऐकत आहे (मराठी / हिंदी / इंग्रजी)... आता बोला',
+    stopBtn: 'थांबवा',
+    micTitle: 'बोलून तक्रार सांगा (Voice Input)',
+    placeholder: 'आपली नागरी समस्या येथे लिहा किंवा टोकन टाका (MH-MC-...)...',
+    sendTitle: 'संदेश पाठवा',
+    footerLeft: 'आवाज + मजकूर सहाय्यक',
+    footerRight: 'नागरिक पुष्टीकरण द्वार',
+    sendErrorText: 'माफ करा, तांत्रिक अडचणीमुळे संदेश पाठवता आला नाही. कृपया पुन्हा प्रयत्न करा.',
+    submitErrorPrefix: 'नोंदणी त्रुटी',
+    fallbackVoiceSample:
+      'आमच्या गल्लीमध्ये ३ दिवसांपासून कचरा साचला असून घंटागाडी आलेली नाही. प्रभाग क्र. १, शिवाजी नगर.',
+    defaultAffectedPopulation: 'प्रभागातील नागरिक',
+  },
+  hi: {
+    langBadge: 'हिंदी',
+    subtitle: 'आधिकारिक नागरिक शिकायत सहायक',
+    muteTitle: 'AI आवाज़ बंद करें',
+    unmuteTitle: 'AI आवाज़ चालू करें',
+    closeTitle: 'सहायक बंद करें',
+    welcomeContent:
+      'नमस्ते! मैं **जनसहायक AI मित्र** हूँ। 🏛️\n\nआप अपने वार्ड या क्षेत्र की कोई भी नगर पालिका समस्या (कचरा, पानी, सड़क के गड्ढे, स्ट्रीटलाइट, नाली या गोपनीय शिकायत) बोलकर या लिखकर बता सकते हैं।\n\nमैं तुरंत आपका आधिकारिक शिकायत ड्राफ्ट तैयार करूँगा या पुराने टोकन की स्थिति दिखाऊँगा।',
+    welcomeQuickReplies: [
+      'यह पोर्टल क्या करता है?',
+      'Agent 2 और 3 क्या करते हैं?',
+      'हमारे मोहल्ले में कचरा नहीं उठा',
+      'पानी की पाइपलाइन फूट गई है',
+      'मेरी शिकायत का स्टेटस देखें',
+    ],
+    senderUser: 'नागरिक (आप)',
+    senderAi: 'जनसहायक AI',
+    tokenPrefix: 'टोकन',
+    departmentLabel: 'विभाग',
+    locationLabel: 'स्थान',
+    liveTrackBtn: 'लाइव ट्रैक करें',
+    confirmationTitle: 'नागरिक सत्यापन कार्ड',
+    pendingApproval: 'पुष्टि लंबित',
+    responsibleDept: 'जिम्मेदार विभाग',
+    categoryLabel: 'शिकायत श्रेणी',
+    locationAddressLabel: 'स्थान / पता',
+    urgencyLabel: 'प्राथमिकता',
+    expectedSlaLabel: 'अपेक्षित SLA',
+    daysUnit: 'दिन',
+    hoursUnit: 'घंटे',
+    suggestedInfoLabel: 'सुझावित जानकारी',
+    editBtn: 'बदलें',
+    confirmBtn: 'शिकायत दर्ज करें',
+    submittingBtn: 'पंजीकरण हो रहा है...',
+    editLocationLabel: 'स्थान / पहचान',
+    editDescriptionLabel: 'विवरण',
+    editUrgencyLabel: 'प्राथमिकता स्तर',
+    urgencyOptions: {
+      LOW: 'कम (Low)',
+      MEDIUM: 'मध्यम (Medium)',
+      HIGH: 'उच्च (High)',
+      EMERGENCY: 'आपातकालीन (Emergency)',
+    },
+    cancelBtn: 'रद्द करें',
+    saveAndSubmitBtn: 'सहेजें व दर्ज करें',
+    registeredTitle: 'शिकायत सफलतापूर्वक दर्ज हो गई!',
+    officialTokenLabel: 'आधिकारिक ट्रैकिंग टोकन',
+    copiedLabel: 'कॉपी हो गया',
+    copyLabel: 'कॉपी',
+    deptRowPrefix: 'विभाग',
+    slaRowPrefix: 'अपेक्षित निवारण समय',
+    liveTrackingBtn: 'लाइव ट्रैकिंग देखें',
+    aiTraceBtn: 'AI ट्रेस',
+    thinkingText: 'जनसहायक AI आपके संदेश का विश्लेषण कर रहा है...',
+    examplesLabel: 'उदाहरण:',
+    chips: [
+      { label: '🏛️ पोर्टल जानकारी', text: 'जनसहायक AI वेबसाइट क्या है और यह कैसे काम करती है?' },
+      { label: '🤖 Agent 2 और 3 जानकारी', text: 'Agent 2 और Agent 3 क्या काम करते हैं?' },
+      { label: '⏱️ निवारण समय सीमा', text: 'शिकायत निवारण प्रक्रिया और SLA समय सीमा क्या है?' },
+      {
+        label: '🗑️ कचरा नहीं उठा',
+        text: 'हमारे मोहल्ले में 3 दिनों से कचरा गाड़ी नहीं आई है, गली में कचरा जमा है। वार्ड 1, शिवाजी नगर।',
+      },
+      {
+        label: '💧 पानी का रिसाव',
+        text: 'मुख्य सड़क पर पीने के पानी की पाइपलाइन फूट गई है और पानी बह रहा है। बस स्टैंड के सामने, वार्ड 4।',
+      },
+      { label: '🛡️ रिश्वत / गोपनीय शिकायत', text: 'रिश्वत या भ्रष्टाचार की गोपनीय शिकायत कैसे दर्ज करें?' },
+      { label: '🔍 स्टेटस जांचें', text: 'मेरी शिकायत का स्टेटस जांचें' },
+    ],
+    recordingText: 'सुन रहा हूँ (हिंदी / मराठी / अंग्रेज़ी)... बोलिए',
+    stopBtn: 'रोकें',
+    micTitle: 'बोलकर शिकायत दर्ज करें (Voice Input)',
+    placeholder: 'अपनी नागरिक समस्या यहाँ लिखें या टोकन डालें (MH-MC-...)...',
+    sendTitle: 'संदेश भेजें',
+    footerLeft: 'आवाज़ + टेक्स्ट सहायक',
+    footerRight: 'नागरिक पुष्टिकरण गेट',
+    sendErrorText: 'क्षमा करें, तकनीकी समस्या के कारण संदेश नहीं भेजा जा सका। कृपया पुनः प्रयास करें।',
+    submitErrorPrefix: 'पंजीकरण त्रुटि',
+    fallbackVoiceSample:
+      'हमारे मोहल्ले में पिछले तीन दिनों से कचरा नहीं उठाया गया है। वार्ड क्र. २, क्रांति चौक।',
+    defaultAffectedPopulation: 'क्षेत्र के निवासी',
+  },
+};
 
 export default function AiChatbot({
   isInline = false,
@@ -88,29 +381,21 @@ export default function AiChatbot({
   isInline?: boolean;
   onClose?: () => void;
 }) {
-  const router = useRouter();
   const { user } = useAuth();
+  const { lang } = useI18n();
+  const copy = CHAT_COPY[lang] || CHAT_COPY.en;
 
-  // Chat States
-  const [messages, setMessages] = useState<Message[]>([
+  const [messages, setMessages] = useState<Message[]>(() => [
     {
       id: 'welcome-msg',
       role: 'assistant',
-      content:
-        'नमस्कार! मी **जनसहाय्यक AI सहाय्यक** आहे. 🏛️\n\nआपण आपल्या वॉर्ड किंवा परिसरातील कोणतीही नागरी समस्या (कचरा, पाणीपुरवठा, खड्डे, पथदिवे, गटार) **मराठी, हिंदी किंवा इंग्रजीत** बोलून किंवा टाईप करून सांगू शकता.\n\nमी त्वरित आपले अधिकृत निवेदन तयार करून देईन. खालील पर्यायांमधून निवडा किंवा आपली समस्या सांगा:',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      quickReplies: [
-        '🏛️ ही वेबसाईट काय आहे?',
-        '🤖 Agent 2 व 3 काय काम करतात?',
-        '🗑️ कचरा उचलला नाही',
-        '💧 पाण्याची गळती',
-        '🔍 तक्रार स्टेटस तपासा',
-      ],
+      content: (CHAT_COPY[lang] || CHAT_COPY.en).welcomeContent,
+      timestamp: '',
+      quickReplies: (CHAT_COPY[lang] || CHAT_COPY.en).welcomeQuickReplies,
     },
   ]);
 
   const [inputText, setInputText] = useState('');
-  const [language, setLanguage] = useState<'mr' | 'hi' | 'en'>('mr');
   const [isRecording, setIsRecording] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
@@ -126,17 +411,34 @@ export default function AiChatbot({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
 
+  // Keep welcome message synchronized with website language without wiping conversation history
+  useEffect(() => {
+    const activeCopy = CHAT_COPY[lang] || CHAT_COPY.en;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === 'welcome-msg'
+          ? {
+              ...m,
+              content: activeCopy.welcomeContent,
+              quickReplies: activeCopy.welcomeQuickReplies,
+              timestamp: m.timestamp || nowTime,
+            }
+          : m
+      )
+    );
+  }, [lang]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, editingDraftId]);
+  }, [messages, editingDraftId, isSending]);
 
-  // Web Speech API Voice Dictation
   const toggleRecording = () => {
     if (isRecording) {
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
-        } catch (e) {}
+        } catch {}
       }
       setIsRecording(false);
       return;
@@ -152,7 +454,7 @@ export default function AiChatbot({
         const recognition = new SpeechRecognition();
         recognition.continuous = false;
         recognition.interimResults = true;
-        recognition.lang = language === 'mr' ? 'mr-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+        recognition.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
 
         recognition.onstart = () => setIsRecording(true);
         recognition.onresult = (event: any) => {
@@ -172,36 +474,27 @@ export default function AiChatbot({
       }
     }
 
-    // Fallback simulation if microphone permission not granted
+    // Simulated dictation fallback if microphone permission is unavailable
     setIsRecording(true);
     setTimeout(() => {
-      const sample =
-        language === 'hi'
-          ? 'हमारे मोहल्ले में पिछले तीन दिनों से कचरा नहीं उठाया गया है। प्रभाग क्र. २, क्रांति चौक।'
-          : language === 'en'
-          ? 'Garbage has not been collected from our lane for 3 days. Near Shivaji Nagar, Ward 1.'
-          : 'आमच्या गल्लीमध्ये ३ दिवसांपासून कचरा साचला असून घंटागाडी आलेली नाही. प्रभाग क्र. १, शिवाजी नगर.';
-      setInputText(sample);
+      setInputText(copy.fallbackVoiceSample);
       setIsRecording(false);
-    }, 2000);
+    }, 1500);
   };
 
-  // Text-to-Speech function
   const speakText = (text: string) => {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
     try {
       window.speechSynthesis.cancel();
-      // Strip markdown asterisks
       const clean = text.replace(/[*#`_]/g, '');
       const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.lang = language === 'mr' ? 'mr-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+      utterance.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
       window.speechSynthesis.speak(utterance);
     } catch (e) {
       console.warn('TTS error:', e);
     }
   };
 
-  // Send Message to Chatbot
   const handleSendMessage = async (textToSend?: string) => {
     const raw = (textToSend || inputText).trim();
     if (!raw || isSending) return;
@@ -228,13 +521,14 @@ export default function AiChatbot({
         body: JSON.stringify({
           message: raw,
           conversationHistory: history,
-          language,
+          language: lang,
+          strictLanguage: true,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to process message');
+        throw new Error(data.error || copy.sendErrorText);
       }
 
       const botMessage: Message = {
@@ -252,13 +546,13 @@ export default function AiChatbot({
       if (ttsEnabled) {
         speakText(data.reply);
       }
-    } catch (err: any) {
+    } catch {
       setMessages((prev) => [
         ...prev,
         {
           id: `bot-err-${Date.now()}`,
           role: 'assistant',
-          content: 'माफ करा, तांत्रिक अडचणीमुळे संदेश पाठवता आला नाही. कृपया पुन्हा प्रयत्न करा.',
+          content: copy.sendErrorText,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -267,7 +561,6 @@ export default function AiChatbot({
     }
   };
 
-  // Confirm & Register Grievance Gate (Step 5 in Conversational Intake)
   const handleConfirmRegistration = async (messageId: string, draft: StructuredDraft) => {
     setIsSubmittingTicket(true);
     try {
@@ -284,20 +577,19 @@ export default function AiChatbot({
           confirmedUrgency: editedUrgency || draft.urgency,
           confirmedDepartmentId: draft.department_id,
           originalText: draft.raw_text,
-          language: draft.language || language,
-          affectedPopulation: 'Ward residents',
+          language: lang,
+          affectedPopulation: copy.defaultAffectedPopulation,
           aiExtractedJson: draft,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to register grievance');
+        throw new Error(data.error || copy.sendErrorText);
       }
 
       const complaint = data.complaint;
 
-      // Update message with confirmed state
       setMessages((prev) =>
         prev.map((msg) => {
           if (msg.id === messageId) {
@@ -319,7 +611,7 @@ export default function AiChatbot({
 
       setEditingDraftId(null);
     } catch (e: any) {
-      alert(`Submission error: ${e.message}`);
+      alert(`${copy.submitErrorPrefix}: ${e.message}`);
     } finally {
       setIsSubmittingTicket(false);
     }
@@ -333,78 +625,65 @@ export default function AiChatbot({
 
   return (
     <div
-      className={`flex flex-col bg-white overflow-hidden ${
+      className={`flex flex-col bg-surface overflow-hidden ${
         isInline
-          ? 'h-[750px] rounded-2xl border border-slate-200 shadow-sm'
-          : 'h-[620px] w-full sm:w-[440px] rounded-2xl border border-slate-300 shadow-2xl ring-1 ring-slate-900/10'
+          ? 'h-[720px] rounded-2xl border border-line shadow-sm'
+          : 'h-[580px] max-h-[calc(100dvh-7rem)] w-full sm:w-[430px] rounded-2xl border border-line shadow-2xl ring-1 ring-ink/10'
       }`}
     >
-      {/* Chatbot Header */}
-      <div className="bg-gradient-to-r from-orange-600 via-orange-700 to-amber-600 text-white px-4 py-3 flex items-center justify-between shrink-0 shadow-xs">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-white/15 backdrop-blur-xs border border-white/20 flex items-center justify-center font-bold text-lg shadow-2xs">
+      {/* Institutional Chatbot Header */}
+      <div className="bg-night text-white px-4 py-3 flex items-center justify-between shrink-0 border-b-2 border-accent">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-brand border border-accent/60 flex items-center justify-center shrink-0">
             <Bot className="w-5 h-5 text-white" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-sm tracking-tight">JanSahayak AI</span>
-              <span className="text-[10px] bg-white/20 text-white px-1.5 py-0.2 rounded font-semibold">
+              <span className="font-display font-bold text-sm tracking-tight text-white truncate">
+                JanSahayak AI
+              </span>
+              <span className="text-[10px] bg-brand text-white border border-brand-400/50 px-1.5 py-0.5 rounded font-semibold">
                 Mitra
               </span>
             </div>
-            <p className="text-[11px] text-orange-100 flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Multimodal Civic Assistant • संभाषण सहाय्यक
+            <p className="text-[11px] text-white/75 flex items-center gap-1.5 truncate">
+              <span className="w-1.5 h-1.5 rounded-full bg-ok shrink-0" />
+              <span className="truncate">{copy.subtitle}</span>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {/* Language Selector */}
-          <div className="flex bg-black/20 rounded-lg p-0.5 text-[11px] font-semibold border border-white/20">
-            <button
-              onClick={() => setLanguage('mr')}
-              className={`px-1.5 py-0.5 rounded transition ${
-                language === 'mr' ? 'bg-white text-orange-700 shadow-xs' : 'text-orange-100 hover:text-white'
-              }`}
-            >
-              मराठी
-            </button>
-            <button
-              onClick={() => setLanguage('hi')}
-              className={`px-1.5 py-0.5 rounded transition ${
-                language === 'hi' ? 'bg-white text-orange-700 shadow-xs' : 'text-orange-100 hover:text-white'
-              }`}
-            >
-              हिंदी
-            </button>
-            <button
-              onClick={() => setLanguage('en')}
-              className={`px-1.5 py-0.5 rounded transition ${
-                language === 'en' ? 'bg-white text-orange-700 shadow-xs' : 'text-orange-100 hover:text-white'
-              }`}
-            >
-              EN
-            </button>
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Read-only indicator synced to active website language */}
+          <span
+            className="px-2 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-semibold text-accent-50"
+            title="Synced with website language"
+          >
+            {copy.langBadge}
+          </span>
 
           {/* TTS Audio Toggle */}
           <button
+            type="button"
             onClick={() => setTtsEnabled(!ttsEnabled)}
-            className={`p-1.5 rounded-lg border transition ${
-              ttsEnabled ? 'bg-white text-orange-600 border-white' : 'bg-black/20 text-white/80 border-white/20 hover:bg-black/30'
+            className={`p-1.5 rounded-lg border transition cursor-pointer ${
+              ttsEnabled
+                ? 'bg-accent text-[#2B1B03] border-accent'
+                : 'bg-white/10 text-white/80 border-white/15 hover:bg-white/20'
             }`}
-            title={ttsEnabled ? 'Mute AI voice' : 'Enable AI voice speech'}
+            title={ttsEnabled ? copy.muteTitle : copy.unmuteTitle}
           >
             {ttsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
 
-          {/* Close button if floating modal */}
+          {/* Close button for floating drawer */}
           {!isInline && onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg bg-black/20 text-white hover:bg-black/40 transition border border-white/20 ml-1"
-              title="Close Chat"
+              className="p-1.5 rounded-lg bg-white/10 text-white hover:bg-white/20 transition border border-white/15 cursor-pointer"
+              title={copy.closeTitle}
+              aria-label={copy.closeTitle}
             >
               <X className="w-4 h-4" />
             </button>
@@ -413,141 +692,151 @@ export default function AiChatbot({
       </div>
 
       {/* Messages Scroll Area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50 text-xs">
+      <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-paper/55 text-xs">
         {messages.map((msg) => (
           <div
             key={msg.id}
             className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
           >
             <div
-              className={`max-w-[90%] sm:max-w-[85%] rounded-2xl p-3.5 shadow-2xs space-y-2.5 ${
+              className={`max-w-[90%] sm:max-w-[85%] rounded-2xl p-3.5 space-y-2.5 shadow-sm ${
                 msg.role === 'user'
-                  ? 'bg-orange-600 text-white rounded-br-xs'
-                  : 'bg-white border border-slate-200 text-slate-800 rounded-bl-xs'
+                  ? 'bg-brand text-white rounded-br-sm'
+                  : 'bg-surface border border-line text-ink rounded-bl-sm'
               }`}
             >
               {/* Message Header */}
-              <div className="flex items-center justify-between gap-3 text-[10px] opacity-75 border-b border-black/10 pb-1.5">
-                <span className="font-bold flex items-center gap-1">
+              <div
+                className={`flex items-center justify-between gap-3 text-[10px] pb-1.5 border-b ${
+                  msg.role === 'user'
+                    ? 'text-white/80 border-white/15'
+                    : 'text-muted border-line'
+                }`}
+              >
+                <span className="font-semibold flex items-center gap-1.5">
                   {msg.role === 'user' ? (
                     <>
                       <User className="w-3 h-3" />
-                      <span>नागरिक (You)</span>
+                      <span>{copy.senderUser}</span>
                     </>
                   ) : (
                     <>
-                      <Bot className="w-3 h-3 text-orange-600" />
-                      <span>JanSahayak AI</span>
+                      <Bot className="w-3 h-3 text-brand" />
+                      <span className="text-ink">{copy.senderAi}</span>
                     </>
                   )}
                 </span>
-                <span>{msg.timestamp}</span>
+                {msg.timestamp && <span>{msg.timestamp}</span>}
               </div>
 
-              {/* Message Text with bold/newlines rendered cleanly */}
-              <div className="whitespace-pre-wrap leading-relaxed text-xs">
+              {/* Message Body */}
+              <div className="whitespace-pre-wrap leading-relaxed text-[12.5px]">
                 {msg.content}
               </div>
 
-              {/* Tracked Grievance Card inside chat */}
+              {/* Tracked Grievance Card */}
               {msg.trackedComplaint && (
-                <div className="mt-3 p-3 rounded-xl bg-orange-50 border border-orange-200 space-y-2 text-slate-900">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-orange-900">
-                      टोकन: {msg.trackedComplaint.complaint_id}
+                <div className="mt-3 p-3 rounded-xl bg-accent-50 border border-accent/30 space-y-2 text-ink">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-xs text-ink">
+                      {copy.tokenPrefix}: {msg.trackedComplaint.complaint_id}
                     </span>
-                    <span className="text-[10px] px-2 py-0.5 rounded font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                    <span className="text-[10px] px-2 py-0.5 rounded font-bold bg-surface text-accent-600 border border-accent/30">
                       {msg.trackedComplaint.status}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-600 space-y-0.5">
-                    <div>🏛️ विभाग: {msg.trackedComplaint.department}</div>
-                    <div>📍 ठिकाण: {msg.trackedComplaint.location}</div>
+                  <div className="text-[11px] text-muted space-y-0.5">
+                    <div>
+                      {copy.departmentLabel}: <span className="text-ink font-medium">{msg.trackedComplaint.department}</span>
+                    </div>
+                    <div>
+                      {copy.locationLabel}: <span className="text-ink font-medium">{msg.trackedComplaint.location}</span>
+                    </div>
                   </div>
-                  <div className="pt-2 border-t border-orange-200/60 flex items-center gap-2">
+                  <div className="pt-2 border-t border-accent/20 flex items-center gap-2">
                     <Link
                       href={`/citizen/complaints/${msg.trackedComplaint.complaint_id}`}
-                      className="flex-1 text-center py-1.5 px-3 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] flex items-center justify-center gap-1 transition"
+                      className="flex-1 text-center py-1.5 px-3 rounded-lg bg-brand hover:bg-brand-600 text-white font-semibold text-[11px] flex items-center justify-center gap-1 transition"
                     >
-                      <span>लाइव्ह ट्रॅक करा</span>
+                      <span>{copy.liveTrackBtn}</span>
                       <ExternalLink className="w-3 h-3" />
                     </Link>
                   </div>
                 </div>
               )}
 
-              {/* Citizen Confirmation Gate (Interactive Draft Card) */}
+              {/* Citizen Confirmation Gate Card */}
               {msg.structuredDraft && (
-                <div className="mt-3 p-3.5 rounded-xl bg-gradient-to-b from-orange-50 to-amber-50 border-2 border-orange-300 space-y-3 text-slate-900 shadow-sm">
-                  <div className="flex items-center justify-between border-b border-orange-200 pb-2">
-                    <div className="flex items-center gap-1.5 text-orange-950 font-bold text-xs">
-                      <Shield className="w-4 h-4 text-orange-600" />
-                      <span>नागरिक सत्यापन कार्ड (Confirmation Gate)</span>
+                <div className="mt-3 p-3.5 rounded-xl bg-paper-2 border border-line space-y-3 text-ink shadow-xs">
+                  <div className="flex items-center justify-between gap-2 border-b border-line pb-2">
+                    <div className="flex items-center gap-1.5 text-ink font-bold text-xs">
+                      <Shield className="w-4 h-4 text-brand shrink-0" />
+                      <span>{copy.confirmationTitle}</span>
                     </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-orange-600 text-white font-bold">
-                      Pending Citizen Approval
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent-50 text-accent-600 border border-accent/30 font-semibold shrink-0">
+                      {copy.pendingApproval}
                     </span>
                   </div>
 
                   {editingDraftId !== msg.id ? (
-                    /* Read-Only Summary of AI Extraction */
                     <div className="space-y-2 text-[11px]">
                       <div className="grid grid-cols-2 gap-2">
-                        <div className="p-2 rounded-lg bg-white border border-orange-200">
-                          <span className="text-[10px] text-slate-500 block">जबाबदार विभाग:</span>
-                          <span className="font-bold text-slate-900">
+                        <div className="p-2 rounded-lg bg-surface border border-line">
+                          <span className="text-[10px] text-muted block">{copy.responsibleDept}</span>
+                          <span className="font-semibold text-ink">
                             {msg.structuredDraft.department_name}
                           </span>
                         </div>
-                        <div className="p-2 rounded-lg bg-white border border-orange-200">
-                          <span className="text-[10px] text-slate-500 block">तक्रार प्रकार:</span>
-                          <span className="font-bold text-slate-900">
+                        <div className="p-2 rounded-lg bg-surface border border-line">
+                          <span className="text-[10px] text-muted block">{copy.categoryLabel}</span>
+                          <span className="font-semibold text-ink">
                             {msg.structuredDraft.category}
                           </span>
                         </div>
                       </div>
 
-                      <div className="p-2 rounded-lg bg-white border border-orange-200">
-                        <span className="text-[10px] text-slate-500 block">तक्रार स्थळ / पत्ता:</span>
-                        <span className="font-medium text-slate-900 flex items-center gap-1">
-                          <MapPin className="w-3 h-3 text-orange-600 shrink-0" />
+                      <div className="p-2 rounded-lg bg-surface border border-line">
+                        <span className="text-[10px] text-muted block">{copy.locationAddressLabel}</span>
+                        <span className="font-medium text-ink flex items-center gap-1 mt-0.5">
+                          <MapPin className="w-3 h-3 text-brand shrink-0" />
                           {msg.structuredDraft.location_text}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between p-2 rounded-lg bg-white border border-orange-200">
+                      <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
                         <div>
-                          <span className="text-[10px] text-slate-500 block">तातडी / Urgency:</span>
+                          <span className="text-[10px] text-muted block">{copy.urgencyLabel}</span>
                           <span
-                            className={`font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                            className={`font-bold px-1.5 py-0.5 rounded text-[10px] inline-block mt-0.5 ${
                               msg.structuredDraft.urgency === 'EMERGENCY'
-                                ? 'bg-red-100 text-red-800'
+                                ? 'bg-danger-50 text-danger'
                                 : msg.structuredDraft.urgency === 'HIGH'
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-blue-100 text-blue-900'
+                                ? 'bg-accent-50 text-accent-600'
+                                : 'bg-brand-50 text-brand'
                             }`}
                           >
-                            {msg.structuredDraft.urgency}
+                            {copy.urgencyOptions[msg.structuredDraft.urgency] || msg.structuredDraft.urgency}
                           </span>
                         </div>
                         <div className="text-right">
-                          <span className="text-[10px] text-slate-500 block">अपेक्षित SLA:</span>
-                          <span className="font-bold text-slate-900 flex items-center gap-1 justify-end">
-                            <Clock className="w-3 h-3 text-slate-500" />
-                            {msg.structuredDraft.sla_days} दिवस ({msg.structuredDraft.sla_hours} तास)
+                          <span className="text-[10px] text-muted block">{copy.expectedSlaLabel}</span>
+                          <span className="font-semibold text-ink flex items-center gap-1 justify-end mt-0.5">
+                            <Clock className="w-3 h-3 text-muted" />
+                            {msg.structuredDraft.sla_days} {copy.daysUnit} ({msg.structuredDraft.sla_hours} {copy.hoursUnit})
                           </span>
                         </div>
                       </div>
 
                       {msg.structuredDraft.missing_details?.length > 0 && (
-                        <div className="p-2 rounded-lg bg-amber-100/70 border border-amber-300 text-amber-950 text-[10px] flex items-start gap-1.5">
-                          <Info className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
-                          <span>सुचवलेली माहिती: {msg.structuredDraft.missing_details.join(', ')}</span>
+                        <div className="p-2 rounded-lg bg-accent-50 border border-accent/30 text-ink text-[10px] flex items-start gap-1.5">
+                          <Info className="w-3.5 h-3.5 text-accent-600 shrink-0 mt-0.5" />
+                          <span>
+                            {copy.suggestedInfoLabel}: {msg.structuredDraft.missing_details.join(', ')}
+                          </span>
                         </div>
                       )}
 
-                      {/* Action buttons */}
-                      <div className="pt-2 flex items-center gap-2">
+                      <div className="pt-1 flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
@@ -556,59 +845,58 @@ export default function AiChatbot({
                             setEditedDescription(msg.structuredDraft?.description || '');
                             setEditedUrgency(msg.structuredDraft?.urgency || 'MEDIUM');
                           }}
-                          className="py-2 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] transition"
+                          className="py-2 px-3 rounded-xl bg-surface hover:bg-paper border border-line text-ink font-semibold text-[11px] transition cursor-pointer"
                         >
-                          बदला (Edit)
+                          {copy.editBtn}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleConfirmRegistration(msg.id, msg.structuredDraft!)}
                           disabled={isSubmittingTicket}
-                          className="flex-1 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                          className="flex-1 py-2 px-4 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
                         >
                           {isSubmittingTicket ? (
-                            'नोंदणी सुरू आहे...'
+                            copy.submittingBtn
                           ) : (
                             <>
                               <CheckCircle2 className="w-4 h-4" />
-                              <span>तक्रार दाखल करा • Confirm & Register</span>
+                              <span>{copy.confirmBtn}</span>
                             </>
                           )}
                         </button>
                       </div>
                     </div>
                   ) : (
-                    /* Inline Edit Mode */
                     <div className="space-y-2 text-[11px]">
                       <div>
-                        <label className="font-bold text-slate-700 block mb-0.5">स्थळ / Location:</label>
+                        <label className="font-semibold text-ink block mb-0.5">{copy.editLocationLabel}</label>
                         <input
                           type="text"
                           value={editedLocation}
                           onChange={(e) => setEditedLocation(e.target.value)}
-                          className="w-full text-xs p-2 rounded-lg bg-white border border-slate-300 focus:outline-none focus:ring-1 focus:ring-orange-500"
+                          className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
                         />
                       </div>
                       <div>
-                        <label className="font-bold text-slate-700 block mb-0.5">वर्णन / Description:</label>
+                        <label className="font-semibold text-ink block mb-0.5">{copy.editDescriptionLabel}</label>
                         <textarea
                           rows={2}
                           value={editedDescription}
                           onChange={(e) => setEditedDescription(e.target.value)}
-                          className="w-full text-xs p-2 rounded-lg bg-white border border-slate-300 focus:outline-none focus:ring-1 focus:ring-orange-500"
+                          className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
                         />
                       </div>
                       <div>
-                        <label className="font-bold text-slate-700 block mb-0.5">तातडी पातळी / Urgency:</label>
+                        <label className="font-semibold text-ink block mb-0.5">{copy.editUrgencyLabel}</label>
                         <select
                           value={editedUrgency}
                           onChange={(e) => setEditedUrgency(e.target.value)}
-                          className="w-full text-xs p-2 rounded-lg bg-white border border-slate-300"
+                          className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
                         >
-                          <option value="LOW">Low (कमी)</option>
-                          <option value="MEDIUM">Medium (मध्यम)</option>
-                          <option value="HIGH">High (उच्च)</option>
-                          <option value="EMERGENCY">Emergency (अतितातडीचे)</option>
+                          <option value="LOW">{copy.urgencyOptions.LOW}</option>
+                          <option value="MEDIUM">{copy.urgencyOptions.MEDIUM}</option>
+                          <option value="HIGH">{copy.urgencyOptions.HIGH}</option>
+                          <option value="EMERGENCY">{copy.urgencyOptions.EMERGENCY}</option>
                         </select>
                       </div>
 
@@ -616,23 +904,25 @@ export default function AiChatbot({
                         <button
                           type="button"
                           onClick={() => setEditingDraftId(null)}
-                          className="py-1.5 px-3 rounded-lg bg-slate-200 text-slate-700 font-bold text-[11px]"
+                          className="py-1.5 px-3 rounded-lg bg-paper border border-line text-ink font-semibold text-[11px] cursor-pointer"
                         >
-                          रद्द करा
+                          {copy.cancelBtn}
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleConfirmRegistration(msg.id, {
-                            ...msg.structuredDraft!,
-                            location_text: editedLocation,
-                            description: editedDescription,
-                            urgency: editedUrgency as any,
-                          })}
+                          onClick={() =>
+                            handleConfirmRegistration(msg.id, {
+                              ...msg.structuredDraft!,
+                              location_text: editedLocation,
+                              description: editedDescription,
+                              urgency: editedUrgency as any,
+                            })
+                          }
                           disabled={isSubmittingTicket}
-                          className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm flex items-center justify-center gap-1 transition"
+                          className="flex-1 py-1.5 px-3 rounded-lg bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1 transition cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>सेव्ह करा व दाखल करा</span>
+                          <span>{copy.saveAndSubmitBtn}</span>
                         </button>
                       </div>
                     </div>
@@ -642,68 +932,77 @@ export default function AiChatbot({
 
               {/* Confirmed Official Ticket Success Card */}
               {msg.confirmedTicket && (
-                <div className="mt-3 p-3.5 rounded-xl bg-emerald-50 border-2 border-emerald-300 space-y-2.5 text-slate-900 shadow-sm">
-                  <div className="flex items-center gap-2 text-emerald-900 font-bold text-xs">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>तक्रार यशस्वीरित्या नोंदवली गेली! (Grievance Registered)</span>
+                <div className="mt-3 p-3.5 rounded-xl bg-ok-50 border border-ok/40 space-y-2.5 text-ink shadow-xs">
+                  <div className="flex items-center gap-2 text-ok font-bold text-xs">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{copy.registeredTitle}</span>
                   </div>
 
-                  <div className="p-2.5 rounded-xl bg-white border border-emerald-200 flex items-center justify-between">
+                  <div className="p-2.5 rounded-xl bg-surface border border-ok/30 flex items-center justify-between gap-2">
                     <div>
-                      <span className="text-[10px] text-slate-500 block">अधिकृत ट्रॅकिंग टोकन:</span>
-                      <span className="font-mono font-extrabold text-sm text-emerald-950">
+                      <span className="text-[10px] text-muted block">{copy.officialTokenLabel}</span>
+                      <span className="font-mono font-bold text-sm text-ink">
                         {msg.confirmedTicket.complaint_id}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => copyToClipboard(msg.confirmedTicket!.complaint_id)}
-                      className="p-1.5 rounded-lg hover:bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs flex items-center gap-1 transition"
-                      title="Copy Token"
+                      className="p-1.5 rounded-lg hover:bg-ok-50 text-ok border border-ok/30 text-xs flex items-center gap-1 transition cursor-pointer"
+                      title={copy.copyLabel}
                     >
                       {copiedToken === msg.confirmedTicket.complaint_id ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <Check className="w-3.5 h-3.5 text-ok" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
-                      <span>{copiedToken === msg.confirmedTicket.complaint_id ? 'कॉपी झाले!' : 'कॉपी'}</span>
+                      <span>
+                        {copiedToken === msg.confirmedTicket.complaint_id ? copy.copiedLabel : copy.copyLabel}
+                      </span>
                     </button>
                   </div>
 
-                  <div className="text-[11px] text-slate-600 space-y-0.5">
-                    <div>🏛️ विभाग: {msg.confirmedTicket.department}</div>
-                    <div>⏱️ अपेक्षित निवारण कालावधी: {msg.confirmedTicket.sla_hours} तास</div>
+                  <div className="text-[11px] text-muted space-y-0.5">
+                    <div>
+                      {copy.deptRowPrefix}: <span className="text-ink font-medium">{msg.confirmedTicket.department}</span>
+                    </div>
+                    <div>
+                      {copy.slaRowPrefix}:{' '}
+                      <span className="text-ink font-medium">
+                        {msg.confirmedTicket.sla_hours} {copy.hoursUnit}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="pt-2 border-t border-emerald-200 flex items-center gap-2">
+                  <div className="pt-2 border-t border-ok/20 flex items-center gap-2">
                     <Link
                       href={`/citizen/complaints/${msg.confirmedTicket.complaint_id}`}
-                      className="flex-1 text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-xs transition"
+                      className="flex-1 text-center py-2 px-3 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 shadow-xs transition"
                     >
-                      <span>लाइव्ह ट्रॅकिंग पहा</span>
+                      <span>{copy.liveTrackingBtn}</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </Link>
                     <Link
                       href={`/citizen/complaints/${msg.confirmedTicket.complaint_id}/trace`}
-                      className="py-2 px-3 rounded-xl bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-[11px] flex items-center gap-1 transition"
+                      className="py-2 px-3 rounded-xl bg-surface hover:bg-paper border border-ok/40 text-ink font-semibold text-[11px] flex items-center gap-1 transition"
                     >
-                      <span>AI ट्रेस</span>
+                      <span>{copy.aiTraceBtn}</span>
                     </Link>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Quick replies chips */}
+            {/* Quick Reply Chips */}
             {msg.quickReplies && msg.quickReplies.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-2 ml-1 max-w-[85%]">
+              <div className="flex flex-wrap gap-1.5 mt-2 ml-1 max-w-[90%]">
                 {msg.quickReplies.map((qr, idx) => (
                   <button
                     key={idx}
                     type="button"
                     onClick={() => handleSendMessage(qr)}
                     disabled={isSending}
-                    className="text-[10px] px-2.5 py-1 rounded-full bg-white hover:bg-orange-50 text-slate-700 hover:text-orange-700 border border-slate-200 hover:border-orange-300 font-medium transition shadow-2xs cursor-pointer"
+                    className="text-[11px] px-2.5 py-1 rounded-full bg-surface hover:bg-brand-50 text-ink hover:text-brand border border-line hover:border-brand-400 font-medium transition shadow-2xs cursor-pointer"
                   >
                     {qr}
                   </button>
@@ -713,10 +1012,15 @@ export default function AiChatbot({
           </div>
         ))}
 
+        {/* Clean Typing Indicator */}
         {isSending && (
-          <div className="flex items-center gap-2 p-3 bg-white rounded-2xl border border-slate-200 text-slate-500 text-xs w-fit shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-orange-600 animate-ping" />
-            <span>JanSahayak AI विचार करत आहे व तपशील काढत आहे...</span>
+          <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-surface rounded-2xl rounded-bl-sm border border-line text-muted text-xs w-fit shadow-xs">
+            <span className="inline-flex items-center gap-1" aria-hidden="true">
+              <span className="w-1.5 h-1.5 rounded-full bg-brand animate-bounce [animation-delay:-0.2s]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-brand animate-bounce [animation-delay:-0.1s]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-brand animate-bounce" />
+            </span>
+            <span>{copy.thinkingText}</span>
           </div>
         )}
 
@@ -724,34 +1028,35 @@ export default function AiChatbot({
       </div>
 
       {/* Suggested Input Chips Bar */}
-      <div className="px-3 py-1.5 bg-slate-100 border-t border-slate-200 overflow-x-auto flex items-center gap-1.5 text-[11px] shrink-0 no-scrollbar">
-        <span className="text-[10px] font-bold text-slate-500 shrink-0">उदाहरणे:</span>
-        {SAMPLE_QUICK_CHIPS.map((chip, idx) => (
+      <div className="px-3 py-2 bg-paper-2 border-t border-line overflow-x-auto flex items-center gap-1.5 text-[11px] shrink-0">
+        <span className="text-[10px] font-bold text-muted shrink-0">{copy.examplesLabel}</span>
+        {copy.chips.map((chip, idx) => (
           <button
             key={idx}
             type="button"
             onClick={() => handleSendMessage(chip.text)}
             disabled={isSending}
-            className="shrink-0 px-2 py-1 rounded-md bg-white hover:bg-orange-50 text-slate-700 hover:text-orange-700 border border-slate-200 text-[10px] font-medium transition whitespace-nowrap cursor-pointer shadow-2xs"
+            className="shrink-0 px-2.5 py-1 rounded-lg bg-surface hover:bg-brand-50 text-ink hover:text-brand border border-line text-[10.5px] font-medium transition whitespace-nowrap cursor-pointer"
           >
             {chip.label}
           </button>
         ))}
       </div>
 
-      {/* Input Box & Mic Controls */}
-      <div className="p-3 bg-white border-t border-slate-200 shrink-0 space-y-2">
+      {/* Input Box & Voice Controls */}
+      <div className="p-3 bg-surface border-t border-line shrink-0 space-y-2">
         {isRecording && (
-          <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs animate-pulse">
+          <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-danger-50 border border-danger/30 text-danger text-xs">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-red-600 animate-ping" />
-              <span className="font-semibold">ध्वनी रेकॉर्ड होत आहे (मराठी/हिंदी/इंग्रजी)... बोला</span>
+              <span className="w-2 h-2 rounded-full bg-danger animate-pulse" />
+              <span className="font-semibold">{copy.recordingText}</span>
             </div>
             <button
+              type="button"
               onClick={toggleRecording}
-              className="text-[10px] font-bold underline text-red-800"
+              className="text-[10px] font-bold underline text-danger cursor-pointer"
             >
-              थांबवा (Stop)
+              {copy.stopBtn}
             </button>
           </div>
         )}
@@ -763,50 +1068,43 @@ export default function AiChatbot({
           }}
           className="flex items-center gap-2"
         >
-          {/* Mic Button */}
           <button
             type="button"
             onClick={toggleRecording}
             className={`p-2.5 rounded-xl border transition flex items-center justify-center cursor-pointer ${
               isRecording
-                ? 'bg-red-600 text-white border-red-700 animate-bounce'
-                : 'bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-600 border-slate-300'
+                ? 'bg-danger text-white border-danger'
+                : 'bg-paper-2 hover:bg-brand-50 text-ink hover:text-brand border-line'
             }`}
-            title="बोलून तक्रार सांगा (Voice Dictation - Marathi / Hindi / English)"
+            title={copy.micTitle}
+            aria-label={copy.micTitle}
           >
             {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           </button>
 
-          {/* Text Input */}
           <input
             type="text"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder={
-              language === 'hi'
-                ? 'अपनी नागरिक समस्या यहाँ लिखें या माइक दबाएं...'
-                : language === 'en'
-                ? 'Type or speak your municipal grievance here...'
-                : 'आपली नागरी तक्रार येथे टाईप करा किंवा माइक दाबा...'
-            }
-            className="flex-1 text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 font-medium focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+            placeholder={copy.placeholder}
+            className="flex-1 text-xs bg-paper-2 border border-line rounded-xl px-3 py-2.5 text-ink placeholder:text-muted font-medium focus:bg-surface focus:ring-2 focus:ring-brand focus:border-brand focus:outline-none transition"
             disabled={isSending}
           />
 
-          {/* Send Button */}
           <button
             type="submit"
             disabled={!inputText.trim() || isSending}
-            className="p-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold transition disabled:opacity-40 disabled:cursor-not-allowed shadow-xs cursor-pointer flex items-center justify-center"
-            title="Send Message"
+            className="p-2.5 rounded-xl bg-brand hover:bg-brand-600 text-white font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed shadow-xs cursor-pointer flex items-center justify-center"
+            title={copy.sendTitle}
+            aria-label={copy.sendTitle}
           >
             <Send className="w-4 h-4" />
           </button>
         </form>
 
-        <div className="flex items-center justify-between text-[10px] text-slate-400 px-1">
-          <span>आवाज + मजकूर (Voice & Text Multimodal)</span>
-          <span>नागरी पुष्टीकरण (Citizen Confirmation Gate)</span>
+        <div className="flex items-center justify-between text-[10px] text-muted px-1">
+          <span>{copy.footerLeft}</span>
+          <span>{copy.footerRight}</span>
         </div>
       </div>
     </div>

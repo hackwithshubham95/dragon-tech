@@ -12,6 +12,7 @@ import { ControlledToolActions, ActionContext } from './tool-actions';
 import { NotificationService } from './notification-service';
 import { AgentToolExecutor } from './agent-tool-executor';
 import { SlaRiskService, SlaRiskAnalysis } from './sla-risk-service';
+import { resolveValidDepartment, resolveValidZoneId } from './fk-resolver';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -121,7 +122,15 @@ export class CaseOrchestrator {
     // Ensure background SLA monitoring is active on server
     SlaRiskService.ensurePeriodicMonitoringStarted();
 
-    // 1. Agent 2: Re-evaluate policy against runtime GrievanceCategoryMaster
+    // Ensure confirmedDepartmentId resolves to a real Prisma Department UUID first
+    const confirmedDeptResolved = confirmedDepartmentId
+      ? await resolveValidDepartment(confirmedDepartmentId, aiExtractedJson?.suggested_department_code)
+      : null;
+    if (confirmedDeptResolved && 'error' in confirmedDeptResolved) {
+      return { success: false, error: confirmedDeptResolved.error, message: 'Invalid department' };
+    }
+
+    // 1. Agent 2: Re-evaluate policy against runtime GrievanceCategoryMaster (preserving confirmed department preference)
     const aiResultMock: AiIntakeResult = {
       category: confirmedCategory,
       subcategory: confirmedSubcategory || '',
@@ -135,7 +144,10 @@ export class CaseOrchestrator {
       confidence: typeof aiExtractedJson?.confidence === 'number' ? aiExtractedJson.confidence : 0.95,
       public_safety_flag: aiExtractedJson?.public_safety_flag || false,
       legal_or_enforcement_flag: aiExtractedJson?.legal_or_enforcement_flag || false,
-      suggested_department_code: (aiExtractedJson?.suggested_department_code as any) || 'SWM',
+      suggested_department_code:
+        (confirmedDeptResolved && !('error' in confirmedDeptResolved) ? (confirmedDeptResolved.code as any) : null) ||
+        (aiExtractedJson?.suggested_department_code as any) ||
+        'SWM',
       provider_mode: aiExtractedJson?.provider_mode || 'MOCK_FALLBACK',
       is_mock: typeof aiExtractedJson?.is_mock === 'boolean' ? aiExtractedJson.is_mock : true,
       model_used: aiExtractedJson?.model_used || 'mock-deterministic-v1',
@@ -144,7 +156,17 @@ export class CaseOrchestrator {
     };
 
     const policyEval = await PolicyService.evaluateFromMaster(aiResultMock);
-    const effectiveDepartmentId = confirmedDepartmentId || policyEval.department_id;
+    const effectiveDeptResult =
+      confirmedDeptResolved && !('error' in confirmedDeptResolved)
+        ? confirmedDeptResolved
+        : await resolveValidDepartment(policyEval.department_id, policyEval.department_code);
+
+    if ('error' in effectiveDeptResult) {
+      return { success: false, error: effectiveDeptResult.error, message: 'Invalid department' };
+    }
+
+    const effectiveDepartmentId = effectiveDeptResult.id;
+    const effectiveZoneId = await resolveValidZoneId(confirmedZoneId || policyEval.zone_id, confirmedLocation);
     const initialStatus = policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED';
 
     // 2. Agent 04: Run server-side Multi-Factor Duplicate Detection BEFORE registering
@@ -172,7 +194,7 @@ export class CaseOrchestrator {
         urgency: confirmedUrgency,
         priority: policyEval.priority,
         departmentId: effectiveDepartmentId,
-        zoneId: confirmedZoneId || policyEval.zone_id,
+        zoneId: effectiveZoneId,
         sensitiveFlag: policyEval.sensitive_case,
         identityProtectionFlag: policyEval.identity_protection_required,
         confidenceScore: aiResultMock.confidence,

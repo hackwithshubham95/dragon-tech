@@ -196,6 +196,36 @@ function getWebsiteKnowledgeResponse(
     /(?:निवारण|तक्रार|कचरा|पाणी|खड्डा|लाईट|वेळ|होते|लागतो|लागतात|how long|sla)/i.test(lower);
 
   if (isAboutSLA) {
+    if (language === 'en') {
+      return {
+        reply:
+          `⏱️ **Maharashtra Citizen Charter — Statutory SLA Deadlines:**\n\n` +
+          `• **Missed Waste Collection:** **24 hours**\n` +
+          `• **Main Drinking Water Pipeline Leak:** **12 hours**\n` +
+          `• **Open Dumping / Illegal Waste:** **36 hours**\n` +
+          `• **Streetlights Not Working:** **48 hours**\n` +
+          `• **Drainage / Sewer Blockage:** **18 to 24 hours**\n` +
+          `• **Road Pothole Repair:** **72 hours**\n` +
+          `• **Exposed Live Wire Hazard:** **4 hours (Emergency)**\n\n` +
+          `⚡ **75% Proactive Rule:** If **75% of the SLA window elapses** without resolution, Agent 05 triggers a **HIGH RISK ALERT** for supervisory intervention.`,
+        quickReplies: ['What do Agent 2 & 3 do?', 'Submit a complaint', 'Contact Helpline'],
+      };
+    }
+    if (language === 'hi') {
+      return {
+        reply:
+          `⏱️ **महाराष्ट्र नागरिक चार्टर — आधिकारिक निवारण समय सीमा (SLAs):**\n\n` +
+          `• **कचरा न उठना (Missed Waste):** **24 घंटे**\n` +
+          `• **मुख्य पेयजल पाइप रिसाव (Main Leak):** **12 घंटे**\n` +
+          `• **खुले में कचरा डालना (Open Dumping):** **36 घंटे**\n` +
+          `• **खराब स्ट्रीटलाइट:** **48 घंटे**\n` +
+          `• **नाली / सीवर जाम:** **18 से 24 घंटे**\n` +
+          `• **सड़क गड्ढा मरम्मत:** **72 घंटे**\n` +
+          `• **खुली बिजली की तार (आपातकाल):** **4 घंटे**\n\n` +
+          `⚡ **75% चेतावनी नियम:** निर्धारित समय का **75% बीतने** से पहले ही सिस्टम **HIGH RISK ALERT** जारी कर वरिष्ठ अधिकारी को सूचित करता है।`,
+        quickReplies: ['Agent 2 और 3 क्या करते हैं?', 'शिकायत दर्ज करें', 'हेल्पलाइन नंबर'],
+      };
+    }
     return {
       reply:
         `⏱️ **महाराष्ट्र नागरी सनद — तक्रार निवारण अधिकृत कालमर्यादा (Charter SLAs):**\n\n` +
@@ -213,11 +243,37 @@ function getWebsiteKnowledgeResponse(
 
   // TOPIC 5: Anti-Corruption / Bribery / Sensitive Whistleblower
   const isAboutCorruption =
-    /(?:लाच|भ्रष्टाचार|गोपनीय|whistleblower|bribe|corruption|identity protection|गोपनीयता|सुरक्षित|पैसे मागितले|हप्ता)/i.test(
+    /(?:लाच|भ्रष्टाचार|गोपनीय|whistleblower|bribe|corruption|identity protection|गोपनीयता|सुरक्षित|पैसे मागितले|हप्ता|रिश्वत|घूस)/i.test(
       lower
     );
 
   if (isAboutCorruption) {
+    if (language === 'en') {
+      return {
+        reply:
+          `🛡️ **Bribery & Vigilance Complaints (Whistleblower Protection Gate):**\n\n` +
+          `If any official or contractor demands a bribe or engages in misconduct:\n` +
+          `1. **Whistleblower Shield:** Your name, phone, and email are automatically masked (` +
+          '`R**** P****`' +
+          `).\n` +
+          `2. **Zero Auto-Close Rule:** AI and junior staff are strictly prohibited from auto-closing sensitive cases.\n` +
+          `3. **Senior Officer Audit:** The ticket goes directly to the **Additional Municipal Commissioner (Senior Officer)** and requires physical verification.`,
+        quickReplies: ['Report a sensitive complaint', 'What do Agent 2 & 3 do?', 'Main portal'],
+      };
+    }
+    if (language === 'hi') {
+      return {
+        reply:
+          `🛡️ **रिश्वत व भ्रष्टाचार की शिकायत (Whistleblower Protection Gate):**\n\n` +
+          `यदि कोई कर्मचारी या अधिकारी रिश्वत मांगता है या अवैध कार्य कर रहा है:\n` +
+          `1. **पहचान सुरक्षा (Whistleblower Shield):** आपका नाम, मोबाइल व ईमेल सुरक्षित रूप से छिपाया जाता है (` +
+          '`R**** P****`' +
+          `)।\n` +
+          `2. **Zero Auto-Close Rule:** AI या निचले स्तर का कोई कर्मचारी इन शिकायतों को अपने आप बंद नहीं कर सकता।\n` +
+          `3. **वरिष्ठ जांच:** मामला सीधे **अतिरिक्त नगर आयुक्त (Senior Officer)** के पास जांच के लिए जाता है।`,
+        quickReplies: ['संवेदनशील शिकायत दर्ज करें', 'Agent 2 और 3 क्या करते हैं?', 'मुख्य पोर्टल'],
+      };
+    }
     return {
       reply:
         `🛡️ **लाचखोरी व भ्रष्टाचाराची तक्रार (Whistleblower Protection Gate):**\n\n` +
@@ -235,6 +291,32 @@ function getWebsiteKnowledgeResponse(
   const isAboutTrace = /(?:trace|ट्रेस|chain of thought|cot|पारदर्शकता|observability|ऑडिट|audit)/i.test(lower);
 
   if (isAboutTrace) {
+    if (language === 'en') {
+      return {
+        reply:
+          `🔍 **Decision Trace & AI Transparency:**\n\n` +
+          `Every ticket in JanSahayak AI maintains a complete **Live Decision Trace**:\n` +
+          `• **AI Confidence Score:** Extraction certainty score (e.g., 0.94).\n` +
+          `• **Policy Rule Applied:** Exact statutory category rule from the 30-category master.\n` +
+          `• **RAG Case Memory:** Top 3 matching historical precedents from 800 archive records.\n` +
+          `• **Field Inspection Log:** Verified officer inspection notes and cost estimates.\n\n` +
+          `👉 Open the **[Live Trace Hub (/trace)](/trace)** anytime to inspect full audit trails.`,
+        quickReplies: ['Open Live Trace Hub', 'What do Agent 2 & 3 do?', 'Submit a complaint'],
+      };
+    }
+    if (language === 'hi') {
+      return {
+        reply:
+          `🔍 **डिसीजन ट्रेस व AI पारदर्शिता:**\n\n` +
+          `जनसहायक AI में हर शिकायत का एक **लाइव डिसीजन ट्रेस** बनता है:\n` +
+          `• **AI Confidence Score:** सटीकता स्कोर (जैसे 0.94)।\n` +
+          `• **Policy Rule:** 30 आधिकारिक नियमों में से लागू नियम व SLA।\n` +
+          `• **RAG Memory:** 800 पुराने मामलों में से खोजे गए Top 3 मिलते-जुलते मामले।\n` +
+          `• **Field Inspection Log:** इंजीनियर की स्थल निरीक्षण व लागत रिपोर्ट।\n\n` +
+          `👉 आप **[Live Trace Hub (/trace)](/trace)** पर किसी भी शिकायत का पूरा ऑडिट देख सकते हैं।`,
+        quickReplies: ['Live Trace देखें', 'Agent 2 और 3 क्या करते हैं?', 'शिकायत दर्ज करें'],
+      };
+    }
     return {
       reply:
         `🔍 **Decision Trace (पारदर्शक निर्णय माग):**\n\n` +
@@ -252,6 +334,36 @@ function getWebsiteKnowledgeResponse(
   const isAboutContact = /(?:helpline|हेल्पलाइन|संपर्क|contact|phone|toll free|नंबर|कॉल|फोन)/i.test(lower);
 
   if (isAboutContact) {
+    if (language === 'en') {
+      return {
+        reply:
+          `📞 **Municipal 24x7 Helpline & Emergency Desk:**\n\n` +
+          `• **Toll-Free Citizen Helpline:** ` +
+          '`1800-120-8040`' +
+          ` (24x7)\n` +
+          `• **Emergency Water / Sanitation Control Room:** ` +
+          '`0240-2331122`' +
+          `\n` +
+          `• **Civic Disaster Control:** ` +
+          '`1077`',
+        quickReplies: ['Submit a complaint', 'Track my complaint', 'Main portal'],
+      };
+    }
+    if (language === 'hi') {
+      return {
+        reply:
+          `📞 **नगर पालिका 24x7 आपातकालीन हेल्पलाइन:**\n\n` +
+          `• **टोल-फ्री नागरिक हेल्पलाइन:** ` +
+          '`1800-120-8040`' +
+          ` (24 घंटे नि:शुल्क)\n` +
+          `• **आपातकालीन नियंत्रण कक्ष (पानी/कचरा):** ` +
+          '`0240-2331122`' +
+          `\n` +
+          `• **नागरिक आपदा प्रबंधन कक्ष:** ` +
+          '`1077`',
+        quickReplies: ['शिकायत दर्ज करें', 'शिकायत ट्रैक करें', 'मुख्य पोर्टल'],
+      };
+    }
     return {
       reply:
         `📞 **महापालिका २४x७ आपत्कालीन संपर्क व हेल्पलाईन:**\n\n` +
@@ -274,6 +386,30 @@ function getWebsiteKnowledgeResponse(
   const isAboutHackFusion = /(?:hackfusion|hackathon|हॅकाथॉन|problem statement|स्पर्धा)/i.test(lower);
 
   if (isAboutHackFusion) {
+    if (language === 'en') {
+      return {
+        reply:
+          `🏆 **HackFusion 4.0 Architecture Overview:**\n\n` +
+          `JanSahayak AI implements an **Autonomous, Proactive, Multi-Agent Grievance Redressal Ecosystem**:\n` +
+          `• **Runtime Master Policy:** 30 statutory categories enforced dynamically.\n` +
+          `• **Vector RAG Memory:** Top 3 precedents retrieved across 800 archive cases.\n` +
+          `• **Safety & Human Review Gate:** Sensitive or low-confidence cases always require officer verification.\n` +
+          `• **Duplicate Root Clustering & SLA Radar:** Preserves every citizen token and warns before SLA breach.`,
+        quickReplies: ['What do Agent 2 & 3 do?', 'Open Live Trace Hub', 'Main portal'],
+      };
+    }
+    if (language === 'hi') {
+      return {
+        reply:
+          `🏆 **HackFusion 4.0 आर्किटेक्चर विवरण:**\n\n` +
+          `जनसहायक AI एक **स्वायत्त मल्टी-एजेंट शिकायत निवारण प्रणाली** है:\n` +
+          `• **Category Master Source of Truth:** 30 आधिकारिक श्रेणियों के नियम लागू।\n` +
+          `• **Vector RAG Memory:** 800 ऐतिहासिक शिकायतों से Top 3 मिसालें।\n` +
+          `• **Safety Policy Gate:** संवेदनशील मामले स्वतः बंद नहीं होते।\n` +
+          `• **Duplicate Clustering & SLA Radar:** हर नागरिक टोकन सुरक्षित रहता है और देरी से पहले चेतावनी मिलती है।`,
+        quickReplies: ['Agent 2 और 3 क्या करते हैं?', 'Live Trace देखें', 'मुख्य पोर्टल'],
+      };
+    }
     return {
       reply:
         `🏆 **HackFusion 4.0 राष्ट्रीय हॅकाथॉन संदर्भ:**\n\n` +
@@ -296,26 +432,41 @@ function getWebsiteKnowledgeResponse(
 }
 
 export async function POST(req: NextRequest) {
+  let requestedLang: 'en' | 'mr' | 'hi' = 'en';
   try {
     const body = await req.json();
     const {
       message = '',
       conversationHistory = [] as ChatMessage[],
-      language = 'mr',
+      language = 'en',
+      strictLanguage = false,
       location = '',
     } = body;
 
+    requestedLang = language === 'mr' || language === 'hi' ? language : 'en';
+
     const trimmed = (message || '').trim();
     if (!trimmed) {
-      return NextResponse.json({ error: 'Message cannot be empty' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error:
+            requestedLang === 'mr'
+              ? 'कृपया आपला संदेश लिहा.'
+              : requestedLang === 'hi'
+              ? 'कृपया अपना संदेश लिखें।'
+              : 'Message cannot be empty',
+        },
+        { status: 400 }
+      );
     }
 
     const lower = trimmed.toLowerCase();
-    // Auto-detect Devanagari/Minglish language fluently when citizen switches script mid-chat
-    const effectiveLanguage =
-      /[\u0900-\u097F]/.test(trimmed) || detectCivicLanguage(trimmed) === 'mr'
-        ? detectCivicLanguage(trimmed)
-        : language;
+    // Honor website's selected language strictly when strictLanguage is enabled; otherwise allow script auto-detection
+    const effectiveLanguage: 'en' | 'mr' | 'hi' = strictLanguage
+      ? requestedLang
+      : /[\u0900-\u097F]/.test(trimmed) || detectCivicLanguage(trimmed) === 'mr'
+      ? detectCivicLanguage(trimmed)
+      : requestedLang;
 
     // -------------------------------------------------------------
     // INTENT 1: Grievance Token Status Tracking
@@ -393,14 +544,14 @@ export async function POST(req: NextRequest) {
         const deptName = complaint.department?.name || 'Municipal Administration';
 
         let reply = '';
-        if (language === 'hi') {
+        if (effectiveLanguage === 'hi') {
           reply = `🔍 **शिकायत स्थिति अपडेट** (टोकन: \`${complaint.complaint_id}\`):\n\n` +
             `• **वर्तमान स्थिति:** **${complaint.status}**\n` +
             `• **विभाग:** ${deptName}\n` +
             `• **स्थान:** ${complaint.location}\n` +
             `• **नियुक्त अधिकारी:** ${assignedOfficer}\n\n` +
             `आप इस शिकायत का पूरा निर्णय ट्रेस (Decision Trace) और फील्ड निरीक्षण रिपोर्ट देख सकते हैं।`;
-        } else if (language === 'en') {
+        } else if (effectiveLanguage === 'en') {
           reply = `🔍 **Grievance Status Update** (Token: \`${complaint.complaint_id}\`):\n\n` +
             `• **Current Status:** **${complaint.status}**\n` +
             `• **Department:** ${deptName}\n` +
@@ -429,8 +580,16 @@ export async function POST(req: NextRequest) {
             isHistorical,
           },
           quickReplies: [
-            language === 'en' ? 'Lodge new grievance' : 'नवीन तक्रार नोंदवा',
-            language === 'en' ? 'Check another token' : 'दुसरे टोकन तपासा',
+            effectiveLanguage === 'en'
+              ? 'Lodge new grievance'
+              : effectiveLanguage === 'hi'
+              ? 'नई शिकायत दर्ज करें'
+              : 'नवीन तक्रार नोंदवा',
+            effectiveLanguage === 'en'
+              ? 'Check another token'
+              : effectiveLanguage === 'hi'
+              ? 'अन्य टोकन जांचें'
+              : 'दुसरे टोकन तपासा',
           ],
         });
       }
@@ -479,6 +638,7 @@ export async function POST(req: NextRequest) {
     const analysisPackage = await CaseOrchestrator.analyzeIntake({
       text: fullContextText,
       language: effectiveLanguage,
+      strictLanguage: Boolean(strictLanguage),
       location,
     });
 
@@ -487,7 +647,9 @@ export async function POST(req: NextRequest) {
 
     const hasMissingLocation =
       intake.location_text.includes('Not specified') ||
-      intake.missing_details.some((m) => m.toLowerCase().includes('landmark') || m.toLowerCase().includes('ward'));
+      intake.missing_details.some((m) =>
+        /(?:landmark|ward|प्रभाग|वार्ड|लँडमार्क|लैण्डमार्क)/i.test(m)
+      );
 
     let botReply = '';
     if (effectiveLanguage === 'hi') {
@@ -515,7 +677,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (hasMissingLocation && intake.clarification_questions && intake.clarification_questions.length > 0) {
-      botReply += `\n\n💡 *टीप: ${intake.clarification_questions[0]}*`;
+      const tipLabel = effectiveLanguage === 'en' ? 'Tip' : effectiveLanguage === 'hi' ? 'सुझाव' : 'टीप';
+      botReply += `\n\n💡 *${tipLabel}: ${intake.clarification_questions[0]}*`;
     }
 
     if (intake.is_mock) {
@@ -568,9 +731,21 @@ export async function POST(req: NextRequest) {
       },
       structuredDraft,
       quickReplies: [
-        effectiveLanguage === 'en' ? 'Confirm and submit' : 'होय, तक्रार दाखल करा',
-        effectiveLanguage === 'en' ? 'Edit location' : 'स्थळ बदला',
-        effectiveLanguage === 'en' ? 'Add photo evidence' : 'फोटो जोडा',
+        effectiveLanguage === 'en'
+          ? 'Confirm and submit'
+          : effectiveLanguage === 'hi'
+          ? 'हाँ, शिकायत दर्ज करें'
+          : 'होय, तक्रार दाखल करा',
+        effectiveLanguage === 'en'
+          ? 'Edit location'
+          : effectiveLanguage === 'hi'
+          ? 'स्थान बदलें'
+          : 'स्थळ बदला',
+        effectiveLanguage === 'en'
+          ? 'Add photo evidence'
+          : effectiveLanguage === 'hi'
+          ? 'फोटो जोड़ें'
+          : 'फोटो जोडा',
       ],
     });
   } catch (error: any) {
@@ -578,7 +753,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error: error.message || 'Chatbot service error',
-        reply: 'माफ करा, सेवा तात्पुरती व्यस्त आहे. कृपया पुन्हा प्रयत्न करा किंवा पारंपारिक फॉर्मद्वारे तक्रार नोंदवा.',
+        reply:
+          requestedLang === 'mr'
+            ? 'माफ करा, सेवा तात्पुरती व्यस्त आहे. कृपया पुन्हा प्रयत्न करा किंवा पारंपारिक फॉर्मद्वारे तक्रार नोंदवा.'
+            : requestedLang === 'hi'
+            ? 'क्षमा करें, सेवा अस्थायी रूप से व्यस्त है। कृपया पुनः प्रयास करें या फॉर्म के माध्यम से शिकायत दर्ज करें।'
+            : 'Sorry, the service is temporarily busy. Please try again or submit via the grievance form.',
       },
       { status: 500 }
     );

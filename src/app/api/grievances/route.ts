@@ -5,6 +5,14 @@ import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
 import { PolicyService } from '@/lib/services/policy-service';
 import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { getAuthenticatedUser } from '@/lib/server-auth';
+import {
+  UI_CATEGORY_MAP,
+  resolveValidActorId,
+  resolveValidCitizenId,
+  resolveValidDepartment,
+  resolveValidZoneId,
+} from '@/lib/services/fk-resolver';
 
 function uiStageToPrismaStatus(stage?: string, status?: string, approvalStatus?: string): string | undefined {
   if (status === 'closed') return 'CLOSED';
@@ -95,19 +103,23 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const b = await req.json();
-    let citizenId = b.citizen_user_id;
-    if (!citizenId) {
-      const fallbackCitizen = await prisma.user.findFirst({ where: { role: 'CITIZEN' } });
-      citizenId = fallbackCitizen?.id;
-    }
-    if (!citizenId) {
-      return NextResponse.json({ error: 'Citizen user record missing' }, { status: 400 });
-    }
+    const sessionUser = getAuthenticatedUser(req);
 
-    let departmentId = b.department_id;
-    if (!departmentId) {
-      const dept = await prisma.department.findFirst({ where: { is_active: true } });
-      departmentId = dept?.id;
+    // 1. Validate citizen_id against real Prisma users table
+    const citizenResolved = await resolveValidCitizenId(b.citizen_user_id, sessionUser);
+    if ('error' in citizenResolved) {
+      return NextResponse.json({ error: citizenResolved.error }, { status: 400 });
+    }
+    const citizenId = citizenResolved.id;
+
+    // 2. Respect citizen's manually selected category & department consistency
+    const categoryKey = String(b.category || 'other').trim().toLowerCase();
+    const uiMapping = UI_CATEGORY_MAP[categoryKey];
+    const hasManualDeptOrCategory = Boolean(b.department_id) || Boolean(uiMapping && categoryKey !== 'other');
+
+    const deptResolved = await resolveValidDepartment(b.department_id, uiMapping?.deptCode || 'SWM');
+    if ('error' in deptResolved) {
+      return NextResponse.json({ error: deptResolved.error }, { status: 400 });
     }
 
     const slaHours = Number(b.sla_hours) || 48;
@@ -134,30 +146,51 @@ export async function POST(req: NextRequest) {
     const textLower = rawText.toLowerCase();
     const keywordSensitive = store.keywords.some((k) => k.blocks_auto_close && textLower.includes(k.keyword));
 
-    // Agent 02: Evaluate against GrievanceCategoryMaster datasheet
-    const policyEval = await PolicyService.evaluateFromMaster({
-      category: b.category || 'other',
-      subcategory: b.landmark || '',
-      description: rawText,
-      location_text: b.location_text || '',
-      urgency: (urgencyMap[b.priority] as any) || 'MEDIUM',
-      affected_population: 'Ward residents',
-      missing_details: [],
-      language: b.language || 'en',
-      sensitive: keywordSensitive,
-      confidence: keywordSensitive ? 0.72 : 0.94,
-      suggested_department_code: 'SWM',
-      provider_mode: 'MOCK_FALLBACK',
-      is_mock: true,
-      model_used: 'grievance-post-intake',
-      ai_failed: false,
-    });
+    // Agent 02: Evaluate sensitivity & SLA policy without overriding citizen's manually selected category/department
+    const policyEval = await PolicyService.evaluateFromMaster(
+      {
+        category: uiMapping?.label || b.category || 'other',
+        subcategory: b.landmark || '',
+        description: rawText,
+        location_text: b.location_text || '',
+        urgency: (urgencyMap[b.priority] as any) || 'MEDIUM',
+        affected_population: 'Ward residents',
+        missing_details: [],
+        language: b.language || 'en',
+        sensitive: keywordSensitive,
+        confidence: keywordSensitive ? 0.72 : 0.94,
+        suggested_department_code: (deptResolved.code as any) || 'SWM',
+        provider_mode: 'MOCK_FALLBACK',
+        is_mock: true,
+        model_used: 'grievance-post-intake',
+        ai_failed: false,
+      },
+      uiMapping?.masterCategoryId
+    );
 
     const isSensitive = keywordSensitive || policyEval.sensitive_case;
     const effectiveDue = policyEval.default_sla_hours
       ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
       : due;
-    const resolvedDeptId = policyEval.department_id || departmentId;
+
+    // Never override citizen's explicitly selected valid department unless AI detects statutory safety/vigilance escalation or manual selection wasn't given
+    const finalDeptResolved = hasManualDeptOrCategory
+      ? deptResolved
+      : await resolveValidDepartment(policyEval.department_id, policyEval.department_code || deptResolved.code);
+    if ('error' in finalDeptResolved) {
+      return NextResponse.json({ error: finalDeptResolved.error }, { status: 400 });
+    }
+
+    // 3. Validate ward_id / zone_id against Prisma department_zones (never pass empty or non-existent string)
+    const validatedZoneId = await resolveValidZoneId(
+      b.ward_id || policyEval.zone_id,
+      `${b.location_text || ''} ${b.landmark || ''}`
+    );
+
+    const createdByUserId = await resolveValidActorId(
+      sessionUser?.id,
+      citizenId
+    );
 
     const created = await prisma.complaint.create({
       data: {
@@ -172,13 +205,13 @@ export async function POST(req: NextRequest) {
         urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
         priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
         status: isSensitive || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
-        department_id: resolvedDeptId,
-        zone_id: b.ward_id || policyEval.zone_id || null,
+        department_id: finalDeptResolved.id,
+        zone_id: validatedZoneId,
         sensitive_flag: isSensitive,
         identity_protection_flag: isSensitive || policyEval.identity_protection_required,
         confidence_score: isSensitive ? 0.72 : 0.94,
         sla_deadline: effectiveDue,
-        created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : citizenId,
+        created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : createdByUserId || citizenId,
       },
       include: {
         department: true,
@@ -198,7 +231,7 @@ export async function POST(req: NextRequest) {
           file_type: 'IMAGE',
           file_url: b.photo_url,
           caption: 'Citizen intake evidence',
-          uploaded_by_id: citizenId,
+          uploaded_by_id: createdByUserId || citizenId,
         },
       });
     }
@@ -217,7 +250,7 @@ export async function POST(req: NextRequest) {
         complaint_id: created.id,
         from_status: 'DRAFT',
         to_status: created.status,
-        changed_by_id: citizenId,
+        changed_by_id: createdByUserId || citizenId,
         remarks: `Registered via ${b.channel || 'web'}`,
       },
     });
@@ -291,8 +324,20 @@ export async function PUT(req: NextRequest) {
     if (!existing) return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
 
     const data: any = {};
-    if (b.department_id) data.department_id = String(b.department_id);
-    if (b.ward_id) data.zone_id = String(b.ward_id);
+    if (b.department_id) {
+      const deptCheck = await resolveValidDepartment(String(b.department_id));
+      if ('error' in deptCheck) {
+        return NextResponse.json({ error: deptCheck.error }, { status: 400 });
+      }
+      data.department_id = deptCheck.id;
+    }
+    if (b.ward_id) {
+      const validZone = await resolveValidZoneId(String(b.ward_id));
+      if (!validZone) {
+        return NextResponse.json({ error: `Invalid ward_id '${b.ward_id}'.` }, { status: 400 });
+      }
+      data.zone_id = validZone;
+    }
     if (b.due_at) data.sla_deadline = new Date(b.due_at);
     if (b.priority) {
       const pMap: Record<string, string> = { low: 'LOW', medium: 'MEDIUM', high: 'HIGH', critical: 'CRITICAL' };

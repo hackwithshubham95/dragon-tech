@@ -8,6 +8,7 @@ export interface IntakeInput {
   text: string;
   voiceTranscript?: string;
   language?: string;
+  strictLanguage?: boolean;
   location?: string;
   photoMetadata?: {
     hasPhoto?: boolean;
@@ -67,38 +68,61 @@ export class MockAiProvider implements AiIntakeAdapter {
       hasLandmark,
     } = classified;
 
+    const resolvedLang: 'en' | 'mr' | 'hi' =
+      input.strictLanguage && (input.language === 'en' || input.language === 'mr' || input.language === 'hi')
+        ? input.language
+        : detectedLang;
+
     // Missing Details Detection (Never invent missing information)
     const missingDetails: string[] = [];
     const clarificationQuestions: string[] = [];
 
     if (!hasWardNumber) {
-      missingDetails.push('Ward / Prabhag number is missing');
+      missingDetails.push(
+        resolvedLang === 'mr'
+          ? 'प्रभाग / वॉर्ड क्रमांक नमूद नाही'
+          : resolvedLang === 'hi'
+          ? 'वार्ड / प्रभाग क्रमांक दर्ज नहीं है'
+          : 'Ward / Prabhag number is missing'
+      );
       clarificationQuestions.push(
-        detectedLang === 'mr'
+        resolvedLang === 'mr'
           ? 'कृपया आपला प्रभाग / वॉर्ड क्रमांक नमूद करा (उदा. प्रभाग क्र. ३).'
-          : detectedLang === 'hi'
+          : resolvedLang === 'hi'
           ? 'कृपया अपना प्रभाग / वार्ड क्रमांक बताएं (जैसे वार्ड क्र. 3)।'
           : 'Please specify your Ward / Prabhag number (e.g. Ward 3).'
       );
     }
 
     if (!hasLandmark) {
-      missingDetails.push('Specific landmark is missing');
+      missingDetails.push(
+        resolvedLang === 'mr'
+          ? 'जवळचा मुख्य लँडमार्क / खुणेचे ठिकाण नमूद नाही'
+          : resolvedLang === 'hi'
+          ? 'निकटतम मुख्य पहचान (लैण्डमार्क) दर्ज नहीं है'
+          : 'Specific landmark is missing'
+      );
       clarificationQuestions.push(
-        detectedLang === 'mr'
+        resolvedLang === 'mr'
           ? 'तक्रार स्थळाचा जवळचा मुख्य लँडमार्क किंवा खुणेचे ठिकाण सांगा.'
-          : detectedLang === 'hi'
+          : resolvedLang === 'hi'
           ? 'कृपया शिकायत स्थल के पास की कोई मुख्य पहचान (लैण्डमार्क) बताएं।'
           : 'Please provide a nearby landmark or crossroad to help field staff locate the issue.'
       );
     }
 
     if (!input.photoMetadata?.hasPhoto && !input.photoMetadata?.photoUrl) {
-      missingDetails.push('Ground photo evidence is recommended');
+      missingDetails.push(
+        resolvedLang === 'mr'
+          ? 'प्रत्यक्ष स्थळाचा फोटो जोडणे शिफारसित आहे'
+          : resolvedLang === 'hi'
+          ? 'स्थल की वास्तविक फोटो जोड़ने की अनुशंसा है'
+          : 'Ground photo evidence is recommended'
+      );
       clarificationQuestions.push(
-        detectedLang === 'mr'
+        resolvedLang === 'mr'
           ? 'त्वरित कार्यवाहीसाठी स्थळाचा फोटो जोडल्यास अधिक उपयुक्त ठरेल.'
-          : detectedLang === 'hi'
+          : resolvedLang === 'hi'
           ? 'त्वरित कार्रवाई के लिए स्थल की फोटो जोड़ना उपयोगी होगा।'
           : 'Attaching a ground photo will expedite field engineer inspection.'
       );
@@ -122,7 +146,7 @@ export class MockAiProvider implements AiIntakeAdapter {
       urgency,
       affected_population: affectedPopulation,
       missing_details: missingDetails,
-      language: detectedLang,
+      language: resolvedLang,
       sensitive,
       confidence,
       public_safety_flag,
@@ -203,22 +227,30 @@ export class RealAiProvider implements AiIntakeAdapter {
     }
 
     const model = (process.env.GEMINI_MODEL || 'gemini-3.6-flash').trim() || 'gemini-3.6-flash';
-    const cacheKey = `${model}::${raw.toLowerCase()}::${(input.location || '').trim().toLowerCase()}::${input.language || 'auto'}::${input.photoMetadata?.hasPhoto ? '1' : '0'}`;
+    const explicitLang = input.language === 'en' || input.language === 'mr' || input.language === 'hi' ? input.language : null;
+    const cacheKey = `${model}::${raw.toLowerCase()}::${(input.location || '').trim().toLowerCase()}::${explicitLang || 'auto'}::${input.strictLanguage ? 'strict' : 'flex'}::${input.photoMetadata?.hasPhoto ? '1' : '0'}`;
     const cached = intakeLiveCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return { ...cached.result };
     }
 
+    const targetLangLabel =
+      explicitLang === 'mr' ? 'Marathi (मराठी)' : explicitLang === 'hi' ? 'Hindi (हिंदी)' : 'English';
+
     try {
+      const languageInstruction = explicitLang
+        ? `STRICT RESPONSE LANGUAGE: Write description, category, subcategory, missing_details, clarification_questions, and affected_population in ${targetLangLabel} ("${explicitLang}") so it matches the citizen portal's active language setting.`
+        : `Write missing_details & clarification_questions in the citizen's language (warm, natural Marathi when language is "mr").`;
+
       const systemPrompt = `You are the JanSahayak AI Municipal Intake Agent for Maharashtra Nagarpalikas.
 Extract structured civic grievance details in JSON from the citizen input.
 You fluently understand formal & colloquial Marathi (मराठी, plural/inflected forms like नळ/खड्डे/दिवे/गटारे/रस्ते), Romanized Marathi (Minglish like "amchya gallit pani nahi"), Hindi, and English.
-Write missing_details & clarification_questions in the citizen's language (warm, natural Marathi when language is "mr").
+${languageInstruction}
 Return ONLY valid JSON with keys:
 {
   "category": string (e.g. Roads and Infrastructure, Water Supply, Sanitation and Waste, Street Lighting and Electricity, Drainage and Flooding, Public Health Services, etc.),
   "subcategory": string,
-  "description": string (summarized issue),
+  "description": string (summarized issue in target language),
   "location_text": string,
   "urgency": "LOW" | "MEDIUM" | "HIGH" | "EMERGENCY",
   "affected_population": string,
@@ -234,7 +266,7 @@ Return ONLY valid JSON with keys:
 
       const userContent = `Citizen Grievance Input: "${raw}"
 Provided Location: "${input.location || 'Not provided'}"
-Language Hint: "${input.language || 'auto'}"
+Preferred Response Language: "${explicitLang || 'auto'}"${input.strictLanguage ? ' (strict)' : ''}
 Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
 
       const controller = new AbortController();
@@ -278,7 +310,7 @@ Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
               urgency: normalizeUrgency(parsed.urgency),
               affected_population: parsed.affected_population || 'Local residents',
               missing_details: Array.isArray(parsed.missing_details) ? parsed.missing_details : [],
-              language: parsed.language || input.language || 'mr',
+              language: input.strictLanguage && explicitLang ? explicitLang : parsed.language || explicitLang || 'en',
               sensitive: Boolean(parsed.sensitive),
               confidence,
               public_safety_flag: Boolean(parsed.public_safety_flag),
