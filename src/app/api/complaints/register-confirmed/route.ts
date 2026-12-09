@@ -1,13 +1,15 @@
 // JanSahayak AI - Confirmed Registration Endpoint
 // Registers the grievance ONLY after the citizen reviews, edits, or confirms the AI extraction.
-// Never creates a final complaint without citizen validation.
+// Invokes unified Agent 04 (Duplicate Detection), Agent 06 (Autonomous Execution), and Agent 05 (SLA Monitoring).
 
 import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import { prisma } from '@/lib/prisma';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function POST(req: NextRequest) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
     const body = await req.json();
     const {
       citizenId,
@@ -18,6 +20,8 @@ export async function POST(req: NextRequest) {
       confirmedUrgency,
       confirmedDepartmentId,
       confirmedZoneId,
+      latitude,
+      longitude,
       originalText,
       language,
       evidenceUrl,
@@ -25,18 +29,17 @@ export async function POST(req: NextRequest) {
       aiExtractedJson,
       retrievedHistoricalCaseIds,
       matchedDuplicateIds,
-      actorRole = 'CITIZEN',
     } = body;
 
-    let actualCitizenId = citizenId;
+    let actualCitizenId = sessionUser?.role === 'CITIZEN' ? sessionUser.id : citizenId;
     if (!actualCitizenId) {
       const defaultCitizen = await prisma.user.findFirst({ where: { role: 'CITIZEN' } });
       actualCitizenId = defaultCitizen?.id || 'demo-citizen-id';
     }
 
     const context = {
-      actorId: actualCitizenId,
-      actorRole: actorRole as any,
+      actorId: sessionUser?.id || actualCitizenId,
+      actorRole: (sessionUser?.role || 'CITIZEN') as any,
     };
 
     const result = await CaseOrchestrator.confirmAndRegister(
@@ -49,6 +52,8 @@ export async function POST(req: NextRequest) {
         confirmedUrgency,
         confirmedDepartmentId,
         confirmedZoneId,
+        latitude,
+        longitude,
         originalText: originalText || confirmedDescription,
         language: language || 'mr',
         evidenceUrl,
@@ -69,6 +74,10 @@ export async function POST(req: NextRequest) {
       complaint: result.complaint,
       policy: result.policy,
       initialStatus: result.initialStatus,
+      duplicateAnalysis: result.duplicateAnalysis,
+      rootIncident: result.rootIncident,
+      agent06Execution: result.agent06Execution,
+      slaRisk: result.slaRisk,
     });
   } catch (error: any) {
     console.error('Confirmed registration error:', error);

@@ -1,45 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
+import { getAuthenticatedUser, setAuthCookies, ServerSessionUser } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
-    const cookie = req.cookies.get('jansahayak_user');
-    let sessionUser = null;
-
-    if (cookie?.value) {
-      try {
-        sessionUser = JSON.parse(cookie.value);
-      } catch (e) {
-        // Invalid cookie
-      }
+    const verifiedUser = getAuthenticatedUser(req);
+    if (verifiedUser) {
+      return NextResponse.json({ user: verifiedUser });
     }
 
-    if (!sessionUser) {
-      // Default to Citizen Demo for initial arrival
-      const defaultUser = await prisma.user.findFirst({
-        where: { role: 'CITIZEN' },
-        include: { officer: true },
-      });
+    // Default unauthenticated arrival safely receives CITIZEN demo identity only (never staff/admin)
+    const defaultUser = await prisma.user.findFirst({
+      where: { role: 'CITIZEN' },
+      include: { officer: true },
+    });
 
-      if (defaultUser) {
-        sessionUser = {
+    const sessionUser: ServerSessionUser = defaultUser
+      ? {
           id: defaultUser.id,
           name: defaultUser.name,
           email: defaultUser.email,
-          role: defaultUser.role,
+          role: 'CITIZEN',
           phone: defaultUser.phone,
           department_id: defaultUser.department_id,
-          officer_id: defaultUser.officer?.id,
+          officer_id: defaultUser.officer?.id || null,
+        }
+      : {
+          ...DEMO_ACCOUNTS[0],
+          role: 'CITIZEN',
         };
-      } else {
-        sessionUser = DEMO_ACCOUNTS[0];
-      }
-    }
 
-    return NextResponse.json({ user: sessionUser });
+    const res = NextResponse.json({ user: sessionUser });
+    setAuthCookies(res, sessionUser);
+    return res;
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
-

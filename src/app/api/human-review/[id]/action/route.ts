@@ -4,18 +4,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ControlledToolActions } from '@/lib/services/tool-actions';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser || sessionUser.role === 'CITIZEN') {
+      return NextResponse.json(
+        { error: 'Unauthorized: Only municipal staff can execute Human Review decisions.' },
+        { status: sessionUser ? 403 : 401 }
+      );
+    }
+
     const { id } = params;
     const body = await req.json();
     const {
       action, // 'APPROVE' | 'MODIFY' | 'REQUEST_INFO' | 'ESCALATE' | 'REJECT'
-      reviewer_id,
-      reviewer_role = 'GRIEVANCE_DESK_OPERATOR',
       findings,
       recommendation,
       modified_category,
@@ -35,8 +42,8 @@ export async function POST(
 
     const complaint = review.complaint;
     const context = {
-      actorId: reviewer_id || 'reviewer-id',
-      actorRole: reviewer_role as any,
+      actorId: sessionUser.id,
+      actorRole: sessionUser.role as any,
     };
 
     let targetStatus = complaint.status;

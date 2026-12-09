@@ -147,6 +147,10 @@ export async function POST(req: NextRequest) {
       sensitive: keywordSensitive,
       confidence: keywordSensitive ? 0.72 : 0.94,
       suggested_department_code: 'SWM',
+      provider_mode: 'MOCK_FALLBACK',
+      is_mock: true,
+      model_used: 'grievance-post-intake',
+      ai_failed: false,
     });
 
     const isSensitive = keywordSensitive || policyEval.sensitive_case;

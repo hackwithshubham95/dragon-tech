@@ -1,16 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { SecurityGuard } from '@/lib/security';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser) {
+      return NextResponse.json({ error: 'Authentication required to close complaints.' }, { status: 401 });
+    }
+
     const { id } = params;
     const body = await req.json();
     const {
-      closed_by_id,
       closure_remarks = 'Satisfactory resolution verified and approved by municipal authority.',
       citizen_feedback_rating,
     } = body;
@@ -24,13 +28,14 @@ export async function POST(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    // Resolve closer user
-    let user = null;
-    if (closed_by_id) {
-      user = await prisma.user.findUnique({ where: { id: closed_by_id } });
-    }
-    if (!user) {
-      user = await prisma.user.findFirst({ where: { role: 'DEPARTMENT_SUPERVISOR' } });
+    const user = (await prisma.user.findUnique({ where: { id: sessionUser.id } })) || sessionUser;
+
+    // Citizens may only confirm closure on their own non-sensitive CITIZEN_NOTIFIED grievance
+    if (user.role === 'CITIZEN' && (complaint.citizen_id !== user.id || complaint.status !== 'CITIZEN_NOTIFIED')) {
+      return NextResponse.json(
+        { error: 'Citizens can only confirm closure for their own grievances after resolution notification.' },
+        { status: 403 }
+      );
     }
 
     // Mandatory Rule: Sensitive cases must never be automatically closed,

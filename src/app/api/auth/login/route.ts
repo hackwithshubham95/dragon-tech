@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
-import { getDefaultDashboardPath } from '@/lib/permissions';
+import { getDefaultDashboardPath, UserRole } from '@/lib/permissions';
+import { setAuthCookies, ServerSessionUser } from '@/lib/server-auth';
 
 export async function POST(req: NextRequest) {
   try {
@@ -81,11 +82,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sessionData = {
+    const sessionData: ServerSessionUser = {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role,
+      role: user.role as UserRole,
       phone: user.phone || null,
       department_id: user.department_id || null,
       officer_id: user.officer?.id || null,
@@ -97,14 +98,10 @@ export async function POST(req: NextRequest) {
       success: true,
       user: sessionData,
       redirectUrl,
+      authMode: 'DEMO_SIGNED_SESSION',
     });
 
-    response.cookies.set('jansahayak_user', JSON.stringify(sessionData), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    setAuthCookies(response, sessionData);
 
     return response;
   } catch (error: any) {

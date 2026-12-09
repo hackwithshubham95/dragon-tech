@@ -1,14 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getAuthenticatedUser } from '@/lib/server-auth';
+import { hasPermission } from '@/lib/permissions';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser || !hasPermission(sessionUser.role, 'COMPLAINT_ASSIGN')) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Only Supervisors, Grievance Desk, Senior Officers, or Admin can assign officers.' },
+        { status: sessionUser ? 403 : 401 }
+      );
+    }
+
     const { id } = params;
     const body = await req.json();
-    const { officer_id, assigned_by_user_id, notes } = body;
+    const { officer_id, notes } = body;
 
     if (!officer_id) {
       return NextResponse.json({ error: 'officer_id is required' }, { status: 400 });
@@ -49,13 +59,7 @@ export async function POST(
     });
 
     // Create Assignment Record
-    let assignerId = assigned_by_user_id;
-    if (!assignerId) {
-      const supervisor = await prisma.user.findFirst({
-        where: { role: 'DEPARTMENT_SUPERVISOR' },
-      });
-      assignerId = supervisor?.id || officer.user_id;
-    }
+    const assignerId = sessionUser.id;
 
     await prisma.complaintAssignment.create({
       data: {

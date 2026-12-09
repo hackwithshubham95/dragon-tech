@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
@@ -33,12 +34,16 @@ export async function GET(req: NextRequest) {
       where.priority = priority;
     }
 
-    const userRole = req.headers.get('x-user-role');
-    const headerUserId = req.headers.get('x-user-id');
+    const sessionUser = getAuthenticatedUser(req);
 
-    // Citizens can strictly only see their own complaints
-    if (userRole === 'CITIZEN' && headerUserId) {
-      where.citizen_id = headerUserId;
+    // Citizens can strictly only see their own complaints; unauthenticated public callers cannot read sensitive cases
+    if (sessionUser?.role === 'CITIZEN') {
+      where.citizen_id = sessionUser.id;
+    } else if (!sessionUser) {
+      where.sensitive_flag = false;
+      if (citizen_id) {
+        where.citizen_id = citizen_id;
+      }
     } else if (citizen_id) {
       where.citizen_id = citizen_id;
     }

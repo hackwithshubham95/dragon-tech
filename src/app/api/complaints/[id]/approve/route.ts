@@ -1,16 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser || !['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(sessionUser.role)) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Only Senior Officers, Supervisors, or Admin can review sanctions.' },
+        { status: sessionUser ? 403 : 401 }
+      );
+    }
+
     const { id } = params;
     const body = await req.json();
     const {
-      approver_id,
       decision,
       approval_type = 'WORK_ORDER',
       comments,
@@ -44,14 +52,8 @@ export async function POST(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    // Resolve approver user
-    let approverUser = null;
-    if (approver_id) {
-      approverUser = await prisma.user.findUnique({ where: { id: approver_id } });
-    }
-    if (!approverUser) {
-      approverUser = await prisma.user.findFirst({ where: { role: 'SENIOR_OFFICER' } });
-    }
+    // Resolve approver user strictly from verified server session
+    const approverUser = await prisma.user.findUnique({ where: { id: sessionUser.id } }) || sessionUser;
 
     // Verify Expenditure Permission if cost exceeds ₹25,000
     const latestCost = complaint.inspection_reports[0]?.estimated_cost || null;

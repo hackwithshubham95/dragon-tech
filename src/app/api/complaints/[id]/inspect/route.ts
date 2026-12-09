@@ -1,16 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
+import { getAuthenticatedUser } from '@/lib/server-auth';
+import { hasPermission } from '@/lib/permissions';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser || !hasPermission(sessionUser.role, 'COMPLAINT_INSPECT')) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Only Field Officers, Supervisors, or Admin can submit inspection reports.' },
+        { status: sessionUser ? 403 : 401 }
+      );
+    }
+
     const { id } = params;
     const body = await req.json();
     const {
-      inspector_id,
       visit_date,
       location_verified = true,
       problem_confirmed = true,
@@ -50,11 +59,7 @@ export async function POST(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    let actualInspectorId = inspector_id;
-    if (!actualInspectorId) {
-      const fieldOfficer = await prisma.user.findFirst({ where: { role: 'FIELD_OFFICER' } });
-      actualInspectorId = fieldOfficer?.id;
-    }
+    const actualInspectorId = sessionUser.id;
 
     const costNumber = estimated_cost ? parseFloat(estimated_cost.toString()) : null;
 

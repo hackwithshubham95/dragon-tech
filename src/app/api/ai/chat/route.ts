@@ -9,6 +9,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
+import {
+  detectChatbotConversationalReply,
+  detectCivicLanguage,
+} from '@/lib/marathi-nlu';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -186,8 +190,10 @@ function getWebsiteKnowledgeResponse(
 
   // TOPIC 4: Resolution SLAs & Deadlines
   const isAboutSLA =
-    /(?:sla|वेळ|दिवस|किती वेळ|किती दिवस|deadline|duration|hours|तास|काळ|मुदत)/i.test(lower) &&
-    /(?:निवारण|तक्रार|कचरा|पाणी|खड्डा|लाईट|वेळ|होते|लागतो|how long)/i.test(lower);
+    /(?:sla|कालमर्यादा|किती वेळ|किती दिवस|किती तास|deadline|duration|मुदत|how long|how many days|समय सीमा|कब तक)/i.test(
+      lower
+    ) &&
+    /(?:निवारण|तक्रार|कचरा|पाणी|खड्डा|लाईट|वेळ|होते|लागतो|लागतात|how long|sla)/i.test(lower);
 
   if (isAboutSLA) {
     return {
@@ -305,16 +311,38 @@ export async function POST(req: NextRequest) {
     }
 
     const lower = trimmed.toLowerCase();
+    // Auto-detect Devanagari/Minglish language fluently when citizen switches script mid-chat
+    const effectiveLanguage =
+      /[\u0900-\u097F]/.test(trimmed) || detectCivicLanguage(trimmed) === 'mr'
+        ? detectCivicLanguage(trimmed)
+        : language;
 
     // -------------------------------------------------------------
     // INTENT 1: Grievance Token Status Tracking
     // -------------------------------------------------------------
     const tokenMatch = trimmed.match(/(?:MH-MC-\d{4}-[A-Za-z0-9-]+|GRV-\d{5})/i);
     const isTrackIntent =
-      tokenMatch ||
-      /(?:track|status|token|तपासा|स्थिती|स्टेटस|ट्रॅक|अपडेट)\s*([A-Za-z0-9-]+)?/i.test(lower);
+      Boolean(tokenMatch) ||
+      /(?:track|status|token|तपासा|स्थिती|स्टेटस|ट्रॅक|अपडेट)/i.test(lower);
 
-    if (tokenMatch || (isTrackIntent && tokenMatch)) {
+    if (isTrackIntent && !tokenMatch) {
+      return NextResponse.json({
+        reply:
+          effectiveLanguage === 'en'
+            ? 'Please enter your **official tracking token** (for example `MH-MC-2026-DEMO-01` or `GRV-00005`) and I will fetch live status, department, and assigned officer details.'
+            : effectiveLanguage === 'hi'
+            ? 'कृपया अपनी शिकायत की स्थिति देखने के लिए **ट्रैकिंग टोकन नंबर** (उदाहरण: `MH-MC-2026-DEMO-01` या `GRV-00005`) लिखें।'
+            : 'आपल्या तक्रारीची सद्यस्थिती पाहण्यासाठी कृपया **अधिकृत ट्रॅकिंग टोकन क्रमांक** (उदा. `MH-MC-2026-DEMO-01` किंवा `GRV-00005`) येथे टाईप करा.',
+        intent: 'TRACK_GRIEVANCE',
+        quickReplies: [
+          'MH-MC-2026-DEMO-01',
+          'MH-MC-2026-DEMO-02',
+          effectiveLanguage === 'en' ? 'Lodge new grievance' : 'नवीन तक्रार नोंदवा',
+        ],
+      });
+    }
+
+    if (tokenMatch) {
       const searchToken = tokenMatch ? tokenMatch[0].toUpperCase() : '';
       let complaint = null;
       let isHistorical = false;
@@ -411,7 +439,7 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     // INTENT 2: Website & Municipal Knowledge Base (Q&A)
     // -------------------------------------------------------------
-    const knowledgeResult = getWebsiteKnowledgeResponse(trimmed, language);
+    const knowledgeResult = getWebsiteKnowledgeResponse(trimmed, effectiveLanguage);
     if (knowledgeResult) {
       return NextResponse.json({
         reply: knowledgeResult.reply,
@@ -421,27 +449,15 @@ export async function POST(req: NextRequest) {
     }
 
     // -------------------------------------------------------------
-    // INTENT 3: General Greetings & Welcomes
+    // INTENT 3: Fluent Marathi / Hindi / English Conversational Replies & Follow-ups
     // -------------------------------------------------------------
-    const isGreeting = /^(?:hello|hi|hey|namaste|नमस्कार|प्रणाम|good morning|help|मदत)\b/i.test(trimmed);
-    if (isGreeting && trimmed.split(/\s+/).length <= 3) {
-      const greetingReply =
-        language === 'hi'
-          ? 'नमस्ते! मैं **जनसहाय्यक AI** हूँ। 🏛️\n\nआप अपनी नागरिक समस्या (कचरा, पानी की आपूर्ति, सड़क पर गड्ढे, स्ट्रीटलाइट) यहाँ बोलकर या लिखकर बता सकते हैं, या इस वेबसाइट और मल्टी-एजेंट सिस्टम के बारे में कोई भी प्रश्न पूछ सकते हैं।'
-          : language === 'en'
-          ? 'Hello! I am **JanSahayak AI Assistant**. 🏛️\n\nYou can lodge any municipal civic grievance by voice or text, or ask me anything about JanSahayak AI, our Agent 2 & Agent 3 architecture, or municipal redressal rules.'
-          : 'नमस्कार! मी **जनसहाय्यक AI** सहाय्यक आहे. 🏛️\n\nआपण आपल्या वॉर्डातील नागरी समस्या (घनकचरा, पाणीपुरवठा, खड्डे, पथदिवे, गटार) बोलून किंवा टाईप करून सांगू शकता, किंवा **या संपूर्ण वेबसाईट व मल्टि-एजंट सिस्टीमबद्दल** कोणताही प्रश्न विचारू शकता!';
-
+    const hasDraftInHistory = Array.isArray(conversationHistory) && conversationHistory.length > 0;
+    const convResult = detectChatbotConversationalReply(trimmed, effectiveLanguage, hasDraftInHistory);
+    if (convResult) {
       return NextResponse.json({
-        reply: greetingReply,
-        intent: 'GREETING',
-        quickReplies: [
-          language === 'en' ? 'What is JanSahayak AI?' : '🏛️ ही वेबसाईट काय आहे?',
-          language === 'en' ? 'What do Agent 2 & 3 do?' : '🤖 Agent 2 व 3 काय काम करतात?',
-          language === 'en' ? 'Garbage not collected' : '🗑️ कचरा उचलला नाही',
-          language === 'en' ? 'Water supply leakage' : '💧 पाण्याची गळती',
-          language === 'en' ? 'Track existing token' : '🔍 माझी तक्रार तपासा',
-        ],
+        reply: convResult.reply,
+        intent: convResult.intent,
+        quickReplies: convResult.quickReplies,
       });
     }
 
@@ -462,7 +478,7 @@ export async function POST(req: NextRequest) {
     // Execute Master Case Orchestrator AI Intake Analysis
     const analysisPackage = await CaseOrchestrator.analyzeIntake({
       text: fullContextText,
-      language,
+      language: effectiveLanguage,
       location,
     });
 
@@ -474,14 +490,14 @@ export async function POST(req: NextRequest) {
       intake.missing_details.some((m) => m.toLowerCase().includes('landmark') || m.toLowerCase().includes('ward'));
 
     let botReply = '';
-    if (language === 'hi') {
+    if (effectiveLanguage === 'hi') {
       botReply = `मैंने आपकी समस्या का विश्लेषण कर लिया है। ✅\n\n` +
         `• **विभाग:** ${policy.department_name}\n` +
         `• **श्रेणी:** ${intake.category} (${intake.subcategory})\n` +
         `• **स्थान:** ${intake.location_text}\n` +
         `• **प्राथमिकता:** **${intake.urgency}** (अनुमानित निवारण समय: ${slaDays} दिन)\n\n` +
         `मैंने आपके लिए नीचे **नागरिक सत्यापन ड्राफ्ट (Confirmation Draft)** तैयार किया है। कृपया विवरण जांचें और अंतिम सबमिट बटन दबाएं।`;
-    } else if (language === 'en') {
+    } else if (effectiveLanguage === 'en') {
       botReply = `I have analyzed your grievance and extracted the structured municipal payload. ✅\n\n` +
         `• **Department:** ${policy.department_name}\n` +
         `• **Category:** ${intake.category} (${intake.subcategory})\n` +
@@ -489,17 +505,26 @@ export async function POST(req: NextRequest) {
         `• **Urgency:** **${intake.urgency}** (Est. SLA: ${slaDays} days)\n\n` +
         `Please review the **Citizen Confirmation Card** below and click **"Confirm & Register"** to officially lodge your ticket.`;
     } else {
-      // Marathi default
-      botReply = `मी आपल्या तक्रारीचे विश्लेषण केले असून अधिकृत तपशील तयार केला आहे. ✅\n\n` +
-        `• **जबाबदार विभाग:** ${policy.department_name}\n` +
+      // Natural Fluent Marathi Default
+      botReply = `मी आपल्या तक्रारीचे पूर्ण विश्लेषण केले असून अधिकृत मसुदा तयार केला आहे. ✅\n\n` +
+        `• **संबंधित विभाग:** ${policy.department_name}\n` +
         `• **तक्रार प्रकार:** ${intake.category} (${intake.subcategory})\n` +
-        `• **स्थळ:** ${intake.location_text}\n` +
+        `• **स्थळ / पत्ता:** ${intake.location_text}\n` +
         `• **तातडीची पातळी:** **${intake.urgency}** (अपेक्षित निवारण: ${slaDays} दिवस)\n\n` +
-        `कृपया खालील **नागरिक पुष्टीकरण कार्ड (Citizen Confirmation Card)** तपासून **"तक्रार दाखल करा"** या बटनावर क्लिक करा.`;
+        `कृपया खालील **नागरिक सत्यापन कार्ड** तपासून पहा आणि तक्रार नोंदवण्यासाठी **"तक्रार दाखल करा"** बटनावर क्लिक करा.`;
     }
 
     if (hasMissingLocation && intake.clarification_questions && intake.clarification_questions.length > 0) {
       botReply += `\n\n💡 *टीप: ${intake.clarification_questions[0]}*`;
+    }
+
+    if (intake.is_mock) {
+      botReply +=
+        effectiveLanguage === 'en'
+          ? `\n\n🤖 *AI Engine Notice:* Answered via deterministic Mock AI fallback (\`${intake.model_used}\`).${policy.mandatory_human_review ? ' Queued for mandatory desk human review.' : ''}`
+          : effectiveLanguage === 'hi'
+          ? `\n\n🤖 *AI इंजन सूचना:* यह विश्लेषण Mock AI फ़ॉलबैक (\`${intake.model_used}\`) द्वारा किया गया है।${policy.mandatory_human_review ? ' मानव समीक्षा कतार (Human Review) में भेजा जाएगा।' : ''}`
+          : `\n\n🤖 *AI इंजिन सूचना:* हे विश्लेषण Master Marathi Mock AI (\`${intake.model_used}\`) द्वारे केले गेले आहे.${policy.mandatory_human_review ? ' मानवी पुनरावलोकनासाठी (Human Review) पाठवले जाईल.' : ''}`;
     }
 
     const structuredDraft = {
@@ -509,27 +534,43 @@ export async function POST(req: NextRequest) {
       location_text: intake.location_text,
       urgency: intake.urgency,
       department_id: policy.department_id,
+      department_code: policy.department_code,
       department_name: policy.department_name,
       sla_days: slaDays,
       sla_hours: policy.default_sla_hours,
       sensitive: policy.sensitive_case,
       identity_hidden: policy.identity_protection_required,
       auto_resolution_permitted: !policy.sensitive_case && policy.auto_routing_allowed,
+      mandatory_human_review: policy.mandatory_human_review,
+      human_review_reasons: policy.mandatory_human_review_reasons,
+      confidence: intake.confidence,
+      provider_mode: intake.provider_mode,
+      is_mock: intake.is_mock,
+      model_used: intake.model_used,
+      ai_failed: intake.ai_failed,
+      fallback_reason: intake.fallback_reason,
       missing_details: intake.missing_details,
       similarHistoricalCount: similarHistoricalCases.length,
       duplicateCount: (duplicateAnalysis.matched_complaints || []).length,
       raw_text: trimmed,
-      language,
+      language: effectiveLanguage,
     };
 
     return NextResponse.json({
       reply: botReply,
       intent: 'LODGE_GRIEVANCE',
+      aiMeta: {
+        provider_mode: intake.provider_mode,
+        is_mock: intake.is_mock,
+        model_used: intake.model_used,
+        ai_failed: intake.ai_failed,
+        fallback_reason: intake.fallback_reason,
+      },
       structuredDraft,
       quickReplies: [
-        language === 'en' ? 'Confirm and submit' : 'होय, तक्रार दाखल करा',
-        language === 'en' ? 'Edit location' : 'स्थळ बदला',
-        language === 'en' ? 'Add photo evidence' : 'फोटो जोडा',
+        effectiveLanguage === 'en' ? 'Confirm and submit' : 'होय, तक्रार दाखल करा',
+        effectiveLanguage === 'en' ? 'Edit location' : 'स्थळ बदला',
+        effectiveLanguage === 'en' ? 'Add photo evidence' : 'फोटो जोडा',
       ],
     });
   } catch (error: any) {

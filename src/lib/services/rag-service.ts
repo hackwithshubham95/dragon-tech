@@ -5,6 +5,114 @@
 
 import { prisma } from '@/lib/prisma';
 
+const RAG_ARCHIVE_CACHE_TTL_MS = 5 * 60_000;
+
+const TRILINGUAL_CONCEPT_REGEXES: Array<{ tag: string; regex: RegExp }> = [
+  { tag: 'WATER_LEAK', regex: /pipe|pipeline|leak|burst|पाइप|पाईप|गळती|गळत|रिसाव|फुटल|फूट/i },
+  { tag: 'WATER_CONTAM', regex: /contaminated|dirty water|polluted water|दूषित|गढूळ|गंदा पानी|मटमैला|पिवळे पाणी|दुर्गंधी.*पाणी|बदबूदार.*पानी/i },
+  { tag: 'WATER_SUPPLY', regex: /water supply|no water|irregular water|low pressure|पाणीपुरवठा|जलापूर्ति|पाणी येत नाही|नळाला पाणी|पानी नहीं|टंचाई|किल्लत/i },
+  { tag: 'DRAINAGE', regex: /drain|drainage|sewage|gutter|manhole|गटार|गटारे|गटर|नाली|सांडपाणी|गंदा पानी|चेंबर|नाला|तुंब|जाम|मैनहोल/i },
+  { tag: 'WASTE', regex: /waste|garbage|trash|dumping|compactor|कचरा|कूड़ा|घंटागाडी|कचरा गाड़ी|डम्पिंग|कचराकुंडी/i },
+  { tag: 'ROADS', regex: /road|pothole|asphalt|footpath|रस्ता|रस्ते|सड़क|खड्डा|खड्डे|गड्ढा|गड्ढे|फूटपाथ|फुटपाथ/i },
+  { tag: 'STREETLIGHT', regex: /streetlight|lamp|dark street|पथदिवा|पथदिवे|स्ट्रीट लाइट|दिवा|दिवे|बत्ती|काळोख|अंधेरा/i },
+  { tag: 'ELECTRIC_HAZARD', regex: /exposed wire|spark|shock|electric|विजेची तार|बिजली|शॉक|ठिणग्या|चिंगारी|करंट|खांब|खंभा|खंभे/i },
+  { tag: 'HEALTH_SANITATION', regex: /toilet|urinal|dispensary|phc|mosquito|शौचालय|दवाखाना|अस्पताल|आरोग्य|डास|मच्छर/i },
+  { tag: 'CORRUPTION_SENSITIVE', regex: /bribe|corruption|harassment|threat|लाच|भ्रष्टाचार|रिश्वत|घूस|छेडछाड|धमकी/i },
+];
+
+function extractConceptTags(text: string): Set<string> {
+  const tags = new Set<string>();
+  for (const entry of TRILINGUAL_CONCEPT_REGEXES) {
+    if (entry.regex.test(text)) tags.add(entry.tag);
+  }
+  return tags;
+}
+
+function tokenizeCivicText(text: string): Set<string> {
+  const tokens = (text || '')
+    .toLowerCase()
+    .replace(/[^\w\s\u0900-\u097F]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length > 2);
+  return new Set(tokens);
+}
+
+/**
+ * Builds an L2-normalized sparse embedding vector combining word tokens,
+ * character trigrams, and cross-lingual civic concept dimensions for Vector RAG.
+ */
+function buildNormalizedSparseVector(
+  text: string,
+  tokens: Set<string>,
+  concepts: Set<string>
+): Map<string, number> {
+  const vec = new Map<string, number>();
+  const addWeight = (dim: string, weight: number) => {
+    vec.set(dim, (vec.get(dim) || 0) + weight);
+  };
+
+  tokens.forEach((tok) => {
+    addWeight(`w:${tok}`, 1.0);
+  });
+
+  concepts.forEach((tag) => {
+    addWeight(`c:${tag}`, 2.5);
+  });
+
+  const clean = (text || '').toLowerCase().replace(/[^a-z0-9\u0900-\u097F]/g, '');
+  const maxChars = Math.min(clean.length, 240);
+  for (let i = 0; i <= maxChars - 3; i++) {
+    addWeight(`g:${clean.slice(i, i + 3)}`, 0.35);
+  }
+
+  let normSq = 0;
+  vec.forEach((val) => {
+    normSq += val * val;
+  });
+  const norm = Math.sqrt(normSq);
+  if (norm > 0) {
+    vec.forEach((val, key) => {
+      vec.set(key, val / norm);
+    });
+  }
+  return vec;
+}
+
+function sparseCosineSimilarity(a: Map<string, number>, b: Map<string, number>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+  let dot = 0;
+  smaller.forEach((val, key) => {
+    const other = larger.get(key);
+    if (other !== undefined) {
+      dot += val * other;
+    }
+  });
+  return Math.max(0, Math.min(1, dot));
+}
+
+interface IndexedArchiveCase {
+  grievance_id: string;
+  category_id: string | null;
+  complaint_text: string;
+  category: string;
+  subcategory: string | null;
+  itemCategory: string;
+  itemSubcat: string;
+  itemLoc: string;
+  itemLocality: string;
+  locationZone: string;
+  previous_resolution: string;
+  resolutionHours: number;
+  tokenSet: Set<string>;
+  conceptTags: Set<string>;
+  sparseVec: Map<string, number>;
+}
+
+const globalForRag = globalThis as unknown as {
+  __jansahayakRagIndex?: { items: IndexedArchiveCase[]; expiresAt: number };
+};
+
 export interface RetrievedHistoricalCase {
   case_id: string;
   category: string;
@@ -19,6 +127,7 @@ export interface RetrievedHistoricalCase {
     category_match_pct: number;
     locality_match_pct: number;
     keyword_overlap_pct: number;
+    vector_cosine_pct?: number;
     total_match_pct: number;
   };
 }
@@ -171,120 +280,157 @@ export class RagCaseMemoryService {
     const lowerLoc = (location || '').toLowerCase();
     const targetCatId = (categoryId || '').toUpperCase();
 
-    // Split text into meaningful tokens (filtering common short/stop words)
-    const tokens = lowerText
-      .replace(/[^\w\s\u0900-\u097F]/g, ' ')
-      .split(/\s+/)
-      .filter((t) => t.length > 2);
+    const queryTokens = tokenizeCivicText(lowerText);
+    const queryConcepts = extractConceptTags(`${text || ''} ${category || ''}`);
+    const queryVec = buildNormalizedSparseVector(`${category || ''} ${text || ''}`, queryTokens, queryConcepts);
 
     try {
-      // Query the 800 synthetic historical records in mock_grievance_history
-      const dbHistory = await prisma.mockGrievanceHistory.findMany({
-        take: 800,
-        select: {
-          grievance_id: true,
-          category_id: true,
-          complaint_text: true,
-          category: true,
-          subcategory: true,
-          broad_location_taluka: true,
-          broad_location_locality: true,
-          submission_date: true,
-          resolution_date: true,
-          status: true,
-          resolution_text: true,
-          sla_days: true,
-          data_origin: true,
-        },
-      });
+      const now = Date.now();
+      let indexedItems = globalForRag.__jansahayakRagIndex && globalForRag.__jansahayakRagIndex.expiresAt > now
+        ? globalForRag.__jansahayakRagIndex.items
+        : null;
 
-      if (dbHistory && dbHistory.length > 0) {
-        const scoredDbCases = dbHistory.map((item) => {
+      if (!indexedItems) {
+        // Query and pre-index the 800 synthetic historical records in mock_grievance_history once per 5m TTL
+        const dbHistory = await prisma.mockGrievanceHistory.findMany({
+          take: 800,
+          select: {
+            grievance_id: true,
+            category_id: true,
+            complaint_text: true,
+            category: true,
+            subcategory: true,
+            broad_location_taluka: true,
+            broad_location_locality: true,
+            submission_date: true,
+            resolution_date: true,
+            status: true,
+            resolution_text: true,
+            sla_days: true,
+            data_origin: true,
+          },
+        });
+
+        if (dbHistory && dbHistory.length > 0) {
+          indexedItems = dbHistory.map((item) => {
+            const itemCategory = (item.category || '').toLowerCase();
+            const itemSubcat = (item.subcategory || '').toLowerCase();
+            const itemLoc = [item.broad_location_taluka, item.broad_location_locality]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase();
+            const itemLocality = (item.broad_location_locality || '').toLowerCase();
+            const itemText = item.complaint_text || '';
+
+            let resolutionHours = 24;
+            if (item.submission_date && item.resolution_date) {
+              resolutionHours = Math.max(
+                1,
+                Math.round((item.resolution_date.getTime() - item.submission_date.getTime()) / (1000 * 3600))
+              );
+            } else if (item.sla_days) {
+              resolutionHours = item.sla_days * 24;
+            }
+
+            const locationZone =
+              [item.broad_location_taluka, item.broad_location_locality].filter(Boolean).join(' - ') ||
+              'Maharashtra Municipal Area';
+
+            const previous_resolution =
+              item.resolution_text ||
+              (item.status === 'Resolved'
+                ? 'Standard field resolution executed by municipal department crew.'
+                : 'Under active field inspection by municipal department.');
+
+            const combinedSource = `${item.category} ${item.subcategory || ''} ${itemText}`;
+            const tokenSet = tokenizeCivicText(combinedSource);
+            const conceptTags = extractConceptTags(combinedSource);
+            return {
+              grievance_id: item.grievance_id,
+              category_id: item.category_id,
+              complaint_text: itemText,
+              category: item.category,
+              subcategory: item.subcategory,
+              itemCategory,
+              itemSubcat,
+              itemLoc,
+              itemLocality,
+              locationZone,
+              previous_resolution,
+              resolutionHours,
+              tokenSet,
+              conceptTags,
+              sparseVec: buildNormalizedSparseVector(combinedSource, tokenSet, conceptTags),
+            };
+          });
+
+          globalForRag.__jansahayakRagIndex = {
+            items: indexedItems,
+            expiresAt: now + RAG_ARCHIVE_CACHE_TTL_MS,
+          };
+        }
+      }
+
+      if (indexedItems && indexedItems.length > 0) {
+        const scoredDbCases = indexedItems.map((item) => {
           let catScore = 0;
           let locScore = 0;
           let kwScore = 0;
 
-          const itemCategory = (item.category || '').toLowerCase();
-          const itemSubcat = (item.subcategory || '').toLowerCase();
-          const itemLoc = [item.broad_location_taluka, item.broad_location_locality]
-            .filter(Boolean)
-            .join(' ')
-            .toLowerCase();
-          const itemLocality = (item.broad_location_locality || '').toLowerCase();
-          const itemText = (item.complaint_text || '').toLowerCase();
-
           // 1. Category exact match by Category ID or text
           if (targetCatId && item.category_id === targetCatId) {
-            catScore = 0.50;
+            catScore = 0.5;
           } else if (lowerCategory) {
-            if (itemCategory === lowerCategory || itemSubcat === lowerCategory) {
+            if (item.itemCategory === lowerCategory || item.itemSubcat === lowerCategory) {
               catScore = 0.45;
-            } else if (itemCategory.includes(lowerCategory) || lowerCategory.includes(itemCategory)) {
+            } else if (item.itemCategory.includes(lowerCategory) || lowerCategory.includes(item.itemCategory)) {
               catScore = 0.25;
             }
           }
 
           // 2. Location / Taluka overlap
-          if (lowerLoc) {
-            if (itemLoc.includes(lowerLoc) || lowerLoc.includes(itemLocality)) {
-              locScore = 0.2;
-            }
+          if (lowerLoc && (item.itemLoc.includes(lowerLoc) || (item.itemLocality && lowerLoc.includes(item.itemLocality)))) {
+            locScore = 0.2;
           }
 
-          // 3. Keyword / token overlap in complaint text
-          const itemTokens = itemText.replace(/[^\w\s\u0900-\u097F]/g, ' ').split(/\s+/);
-          const overlap = tokens.filter((t) => itemTokens.includes(t)).length;
-          if (overlap > 0) {
-            kwScore = Math.min(0.3, overlap * 0.06);
+          // 3. Vector RAG Cosine Similarity + O(K) token/concept overlap (Marathi/Hindi/Minglish <-> English archive)
+          let overlap = 0;
+          queryTokens.forEach((t) => {
+            if (item.tokenSet.has(t)) overlap++;
+          });
+          let conceptOverlap = 0;
+          queryConcepts.forEach((tag) => {
+            if (item.conceptTags.has(tag)) conceptOverlap++;
+          });
+          const vecSim = sparseCosineSimilarity(queryVec, item.sparseVec);
+
+          if (overlap > 0 || conceptOverlap > 0 || vecSim > 0.05) {
+            kwScore = Math.min(0.32, overlap * 0.05 + conceptOverlap * 0.1 + vecSim * 0.25);
           }
 
           const score = catScore + locScore + kwScore;
-
-          // Compute resolution time in hours
-          let resolutionHours = 24;
-          if (item.submission_date && item.resolution_date) {
-            resolutionHours = Math.max(
-              1,
-              Math.round((item.resolution_date.getTime() - item.submission_date.getTime()) / (1000 * 3600))
-            );
-          } else if (item.sla_days) {
-            resolutionHours = item.sla_days * 24;
-          }
-
           const finalScore = parseFloat(Math.min(0.98, Math.max(0.35, score)).toFixed(2));
-          const locationZone = [item.broad_location_taluka, item.broad_location_locality]
-            .filter(Boolean)
-            .join(' - ') || 'Maharashtra Municipal Area';
-
-          const catPct = Math.round(catScore * 100);
-          const locPct = Math.round(locScore * 100);
-          const kwPct = Math.round(kwScore * 100);
-          const totalPct = Math.round(finalScore * 100);
 
           return {
             case_id: item.grievance_id,
             category: item.category + (item.subcategory ? ` (${item.subcategory})` : ''),
-            location_zone: locationZone,
+            location_zone: item.locationZone,
             original_issue: item.complaint_text,
-            previous_resolution:
-              item.resolution_text ||
-              (item.status === 'Resolved'
-                ? 'Standard field resolution executed by municipal department crew.'
-                : 'Under active field inspection by municipal department.'),
-            previous_resolution_time_hours: resolutionHours,
+            previous_resolution: item.previous_resolution,
+            previous_resolution_time_hours: item.resolutionHours,
             similarity_score: finalScore,
             similarity_breakdown: {
-              category_match_pct: catPct,
-              locality_match_pct: locPct,
-              keyword_overlap_pct: kwPct,
-              total_match_pct: totalPct,
+              category_match_pct: Math.round(catScore * 100),
+              locality_match_pct: Math.round(locScore * 100),
+              keyword_overlap_pct: Math.round(kwScore * 100),
+              vector_cosine_pct: Math.round(vecSim * 100),
+              total_match_pct: Math.round(finalScore * 100),
             },
-            relevance_reason: `Historical precedent in ${locationZone} for '${item.category}'. Supporting evidence only.`,
+            relevance_reason: `Vector RAG + category match in ${item.locationZone} for '${item.category}'. Supporting evidence only.`,
             data_origin: 'MAHARASHTRA_CIVIC_ARCHIVE',
           };
         });
 
-        // Sort descending by similarity score
         scoredDbCases.sort((a, b) => b.similarity_score - a.similarity_score);
         return scoredDbCases.slice(0, limit);
       }
@@ -318,8 +464,11 @@ export class RagCaseMemoryService {
       }
 
       // 4. Token overlap with original issue
-      const issueTokens = item.original_issue.toLowerCase().split(/\s+/);
-      const overlap = tokens.filter((t) => issueTokens.includes(t)).length;
+      const issueTokens = new Set(item.original_issue.toLowerCase().split(/\s+/));
+      let overlap = 0;
+      queryTokens.forEach((t) => {
+        if (issueTokens.has(t)) overlap++;
+      });
       score += Math.min(0.2, overlap * 0.04);
 
       // Normalize between 0.35 and 0.98
@@ -374,6 +523,18 @@ export class RagCaseMemoryService {
       materials = 'Hydrated lime powder disinfectant (कळीचा चुना) & Bleaching powder';
       durationHours = 14.5;
       costInr = 6500;
+    } else if (
+      catLower.includes('contaminated') ||
+      catLower.includes('water quality') ||
+      catLower.includes('dirty water') ||
+      catLower.includes('दूषित') ||
+      catLower.includes('गढूळ')
+    ) {
+      action = 'Collect water sample for OT & bacteriological testing; shock-chlorinate ward overhead tank and flush contaminated dead-end line.';
+      equipment = 'Portable Orthotolidine (OT) water quality testing kit & mobile chlorination dosing unit';
+      materials = 'Sodium hypochlorite / chlorine tablets & sterile sample collection vials';
+      durationHours = 10.0;
+      costInr = 9500;
     } else if (catLower.includes('water') || catLower.includes('leak') || catLower.includes('पाणी') || catLower.includes('गळती')) {
       action = 'Isolate feeder valve manifold; excavate utility trench; replace damaged pipe segment with ductile iron sleeve collar.';
       equipment = 'Feeder isolation valve key, JCB mini-excavator, hydraulic pipe cutter';
@@ -394,7 +555,14 @@ export class RagCaseMemoryService {
       materials = '70W/120W Philips LED street fixture, porcelain insulator, 10mm stay wire';
       durationHours = 8.0;
       costInr = 7500;
-    } else if (catLower.includes('drain') || catLower.includes('sewage') || catLower.includes('गटार') || catLower.includes('मलनिस्सारण')) {
+    } else if (
+      catLower.includes('drain') ||
+      catLower.includes('sewage') ||
+      catLower.includes('गटार') ||
+      catLower.includes('मलनिस्सारण') ||
+      catLower.includes('सांडपाणी') ||
+      catLower.includes('चेंबर')
+    ) {
       action = 'Deploy vacuum suction jetting machine unit to desilt blocked storm drain; clear single-use plastic and replace broken manhole cover.';
       equipment = 'High-pressure vacuum suction jetting machine unit (6000L)';
       materials = 'Heavy-duty Ductile Iron (DI) manhole cover with frame & chlorination tablets';

@@ -1,5 +1,5 @@
 // JanSahayak AI - Root Incidents & Duplicate Cluster API (Agent 04: No Silent Drops)
-// GET: Lists clustered Root Incidents + supports live ?scanText=... multi-factor detection
+// GET: Lists clustered Root Incidents, single ?id= details, or ?scanText= multi-factor detection
 // POST: Runs multi-factor clustering or cascades status updates to ALL linked citizen tokens.
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -12,9 +12,39 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const department_id = searchParams.get('department_id');
+    const id = searchParams.get('id');
     const scanText = searchParams.get('scanText');
     const scanCategory = searchParams.get('category') || 'Water Supply';
     const scanLocation = searchParams.get('location') || '';
+
+    if (id) {
+      const incident = await prisma.rootIncident.findFirst({
+        where: { OR: [{ id }, { incident_code: id }] },
+        include: {
+          department: true,
+          zone: true,
+          complaints: {
+            include: {
+              citizen: { select: { name: true, phone: true } },
+              assigned_officer: { include: { user: { select: { name: true } } } },
+              events: { orderBy: { created_at: 'desc' }, take: 5 },
+            },
+            orderBy: { created_at: 'asc' },
+          },
+        },
+      });
+      if (!incident) {
+        return NextResponse.json({ error: 'Root incident not found' }, { status: 404 });
+      }
+      const reviews = await prisma.duplicateCandidateReview.findMany({
+        where: { root_incident_id: incident.id },
+        include: {
+          source_complaint: { select: { complaint_id: true } },
+          candidate_complaint: { select: { complaint_id: true } },
+        },
+      });
+      return NextResponse.json({ success: true, incident, reviews });
+    }
 
     const where: any = {};
     if (department_id && department_id !== 'ALL') {
@@ -31,7 +61,7 @@ export async function GET(req: NextRequest) {
             citizen: { select: { name: true, phone: true } },
             assigned_officer: { include: { user: { select: { name: true } } } },
           },
-          orderBy: { created_at: 'desc' },
+          orderBy: { created_at: 'asc' },
         },
       },
       orderBy: { created_at: 'desc' },

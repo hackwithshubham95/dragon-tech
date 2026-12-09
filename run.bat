@@ -80,9 +80,9 @@ echo  Demo Login Accounts - Password for all: demo123
 echo ============================================================
 echo  Citizen:          citizen@jansahayak.gov.in
 echo  CFC Clerk:        cfc@jansahayak.gov.in
-echo  Grievance Desk:   desk@jansahayak.gov.in
-echo  Supervisor:       supervisor@jansahayak.gov.in
-echo  Field Officer:    fieldofficer@jansahayak.gov.in
+echo  Grievance Desk:   grievance@jansahayak.gov.in
+echo  Supervisor:       supervisor.swm@jansahayak.gov.in
+echo  Field Officer:    field.swm@jansahayak.gov.in
 echo  Senior Officer:   senior@jansahayak.gov.in
 echo  Admin:            admin@jansahayak.gov.in
 echo ============================================================

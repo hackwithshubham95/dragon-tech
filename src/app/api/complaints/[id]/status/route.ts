@@ -1,15 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { validateStateTransition, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
+import { validateStateTransition, getAvailableNextStates, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    if (!sessionUser) {
+      return NextResponse.json({ error: 'Authentication required to update complaint status.' }, { status: 401 });
+    }
+
     const { id } = params;
     const body = await req.json();
-    const { to_status, remarks, changed_by_id } = body;
+    const { to_status, remarks } = body;
 
     if (!to_status) {
       return NextResponse.json({ error: 'Target status (to_status) is required' }, { status: 400 });
@@ -37,6 +43,26 @@ export async function POST(
         { status: 400 }
       );
     }
+
+    // ROLE & SENSITIVE CASE VALIDATION
+    if (sessionUser.role === 'CITIZEN' && complaint.citizen_id !== sessionUser.id) {
+      return NextResponse.json({ error: 'Access denied: cannot modify another citizen grievance.' }, { status: 403 });
+    }
+    if (to_status === 'CLOSED' && complaint.sensitive_flag && !['SENIOR_OFFICER', 'ADMIN'].includes(sessionUser.role)) {
+      return NextResponse.json(
+        { error: 'Statutory Guard: Sensitive cases can only be closed by Senior Officer or Admin.' },
+        { status: 403 }
+      );
+    }
+    const roleAllowed = getAvailableNextStates(complaint.status, sessionUser.role);
+    if (!roleAllowed.includes(to_status as ComplaintState)) {
+      return NextResponse.json(
+        { error: `Role '${sessionUser.role}' is not permitted to transition from '${complaint.status}' to '${to_status}'.` },
+        { status: 403 }
+      );
+    }
+
+    const changed_by_id = sessionUser.id;
 
     // Execute state transition
     const updated = await prisma.complaint.update({

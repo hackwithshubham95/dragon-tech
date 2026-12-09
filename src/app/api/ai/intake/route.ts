@@ -10,8 +10,10 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { text, voiceTranscript, language, location, photoMetadata } = body;
+    const trimmedText = typeof text === 'string' ? text.trim() : '';
+    const trimmedVoice = typeof voiceTranscript === 'string' ? voiceTranscript.trim() : '';
 
-    if (!text && !voiceTranscript) {
+    if (!trimmedText && !trimmedVoice) {
       return NextResponse.json(
         { error: 'Please provide grievance text or voice transcript.' },
         { status: 400 }
@@ -19,8 +21,8 @@ export async function POST(req: NextRequest) {
     }
 
     const analysis = await CaseOrchestrator.analyzeIntake({
-      text: text || '',
-      voiceTranscript,
+      text: trimmedText,
+      voiceTranscript: trimmedVoice || undefined,
       language,
       location,
       photoMetadata,

@@ -4,9 +4,13 @@ import { prisma } from '@/lib/prisma';
 
 export async function GET(req: NextRequest) {
   try {
-    const logs = AgentToolExecutor.getRecentLogs(50);
+    const { searchParams } = new URL(req.url);
+    const toolName = searchParams.get('toolName') || undefined;
+    const status = searchParams.get('status') || undefined;
+    const limit = Math.min(parseInt(searchParams.get('limit') || '50', 10), 100);
 
-    // Also fetch the most recent tool events from the database for historical persistence
+    const logs = await AgentToolExecutor.getRecentLogs(limit, { toolName, status });
+
     const dbEvents = await prisma.complaintEvent.findMany({
       where: {
         event_type: {
@@ -14,7 +18,10 @@ export async function GET(req: NextRequest) {
             'TOOL_DATABASE_MUTATION',
             'TOOL_AUTONOMOUS_ASSIGNMENT',
             'MOCK_WEBHOOK_DISPATCHED',
+            'EXTERNAL_WEBHOOK_DISPATCHED',
             'MULTICHANNEL_NOTIFICATION_DISPATCHED',
+            'SLA_PREDICTIVE_ALERT',
+            'ROOT_INCIDENT_LINKED',
             'COMPLAINT_REGISTERED',
           ],
         },
@@ -25,15 +32,19 @@ export async function GET(req: NextRequest) {
         },
       },
       orderBy: { created_at: 'desc' },
-      take: 20,
+      take: 25,
     });
 
-    // Counts
-    const webhookCount = await prisma.complaintEvent.count({
-      where: { event_type: 'MOCK_WEBHOOK_DISPATCHED' },
-    });
-    const notificationCount = await prisma.notification.count();
-    const assignmentCount = await prisma.complaintAssignment.count();
+    const [webhookCount, notificationCount, assignmentCount, totalPersistedLogs, failedToolCount] =
+      await Promise.all([
+        prisma.complaintEvent.count({
+          where: { event_type: { in: ['MOCK_WEBHOOK_DISPATCHED', 'EXTERNAL_WEBHOOK_DISPATCHED'] } },
+        }),
+        prisma.notification.count(),
+        prisma.complaintAssignment.count(),
+        prisma.agentToolExecutionLog.count(),
+        prisma.agentToolExecutionLog.count({ where: { status: 'FAILED' } }),
+      ]);
 
     return NextResponse.json({
       success: true,
@@ -43,7 +54,9 @@ export async function GET(req: NextRequest) {
         totalWebhooksDispatched: webhookCount,
         totalNotificationsDelivered: notificationCount,
         totalAutonomousAssignments: assignmentCount,
-        agentExecutionStatus: 'ONLINE / ACTIVE',
+        totalPersistedToolLogs: totalPersistedLogs,
+        failedToolExecutions: failedToolCount,
+        agentExecutionStatus: 'ONLINE / ACTIVE (PERSISTENT DB)',
       },
     });
   } catch (error: any) {
