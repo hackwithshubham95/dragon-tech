@@ -1,13 +1,20 @@
-// JanSahayak AI - Root Incidents & Duplicate Cluster API
-// Surfaces grouped incidents (e.g., INC-1001) and all linked individual citizen complaints.
+// JanSahayak AI - Root Incidents & Duplicate Cluster API (Agent 04: No Silent Drops)
+// GET: Lists clustered Root Incidents + supports live ?scanText=... multi-factor detection
+// POST: Runs multi-factor clustering or cascades status updates to ALL linked citizen tokens.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { DuplicateService } from '@/lib/services/duplicate-service';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const department_id = searchParams.get('department_id');
+    const scanText = searchParams.get('scanText');
+    const scanCategory = searchParams.get('category') || 'Water Supply';
+    const scanLocation = searchParams.get('location') || '';
 
     const where: any = {};
     if (department_id && department_id !== 'ALL') {
@@ -30,13 +37,61 @@ export async function GET(req: NextRequest) {
       orderBy: { created_at: 'desc' },
     });
 
+    let liveScan = null;
+    if (scanText) {
+      liveScan = await DuplicateService.detectDuplicates({
+        department_id: department_id || 'ALL',
+        category: scanCategory,
+        location: scanLocation,
+        description: scanText,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       incidents,
       total: incidents.length,
+      liveScan,
     });
   } catch (error: any) {
     console.error('Root incidents fetch error:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { action } = body;
+
+    if (action === 'DETECT_CLUSTER') {
+      const result = await DuplicateService.detectDuplicates({
+        department_id: body.department_id || 'ALL',
+        category: body.category || 'Water Supply',
+        location: body.location || '',
+        description: body.description || '',
+        timeWindowDays: Number(body.timeWindowDays) || 14,
+      });
+      return NextResponse.json({ success: true, result });
+    }
+
+    if (action === 'CASCADE_UPDATE') {
+      const { rootIncidentId, incidentStatus, updateMessage, actorId } = body;
+      if (!rootIncidentId || !updateMessage) {
+        return NextResponse.json({ error: 'rootIncidentId and updateMessage are required' }, { status: 400 });
+      }
+      const res = await DuplicateService.cascadeUpdateRootIncident({
+        rootIncidentId,
+        incidentStatus,
+        updateMessage,
+        actorId,
+      });
+      return NextResponse.json({ success: true, ...res });
+    }
+
+    return NextResponse.json({ error: 'Unsupported action. Use DETECT_CLUSTER or CASCADE_UPDATE.' }, { status: 400 });
+  } catch (error: any) {
+    console.error('Root incidents POST error:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

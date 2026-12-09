@@ -285,10 +285,21 @@ export class AgentToolExecutor {
         throw new Error(`Complaint #${complaintId} not found.`);
       }
 
-      // Check for synthetic webhook id in department directory
-      const deptDir = await prisma.departmentDirectory.findUnique({
-        where: { department_id: complaint.department_id },
-      });
+      // Resolve DepartmentDirectory & GrievanceCategoryMaster from uploaded datasheet
+      const deptCodeToDirId: Record<string, string> = {
+        PWD: 'D001',
+        WTR: 'D002',
+        SAN: 'D003',
+        SWM: 'D003',
+        ELE: 'D005',
+      };
+      const dirId = deptCodeToDirId[complaint.department.code || ''] || 'D020';
+      const [deptDir, catMaster] = await Promise.all([
+        prisma.departmentDirectory.findUnique({ where: { department_id: dirId } }),
+        prisma.grievanceCategoryMaster.findFirst({
+          where: { responsible_department_id: dirId },
+        }),
+      ]);
 
       const webhookId = deptDir?.mock_webhook_id || `MOCK-WEBHOOK-${complaint.department.code || 'DEPT'}`;
       const webhookUrl =
@@ -320,6 +331,10 @@ export class AgentToolExecutor {
         },
         metadata: {
           is_synthetic_demo: true,
+          datasheet_department_id: deptDir?.department_id || dirId,
+          datasheet_department_name: deptDir?.department_name || complaint.department.name,
+          datasheet_contact_email_demo: deptDir?.contact_email_demo || 'demo-grievance@example.invalid',
+          datasheet_default_assignee: catMaster?.default_assignee || 'Duty Officer (Demo)',
           security_rule: 'Non-operational mock payload recorded safely for workflow evaluation.',
         },
         ...customPayload,

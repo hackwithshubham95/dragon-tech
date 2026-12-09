@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { AnimatePresence, motion } from '@/lib/motion';
-import { BarChart3, BellRing, FilePlus2, Home, LogOut, Megaphone, Search, Shield, UserRound } from 'lucide-react';
+import { BarChart3, BellRing, Bot, FilePlus2, Home, LogOut, Megaphone, Search, Shield, UserRound } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
@@ -15,6 +15,7 @@ import { cx } from './ui';
 const NAV = [
   { to: '/', key: 'navHome', Icon: Home, end: true },
   { to: '/new', key: 'navNew', Icon: FilePlus2 },
+  { to: '/citizen/chat', key: 'navChat', Icon: Bot },
   { to: '/my', key: 'navMine', Icon: BellRing },
   { to: '/track', key: 'navTrack', Icon: Search },
   { to: '/transparency', key: 'navTransparency', Icon: BarChart3 },

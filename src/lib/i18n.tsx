@@ -52,6 +52,7 @@ const D: Record<string, Tri> = {
 
   navHome: ['Home', 'मुखपृष्ठ', 'होम'],
   navNew: ['File grievance', 'तक्रार नोंदवा', 'शिकायत दर्ज करें'],
+  navChat: ['AI Chat', 'AI चॅट', 'AI चैट'],
   navMine: ['My grievances', 'माझ्या तक्रारी', 'मेरी शिकायतें'],
   navTrack: ['Track by token', 'टोकनने मागोवा', 'टोकन से ट्रैक'],
   navTransparency: ['Transparency board', 'पारदर्शकता फलक', 'पारदर्शिता बोर्ड'],

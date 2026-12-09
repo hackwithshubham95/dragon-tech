@@ -3,6 +3,9 @@ export type ModuleId =
   | 'grid'
   | 'charter'
   | 'ai'
+  | 'agents_hub'
+  | 'agentic'
+  | 'trace'
   | 'ledger'
   | 'audit'
   | 'staff'
@@ -58,6 +61,33 @@ export const MODULES: ModuleDef[] = [
     icon: 'BrainCircuit',
     group: 'governance',
     blurb: 'Confidence threshold, knowledge base indexing and guardrails',
+  },
+  {
+    id: 'agents_hub',
+    path: '/admin/agents-hub',
+    label: 'All 6 AI Agents Hub',
+    label_mr: '६ AI एजंट्स केंद्र',
+    icon: 'Sparkles',
+    group: 'governance',
+    blurb: 'End-to-end workbench for all 6 HackFusion agents and datasheet',
+  },
+  {
+    id: 'agentic',
+    path: '/staff/agentic-tools',
+    label: 'Agentic Tools (06)',
+    label_mr: 'स्वयंचलित साधने (०६)',
+    icon: 'Zap',
+    group: 'operations',
+    blurb: 'Autonomous DB updates, webhooks and citizen notifications',
+  },
+  {
+    id: 'trace',
+    path: '/trace',
+    label: 'Live Decision Trace',
+    label_mr: 'निर्णय शोध',
+    icon: 'Activity',
+    group: 'governance',
+    blurb: 'Real-time agent workflow and policy decision events',
   },
   {
     id: 'ledger',
@@ -196,16 +226,16 @@ export const ROLES: RoleDef[] = [
 
 export const ROLE_ACCESS: Record<string, ModuleId[]> = {
   clerk: ['command', 'grid', 'clerk'],
-  desk_operator: ['command', 'grid', 'clerk', 'desk'],
-  grievance_desk: ['command', 'grid', 'clerk', 'desk'],
-  supervisor: ['command', 'grid', 'charter', 'staff', 'desk', 'supervisor', 'field'],
+  desk_operator: ['command', 'grid', 'clerk', 'desk', 'agents_hub', 'agentic'],
+  grievance_desk: ['command', 'grid', 'clerk', 'desk', 'agents_hub', 'agentic'],
+  supervisor: ['command', 'grid', 'charter', 'staff', 'desk', 'supervisor', 'field', 'agents_hub', 'agentic', 'trace'],
   field_je: ['command', 'grid', 'field'],
   field_engineer: ['command', 'grid', 'field'],
   senior_engineer: ['command', 'grid', 'ledger', 'field', 'estimation'],
-  senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation'],
-  admin: ['command', 'grid', 'charter', 'ai', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  executive: ['command', 'grid', 'charter', 'ai', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  auditor: ['command', 'grid', 'audit', 'charter', 'ai'],
+  senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation', 'agents_hub', 'trace'],
+  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  auditor: ['command', 'grid', 'audit', 'charter', 'ai', 'agents_hub', 'trace'],
 };
 
 export const READ_ONLY_ROLES = ['auditor'];

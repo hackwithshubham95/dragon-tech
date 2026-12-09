@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
 import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
+import { PolicyService } from '@/lib/services/policy-service';
+import { DuplicateService } from '@/lib/services/duplicate-service';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 
 function uiStageToPrismaStatus(stage?: string, status?: string, approvalStatus?: string): string | undefined {
   if (status === 'closed') return 'CLOSED';
@@ -127,8 +130,30 @@ export async function POST(req: NextRequest) {
     };
 
     const store = readGovStore();
-    const textLower = `${b.title || ''} ${b.description || ''}`.toLowerCase();
-    const isSensitive = store.keywords.some((k) => k.blocks_auto_close && textLower.includes(k.keyword));
+    const rawText = `${b.title || ''} ${b.description || ''}`.trim();
+    const textLower = rawText.toLowerCase();
+    const keywordSensitive = store.keywords.some((k) => k.blocks_auto_close && textLower.includes(k.keyword));
+
+    // Agent 02: Evaluate against GrievanceCategoryMaster datasheet
+    const policyEval = await PolicyService.evaluateFromMaster({
+      category: b.category || 'other',
+      subcategory: b.landmark || '',
+      description: rawText,
+      location_text: b.location_text || '',
+      urgency: (urgencyMap[b.priority] as any) || 'MEDIUM',
+      affected_population: 'Ward residents',
+      missing_details: [],
+      language: b.language || 'en',
+      sensitive: keywordSensitive,
+      confidence: keywordSensitive ? 0.72 : 0.94,
+      suggested_department_code: 'SWM',
+    });
+
+    const isSensitive = keywordSensitive || policyEval.sensitive_case;
+    const effectiveDue = policyEval.default_sla_hours
+      ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
+      : due;
+    const resolvedDeptId = policyEval.department_id || departmentId;
 
     const created = await prisma.complaint.create({
       data: {
@@ -140,14 +165,15 @@ export async function POST(req: NextRequest) {
         subcategory: b.landmark || null,
         description: b.title || b.description || '',
         location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
-        urgency: urgencyMap[b.priority] || 'MEDIUM',
-        priority: priorityMap[b.priority] || 'MEDIUM',
-        status: isSensitive ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
-        department_id: departmentId,
-        zone_id: b.ward_id || null,
+        urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
+        priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
+        status: isSensitive || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
+        department_id: resolvedDeptId,
+        zone_id: b.ward_id || policyEval.zone_id || null,
         sensitive_flag: isSensitive,
+        identity_protection_flag: isSensitive || policyEval.identity_protection_required,
         confidence_score: isSensitive ? 0.72 : 0.94,
-        sla_deadline: due,
+        sla_deadline: effectiveDue,
         created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : citizenId,
       },
       include: {
@@ -191,6 +217,45 @@ export async function POST(req: NextRequest) {
         remarks: `Registered via ${b.channel || 'web'}`,
       },
     });
+
+    // Agent 04: Duplicate check & Zero-Silent-Drops RootIncident linking
+    try {
+      const dupCheck = await DuplicateService.detectDuplicates({
+        department_id: created.department_id,
+        category: created.category,
+        location: created.location,
+        description: created.description,
+        currentComplaintId: created.id,
+      });
+      if (dupCheck.recommendation === 'GROUP_UNDER_ROOT_INCIDENT' && dupCheck.matched_complaints.length > 0) {
+        await DuplicateService.linkToRootIncident({
+          complaintId: created.id,
+          departmentId: created.department_id,
+          zoneId: created.zone_id,
+          category: created.category,
+          location: created.location,
+          matchedComplaintIds: dupCheck.matched_complaints.map((m) => m.id),
+          actorId: citizenId,
+        });
+      }
+    } catch (dupErr) {
+      console.warn('Non-blocking duplicate clustering notice:', dupErr);
+    }
+
+    // Agent 06: Dispatch mock webhook & real-time status notification
+    try {
+      await AgentToolExecutor.toolDispatchWebhook({
+        complaintId: created.id,
+        eventType: 'GRIEVANCE_REGISTERED',
+        webhookTarget: 'mock',
+      });
+      await AgentToolExecutor.toolSendMultichannelNotification({
+        complaintId: created.id,
+        channels: ['WHATSAPP', 'EMAIL'],
+      });
+    } catch (toolErr) {
+      console.warn('Non-blocking AgentToolExecutor notice:', toolErr);
+    }
 
     const refreshed = await prisma.complaint.findUnique({
       where: { id: created.id },

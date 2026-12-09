@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { AnimatePresence, motion } from '@/lib/motion';
 import {
+  Activity,
   BrainCircuit,
   ClipboardPen,
   EyeOff,
@@ -17,11 +18,13 @@ import {
   Ruler,
   ScrollText,
   ShieldCheck,
+  Sparkles,
   Table2,
   Timer,
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useGov } from '@/context/GovContext';
@@ -37,6 +40,9 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   Table2,
   ScrollText,
   BrainCircuit,
+  Sparkles,
+  Zap,
+  Activity,
   Landmark,
   ShieldCheck,
   Users,
