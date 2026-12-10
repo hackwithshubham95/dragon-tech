@@ -103,6 +103,11 @@ export async function POST(req: NextRequest) {
           )
         : 24;
 
+    const ragRetrievalMode = retrievedPrecedents[0]?.retrieval_mode || 'SPARSE_FALLBACK';
+    const ragVectorBackend = retrievedPrecedents[0]?.vector_store_backend || 'IN_MEMORY_SPARSE_FALLBACK';
+    const ragEmbeddingModel = retrievedPrecedents[0]?.embedding_model || 'deterministic-sparse-v1';
+    const ragFallbackReason = retrievedPrecedents[0]?.fallback_reason || null;
+
     // Generate AI Synthesized Field SOP Recommendation
     const synthesizedSop = RagCaseMemoryService.synthesizeFieldSop(
       retrievedPrecedents,
@@ -137,16 +142,21 @@ export async function POST(req: NextRequest) {
       },
       {
         agent: 'Agent 3: Case Memory RAG Agent',
-        status: 'SUCCESS',
+        status: ragRetrievalMode === 'DENSE_SQLITE_COSINE' ? 'DENSE_SQLITE_COSINE' : 'SPARSE_FALLBACK',
         durationMs: t3Duration,
-        summary: `Queried 800 historical municipal records in mock_grievance_history. Retrieved top ${retrievedPrecedents.length} precedents. Average past resolution time: ${avgResolutionHours} hrs.`,
+        summary: `Queried 800 historical municipal records via ${ragRetrievalMode} (${ragEmbeddingModel}). Retrieved top ${retrievedPrecedents.length} precedents. Average past resolution time: ${avgResolutionHours} hrs.`,
         details: {
           corpus_size: 800,
+          retrieval_mode: ragRetrievalMode,
+          vector_store_backend: ragVectorBackend,
+          embedding_model: ragEmbeddingModel,
+          fallback_reason: ragFallbackReason,
           precedents_retrieved: retrievedPrecedents.map((p) => ({
             case_id: p.case_id,
             category: p.category,
             similarity: `${Math.round(p.similarity_score * 100)}%`,
             prev_resolution_hours: p.previous_resolution_time_hours,
+            rationale: p.relevance_reason,
           })),
           hackfusion_disclaimer:
             'Historical cases are supporting evidence only; system never blindly copies past decisions.',
@@ -197,6 +207,10 @@ export async function POST(req: NextRequest) {
         precedents: retrievedPrecedents,
         avg_resolution_hours: avgResolutionHours,
         corpus_records: 800,
+        retrieval_mode: ragRetrievalMode,
+        vector_store_backend: ragVectorBackend,
+        embedding_model: ragEmbeddingModel,
+        fallback_reason: ragFallbackReason,
         synthesized_sop: synthesizedSop,
         disclaimer:
           'Historical cases are supporting evidence only; system never blindly copies past decisions.',

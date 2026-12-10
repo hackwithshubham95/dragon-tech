@@ -5,6 +5,12 @@
 
 import { prisma } from '@/lib/prisma';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
+import {
+  generateDenseEmbedding,
+  maskEmbeddingInput,
+  validateEmbeddingModelConfig,
+} from './embedding-service';
+import { defaultVectorStore, VectorStore } from './vector-store';
 
 const RAG_ARCHIVE_CACHE_TTL_MS = 5 * 60_000;
 
@@ -123,6 +129,11 @@ export interface RetrievedHistoricalCase {
   previous_resolution_time_hours: number;
   similarity_score: number;
   relevance_reason: string;
+  matched_text_excerpt?: string;
+  retrieval_mode?: 'DENSE_SQLITE_COSINE' | 'SPARSE_FALLBACK';
+  vector_store_backend?: 'SQLITE_IN_PROCESS_COSINE' | 'IN_MEMORY_SPARSE_FALLBACK';
+  embedding_model?: string;
+  fallback_reason?: string | null;
   data_origin?: string;
   similarity_breakdown?: {
     category_match_pct: number;
@@ -277,8 +288,19 @@ export class RagCaseMemoryService {
     complaintId?: string;
     complaintToken?: string;
     skipAudit?: boolean;
+    vectorStore?: VectorStore;
   }): Promise<RetrievedHistoricalCase[]> {
-    const { text, category, categoryId, location, limit = 3, complaintId, complaintToken, skipAudit } = query;
+    const {
+      text,
+      category,
+      categoryId,
+      location,
+      limit = 3,
+      complaintId,
+      complaintToken,
+      skipAudit,
+      vectorStore = defaultVectorStore,
+    } = query;
     const lowerText = (text || '').toLowerCase();
     const lowerCategory = (category || '').toLowerCase();
     const lowerLoc = (location || '').toLowerCase();
@@ -287,6 +309,118 @@ export class RagCaseMemoryService {
     const queryTokens = tokenizeCivicText(lowerText);
     const queryConcepts = extractConceptTags(`${text || ''} ${category || ''}`);
     const queryVec = buildNormalizedSparseVector(`${category || ''} ${text || ''}`, queryTokens, queryConcepts);
+
+    // -----------------------------------------------------------------------
+    // 1. DENSE VECTOR SEARCH PATH (Persistent SQLite + In-Process Cosine)
+    // -----------------------------------------------------------------------
+    const embValidation = validateEmbeddingModelConfig(process.env.EMBEDDING_MODEL);
+    let fallbackReason: string | null = embValidation.valid ? null : embValidation.reason || 'Invalid EMBEDDING_MODEL';
+
+    if (embValidation.valid) {
+      try {
+        const denseQueryInput = maskEmbeddingInput(`${category || ''} ${text || ''} ${location || ''}`);
+        const embeddedCount = await vectorStore.countEmbeddings('HISTORY', embValidation.model);
+        if (embeddedCount > 0) {
+          const queryEmb = await generateDenseEmbedding(denseQueryInput, { vectorStore });
+          if (queryEmb.embedding && queryEmb.embedding.length > 0) {
+            const denseHits = await vectorStore.searchSimilar(queryEmb.embedding, {
+              sourceType: 'HISTORY',
+              model: embValidation.model,
+              topK: Math.max(limit * 3, 10),
+            });
+
+            if (denseHits.length > 0) {
+              const hitIds = denseHits.map((h) => h.sourceId);
+              const matchedDbRows = await prisma.mockGrievanceHistory.findMany({
+                where: { grievance_id: { in: hitIds } },
+              });
+              const rowById = new Map(matchedDbRows.map((r) => [r.grievance_id, r]));
+              const denseResults: RetrievedHistoricalCase[] = [];
+
+              for (const hit of denseHits) {
+                const row = rowById.get(hit.sourceId);
+                if (!row) continue;
+                let resolutionHours = 24;
+                if (row.submission_date && row.resolution_date) {
+                  resolutionHours = Math.max(
+                    1,
+                    Math.round((row.resolution_date.getTime() - row.submission_date.getTime()) / (1000 * 3600))
+                  );
+                } else if (row.sla_days) {
+                  resolutionHours = row.sla_days * 24;
+                }
+                const locationZone =
+                  [row.broad_location_taluka, row.broad_location_locality].filter(Boolean).join(' - ') ||
+                  'Maharashtra Municipal Area';
+                const excerpt = hit.maskedText.slice(0, 120);
+                const cosinePct = Math.round(hit.similarity * 100);
+                const catBoost = targetCatId && row.category_id === targetCatId ? 0.08 : 0;
+                const finalScore = parseFloat(Math.min(0.99, Math.max(0.1, hit.similarity + catBoost)).toFixed(2));
+
+                denseResults.push({
+                  case_id: row.grievance_id,
+                  category: row.category + (row.subcategory ? ` (${row.subcategory})` : ''),
+                  location_zone: locationZone,
+                  original_issue: row.complaint_text,
+                  previous_resolution:
+                    row.resolution_text ||
+                    (row.status === 'Resolved'
+                      ? 'Standard field resolution executed by municipal department crew.'
+                      : 'Under active field inspection by municipal department.'),
+                  previous_resolution_time_hours: resolutionHours,
+                  similarity_score: finalScore,
+                  matched_text_excerpt: excerpt,
+                  retrieval_mode: 'DENSE_SQLITE_COSINE',
+                  vector_store_backend: 'SQLITE_IN_PROCESS_COSINE',
+                  embedding_model: embValidation.model,
+                  fallback_reason: null,
+                  similarity_breakdown: {
+                    category_match_pct: targetCatId && row.category_id === targetCatId ? 100 : 0,
+                    locality_match_pct: lowerLoc && locationZone.toLowerCase().includes(lowerLoc) ? 100 : 0,
+                    keyword_overlap_pct: 0,
+                    vector_cosine_pct: cosinePct,
+                    total_match_pct: Math.round(finalScore * 100),
+                  },
+                  relevance_reason: `Dense embedding match (${cosinePct}% cosine via ${embValidation.model} on SQLite in-process VectorStore). Matched text: "${excerpt}${hit.maskedText.length > 120 ? '...' : ''}". Supporting evidence only.`,
+                  data_origin: 'MAHARASHTRA_CIVIC_ARCHIVE',
+                });
+              }
+
+              denseResults.sort((a, b) => b.similarity_score - a.similarity_score);
+              const topDense = denseResults.slice(0, limit);
+              if (topDense.length > 0) {
+                if (!skipAudit) {
+                  await recordAiSystemAudit({
+                    action: 'AI_RAG_RETRIEVAL',
+                    agent: 'RAG_AGENT',
+                    model: embValidation.model,
+                    deterministic: false,
+                    confidence: topDense[0]?.similarity_score ?? 0,
+                    complaintId: complaintId || null,
+                    complaintToken: complaintToken || null,
+                    reasoning: `Retrieved ${topDense.length} dense vector precedents (${topDense.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) via SQLite in-process cosine search (DENSE_SQLITE_COSINE). Supporting evidence only.`,
+                    metadata: {
+                      category: category || null,
+                      matched_case_ids: topDense.map((c) => c.case_id),
+                      retrieval_mode: 'DENSE_SQLITE_COSINE',
+                      vector_store_backend: 'SQLITE_IN_PROCESS_COSINE',
+                      embedding_model: embValidation.model,
+                    },
+                  });
+                }
+                return topDense;
+              }
+            }
+          } else {
+            fallbackReason = queryEmb.error || 'Dense embedding generation unavailable';
+          }
+        } else {
+          fallbackReason = `SQLite text_embeddings store has 0 vectors for model '${embValidation.model}'`;
+        }
+      } catch (denseErr: any) {
+        fallbackReason = `Dense vector search error: ${denseErr?.message || 'unknown'}`;
+      }
+    }
 
     try {
       const now = Date.now();
@@ -415,6 +549,22 @@ export class RagCaseMemoryService {
           const score = catScore + locScore + kwScore;
           const finalScore = parseFloat(Math.min(0.98, Math.max(0.35, score)).toFixed(2));
 
+          const matchedWords: string[] = [];
+          queryTokens.forEach((t) => {
+            if (item.tokenSet.has(t)) matchedWords.push(t);
+          });
+          const matchedConceptNames: string[] = [];
+          queryConcepts.forEach((tag) => {
+            if (item.conceptTags.has(tag)) matchedConceptNames.push(tag);
+          });
+          const textExcerpt = maskEmbeddingInput(item.complaint_text).slice(0, 110);
+          const matchSummary = [
+            matchedConceptNames.length ? `concepts=[${matchedConceptNames.slice(0, 3).join(',')}]` : '',
+            matchedWords.length ? `terms=[${matchedWords.slice(0, 4).join(',')}]` : '',
+          ]
+            .filter(Boolean)
+            .join(', ');
+
           return {
             case_id: item.grievance_id,
             category: item.category + (item.subcategory ? ` (${item.subcategory})` : ''),
@@ -423,6 +573,11 @@ export class RagCaseMemoryService {
             previous_resolution: item.previous_resolution,
             previous_resolution_time_hours: item.resolutionHours,
             similarity_score: finalScore,
+            matched_text_excerpt: textExcerpt,
+            retrieval_mode: 'SPARSE_FALLBACK' as const,
+            vector_store_backend: 'IN_MEMORY_SPARSE_FALLBACK' as const,
+            embedding_model: 'deterministic-sparse-v1',
+            fallback_reason: fallbackReason || 'SPARSE_FALLBACK active',
             similarity_breakdown: {
               category_match_pct: Math.round(catScore * 100),
               locality_match_pct: Math.round(locScore * 100),
@@ -430,7 +585,7 @@ export class RagCaseMemoryService {
               vector_cosine_pct: Math.round(vecSim * 100),
               total_match_pct: Math.round(finalScore * 100),
             },
-            relevance_reason: `Vector RAG + category match in ${item.locationZone} for '${item.category}'. Supporting evidence only.`,
+            relevance_reason: `SPARSE_FALLBACK match in ${item.locationZone} for '${item.category}'${matchSummary ? ` (${matchSummary})` : ''}. Text: "${textExcerpt}${item.complaint_text.length > 110 ? '...' : ''}". Supporting evidence only.`,
             data_origin: 'MAHARASHTRA_CIVIC_ARCHIVE',
           };
         });
@@ -446,11 +601,13 @@ export class RagCaseMemoryService {
             confidence: topResults[0]?.similarity_score ?? 0,
             complaintId: complaintId || null,
             complaintToken: complaintToken || null,
-            reasoning: `Retrieved ${topResults.length} historical precedents (${topResults.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) via sparse trigram/concept search as supporting evidence only.`,
+            reasoning: `SPARSE_FALLBACK (${fallbackReason || 'sparse mode'}): retrieved ${topResults.length} historical precedents (${topResults.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) as supporting evidence only.`,
             metadata: {
               category: category || null,
               matched_case_ids: topResults.map((c) => c.case_id),
               retrieval_mode: 'SPARSE_FALLBACK',
+              vector_store_backend: 'IN_MEMORY_SPARSE_FALLBACK',
+              fallback_reason: fallbackReason,
             },
           });
         }
@@ -504,7 +661,12 @@ export class RagCaseMemoryService {
         previous_resolution: item.previous_resolution,
         previous_resolution_time_hours: item.previous_resolution_time_hours,
         similarity_score: finalScore,
-        relevance_reason: `Matches category '${item.category}' and ${matchedKeywords} civic terms in ${item.location_zone}`,
+        matched_text_excerpt: item.original_issue.slice(0, 110),
+        retrieval_mode: 'SPARSE_FALLBACK' as const,
+        vector_store_backend: 'IN_MEMORY_SPARSE_FALLBACK' as const,
+        embedding_model: 'deterministic-sparse-v1',
+        fallback_reason: fallbackReason || 'SPARSE_FALLBACK (static precedents)',
+        relevance_reason: `SPARSE_FALLBACK match on category '${item.category}' (${matchedKeywords} civic terms) in ${item.location_zone}. Supporting evidence only.`,
         data_origin: 'MAHARASHTRA_CIVIC_ARCHIVE',
       };
     });

@@ -6,6 +6,10 @@
 
 import { prisma } from '@/lib/prisma';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
+import {
+  generateDenseEmbedding,
+  validateEmbeddingModelConfig,
+} from './embedding-service';
 
 export type DuplicateConfidenceBand =
   | 'UNLIKELY_DUPLICATE'
@@ -30,6 +34,7 @@ export interface DuplicateFactorBreakdown {
   hours_apart: number;
   ward_only_match: boolean;
   similarity_method: 'GEMINI_EMBEDDING' | 'DETERMINISTIC_TRILINGUAL_NGRAM_FALLBACK';
+  embedding_model?: string;
 }
 
 export interface DuplicateMatchItem {
@@ -200,81 +205,36 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom > 0 ? Math.max(0, Math.min(1, dot / denom)) : 0;
 }
 
-const EMBEDDING_CACHE_MAX = 300;
-const EMBEDDING_CACHE_TTL_MS = 15 * 60_000;
-
-const globalForEmbeddings = globalThis as unknown as {
-  __jansahayakEmbeddingCache?: Map<string, { values: number[]; expiresAt: number }>;
-};
-
-const embeddingCache =
-  globalForEmbeddings.__jansahayakEmbeddingCache || new Map<string, { values: number[]; expiresAt: number }>();
-if (!globalForEmbeddings.__jansahayakEmbeddingCache) {
-  globalForEmbeddings.__jansahayakEmbeddingCache = embeddingCache;
-}
-
-/**
- * Optional Gemini text-embedding lookup if a real Google AIza... key is configured
- * and ENABLE_EMBEDDINGS=true. Falls back transparently to deterministic similarity.
- */
-async function tryFetchEmbedding(text: string): Promise<number[] | null> {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.EMBEDDING_API_KEY;
-  if (
-    process.env.ENABLE_EMBEDDINGS !== 'true' ||
-    !apiKey ||
-    !apiKey.startsWith('AIza')
-  ) {
-    return null;
-  }
-
-  const normalizedKey = text.slice(0, 1000).trim().toLowerCase();
-  const cached = embeddingCache.get(normalizedKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.values;
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: 'models/text-embedding-004',
-          content: { parts: [{ text: text.slice(0, 1000) }] },
-        }),
-      }
-    );
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const values = Array.isArray(data?.embedding?.values) ? data.embedding.values : null;
-    if (values) {
-      if (embeddingCache.size >= EMBEDDING_CACHE_MAX) {
-        const firstKey = embeddingCache.keys().next().value;
-        if (firstKey) embeddingCache.delete(firstKey);
-      }
-      embeddingCache.set(normalizedKey, { values, expiresAt: Date.now() + EMBEDDING_CACHE_TTL_MS });
-    }
-    return values;
-  } catch {
-    return null;
-  }
+async function tryFetchComplaintEmbedding(
+  text: string,
+  complaintId?: string
+): Promise<{ values: number[] | null; model: string }> {
+  const res = await generateDenseEmbedding(text, {
+    sourceType: complaintId ? 'COMPLAINT' : undefined,
+    sourceId: complaintId,
+    persist: Boolean(complaintId),
+  });
+  return { values: res.embedding, model: res.model };
 }
 
 async function prefetchCandidateEmbeddings(
-  texts: string[],
+  items: Array<{ id?: string; text: string }>,
   concurrency = 6
 ): Promise<Map<string, number[] | null>> {
   const results = new Map<string, number[] | null>();
-  const unique = Array.from(new Set(texts)).slice(0, 24);
+  const seen = new Set<string>();
+  const unique = items.filter((item) => {
+    if (seen.has(item.text)) return false;
+    seen.add(item.text);
+    return true;
+  }).slice(0, 24);
+
   for (let i = 0; i < unique.length; i += concurrency) {
     const batch = unique.slice(i, i + concurrency);
-    const batchResults = await Promise.all(batch.map((t) => tryFetchEmbedding(t)));
-    batch.forEach((t, idx) => results.set(t, batchResults[idx]));
+    const batchResults = await Promise.all(
+      batch.map((item) => tryFetchComplaintEmbedding(item.text, item.id))
+    );
+    batch.forEach((item, idx) => results.set(item.text, batchResults[idx].values));
   }
   return results;
 }
@@ -335,7 +295,7 @@ export class DuplicateService {
     const cutoff = new Date(referenceDate.getTime() - timeWindowDays * 24 * 60 * 60 * 1000);
 
     // Fetch active candidates, target department, historical archive matches, and optional target embedding concurrently
-    const [candidates, targetDept, histCandidates, targetEmbedding] = await Promise.all([
+    const [candidates, targetDept, histCandidates, targetEmbeddingRes] = await Promise.all([
       prisma.complaint.findMany({
         where: {
           created_at: { gte: cutoff },
@@ -364,8 +324,11 @@ export class DuplicateService {
           console.warn('Could not query mock_grievance_history for duplicates:', hErr);
           return [];
         }),
-      tryFetchEmbedding(`${category}: ${description}`),
+      tryFetchComplaintEmbedding(`${category}: ${description}`, currentComplaintId),
     ]);
+
+    const targetEmbedding = targetEmbeddingRes.values;
+    const embeddingModelUsed = targetEmbeddingRes.model;
 
     const targetNormText = normalizeText(`${category} ${description}`);
     const targetTokens = new Set(tokenize(`${description} ${category}`));
@@ -391,7 +354,7 @@ export class DuplicateService {
                 c.category.toLowerCase().includes(category.toLowerCase()) ||
                 category.toLowerCase().includes(c.category.toLowerCase())
             )
-            .map((c) => `${c.category}: ${c.description}`)
+            .map((c) => ({ id: c.id, text: `${c.category}: ${c.description}` }))
         )
       : new Map<string, number[] | null>();
 
@@ -537,6 +500,7 @@ export class DuplicateService {
         hours_apart: parseFloat(hoursApart.toFixed(1)),
         ward_only_match: wardOnlyMatch,
         similarity_method: similarityMethod,
+        embedding_model: similarityMethod === 'GEMINI_EMBEDDING' ? embeddingModelUsed : 'deterministic-trilingual-ngram-v1',
       };
 
       const explanation = this.buildExplanation(finalScore, band, breakdown, cand.complaint_id);
@@ -636,16 +600,22 @@ export class DuplicateService {
     };
 
     if (!params.skipAudit) {
+      const embModelCheck = validateEmbeddingModelConfig(process.env.EMBEDDING_MODEL);
+      const modelForAudit =
+        similarityMethod === 'GEMINI_EMBEDDING'
+          ? (embModelCheck.valid ? embModelCheck.model : embeddingModelUsed)
+          : DETERMINISTIC_RULES_MODEL;
       await recordAiSystemAudit({
         action: 'AI_DUPLICATE_CHECK',
         agent: 'DUPLICATE_AGENT',
-        model: similarityMethod === 'GEMINI_EMBEDDING' ? 'text-embedding' : DETERMINISTIC_RULES_MODEL,
+        model: modelForAudit,
         deterministic: similarityMethod !== 'GEMINI_EMBEDDING',
         confidence: maxScore,
         complaintId: currentComplaintId || null,
         reasoning: `Duplicate check (${recommendation}, method=${similarityMethod}): ${explanation}`,
         metadata: {
           similarity_method: similarityMethod,
+          embedding_model: similarityMethod === 'GEMINI_EMBEDDING' ? modelForAudit : null,
           recommendation,
           matched_count: strongMatches.length,
           uncertain_count: uncertainCandidates.length,

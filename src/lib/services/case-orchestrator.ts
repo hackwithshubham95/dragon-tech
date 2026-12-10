@@ -126,6 +126,11 @@ export class CaseOrchestrator {
       aiExtractedJson?: any;
       retrievedHistoricalCaseIds?: string[];
       matchedDuplicateIds?: string[];
+      ragRetrievalMeta?: {
+        retrieval_mode?: string;
+        embedding_model?: string;
+        fallback_reason?: string | null;
+      };
     },
     context: ActionContext
   ): Promise<ConfirmedRegistrationResult> {
@@ -147,6 +152,7 @@ export class CaseOrchestrator {
       aiExtractedJson,
       retrievedHistoricalCaseIds = [],
       matchedDuplicateIds = [],
+      ragRetrievalMeta,
     } = params;
 
     // Ensure background SLA monitoring is active on server
@@ -286,10 +292,15 @@ export class CaseOrchestrator {
       },
     });
 
+    const duplicateEmbeddingModel =
+      duplicateAnalysis.matched_complaints?.[0]?.factor_breakdown?.embedding_model ||
+      duplicateAnalysis.uncertain_candidates?.[0]?.factor_breakdown?.embedding_model ||
+      'gemini-embedding-2';
+
     await recordAiSystemAudit({
       action: 'AI_DUPLICATE_CHECK',
       agent: 'DUPLICATE_AGENT',
-      model: duplicateAnalysis.similarity_method === 'GEMINI_EMBEDDING' ? 'text-embedding' : DETERMINISTIC_RULES_MODEL,
+      model: duplicateAnalysis.similarity_method === 'GEMINI_EMBEDDING' ? duplicateEmbeddingModel : DETERMINISTIC_RULES_MODEL,
       deterministic: duplicateAnalysis.similarity_method !== 'GEMINI_EMBEDDING',
       confidence: duplicateAnalysis.confidence,
       complaintId: complaint.id,
@@ -297,6 +308,7 @@ export class CaseOrchestrator {
       reasoning: `Duplicate check (${duplicateAnalysis.recommendation}): ${duplicateAnalysis.explanation}`,
       metadata: {
         similarity_method: duplicateAnalysis.similarity_method,
+        embedding_model: duplicateAnalysis.similarity_method === 'GEMINI_EMBEDDING' ? duplicateEmbeddingModel : null,
         recommendation: duplicateAnalysis.recommendation,
         matched_count: duplicateAnalysis.matched_complaints.length,
         uncertain_count: duplicateAnalysis.uncertain_candidates.length,
@@ -305,28 +317,43 @@ export class CaseOrchestrator {
 
     // 4. Log RAG historical retrieval in complaint audit trail
     if (retrievedHistoricalCaseIds.length > 0) {
+      const ragMode = ragRetrievalMeta?.retrieval_mode || aiExtractedJson?.rag_retrieval_mode || 'SPARSE_FALLBACK';
+      const ragModel = ragRetrievalMeta?.embedding_model || (ragMode === 'DENSE_SQLITE_COSINE' ? 'gemini-embedding-2' : DETERMINISTIC_RULES_MODEL);
+      const vectorStoreBackend = ragMode === 'DENSE_SQLITE_COSINE' ? 'SQLITE_IN_PROCESS_COSINE' : 'IN_MEMORY_SPARSE_FALLBACK';
+
       await prisma.complaintEvent.create({
         data: {
           complaint_id: complaint.id,
           event_type: 'RAG_CASE_MEMORY_LINKED',
           actor_id: context.actorId,
           actor_role: context.actorRole,
-          payload_json: JSON.stringify({ historical_case_ids: retrievedHistoricalCaseIds }),
+          payload_json: JSON.stringify({
+            historical_case_ids: retrievedHistoricalCaseIds,
+            retrieval_mode: ragMode,
+            vector_store_backend: vectorStoreBackend,
+            embedding_model: ragModel,
+            fallback_reason: ragRetrievalMeta?.fallback_reason || null,
+          }),
           description: `Retrieved ${retrievedHistoricalCaseIds.length} historical precedents (${retrievedHistoricalCaseIds.join(
             ', '
-          )}) as supporting decision evidence.`,
+          )}) via ${ragMode} as supporting decision evidence.`,
         },
       });
       await recordAiSystemAudit({
         action: 'AI_RAG_RETRIEVAL',
         agent: 'RAG_AGENT',
-        model: DETERMINISTIC_RULES_MODEL,
-        deterministic: true,
-        confidence: null,
+        model: ragMode === 'DENSE_SQLITE_COSINE' ? ragModel : DETERMINISTIC_RULES_MODEL,
+        deterministic: ragMode !== 'DENSE_SQLITE_COSINE',
+        confidence: aiExtractedJson?.rag_top_score ?? null,
         complaintId: complaint.id,
         complaintToken: complaint.complaint_id,
-        reasoning: `Linked ${retrievedHistoricalCaseIds.length} historical precedents (${retrievedHistoricalCaseIds.join(', ')}) as supporting evidence only.`,
-        metadata: { historical_case_ids: retrievedHistoricalCaseIds },
+        reasoning: `Linked ${retrievedHistoricalCaseIds.length} historical precedents (${retrievedHistoricalCaseIds.join(', ')}) via ${ragMode} as supporting evidence only.`,
+        metadata: {
+          historical_case_ids: retrievedHistoricalCaseIds,
+          retrieval_mode: ragMode,
+          vector_store_backend: vectorStoreBackend,
+          embedding_model: ragModel,
+        },
       });
     }
 

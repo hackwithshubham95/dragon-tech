@@ -653,3 +653,21 @@ model DuplicateCandidateReview {
   @@map("duplicate_candidate_reviews")
 }
 
+model TextEmbedding {
+  id          String   @id @default(uuid())
+  source_type String   // HISTORY | COMPLAINT
+  source_id   String   // e.g. GRV-00001 or Complaint.id
+  model_name  String   // e.g. gemini-embedding-2 or gemini-embedding-001
+  dimensions  Int
+  vector_json String
+  masked_text String
+  text_hash   String
+  category_id String?
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@unique([source_type, source_id, model_name])
+  @@index([source_type, model_name])
+  @@map("text_embeddings")
+}
+

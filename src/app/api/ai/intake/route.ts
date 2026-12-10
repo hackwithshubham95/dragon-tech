@@ -5,12 +5,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import { getAiProviderStatus, verifyGeminiModelWithGoogleApi } from '@/lib/services/ai-intake';
+import { validateEmbeddingModelConfig } from '@/lib/services/embedding-service';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
     const status = getAiProviderStatus();
+    const embValidation = validateEmbeddingModelConfig(process.env.EMBEDDING_MODEL);
     const verifyLive = new URL(req.url).searchParams.get('verifyLive') === 'true';
     let liveVerification: any = null;
 
@@ -22,6 +24,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       ...status,
+      configured_embedding_model: embValidation.model,
+      embedding_model_valid: embValidation.valid,
+      embedding_model_status: embValidation.status,
+      vector_store_backend: 'SQLITE_IN_PROCESS_COSINE',
       ...(liveVerification ? { live_model_verification: liveVerification } : {}),
     });
   } catch (error: any) {

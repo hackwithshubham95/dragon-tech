@@ -474,6 +474,17 @@ export default function ComplaintTracePage() {
                       Human Review Triggered
                     </span>
                   )}
+                  {step.details?.retrieval_mode && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        step.details.retrieval_mode === 'DENSE_SQLITE_COSINE'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {step.details.retrieval_mode}
+                    </span>
+                  )}
                 </div>
 
                 <div className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5 shrink-0">

@@ -194,14 +194,25 @@ export class DecisionTraceService {
     // Step 3: RAG Memory Precedent retrieval
     const ragEvent = complaint.events.find((e) => e.event_type.includes('RAG'));
     if (ragEvent) {
+      let ragPayload: any = {};
+      try {
+        if (ragEvent.payload_json) ragPayload = JSON.parse(ragEvent.payload_json);
+      } catch {}
       decisionTrace.push({
         case_id: complaint.complaint_id,
         step: 'RAG_MEMORY_RETRIEVAL',
-        input_summary: `Query matching category '${complaint.category}'`,
+        input_summary: `Query matching category '${complaint.category}' (${ragPayload.retrieval_mode || 'SPARSE_FALLBACK'})`,
         result: ragEvent.description,
         timestamp: ragEvent.created_at.toISOString(),
-        model_version: modelVersionStr,
+        model_version: ragPayload.embedding_model || modelVersionStr,
         policy_version: policyVersionStr,
+        details: {
+          retrieval_mode: ragPayload.retrieval_mode || 'SPARSE_FALLBACK',
+          vector_store_backend: ragPayload.vector_store_backend || 'IN_MEMORY_SPARSE_FALLBACK',
+          embedding_model: ragPayload.embedding_model || 'deterministic-sparse-v1',
+          fallback_reason: ragPayload.fallback_reason || null,
+          historical_case_ids: ragPayload.historical_case_ids || [],
+        },
       });
     }
 

@@ -724,11 +724,15 @@ export default function AgentsWorkbenchPage() {
                     <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
                       Agent 3: Case Memory Semantic RAG
                       <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold">
-                        Precedents Engine
+                        {results?.agent_3_rag?.retrieval_mode === 'DENSE_SQLITE_COSINE'
+                          ? `DENSE VECTOR (${results.agent_3_rag.embedding_model})`
+                          : 'SPARSE_FALLBACK'}
                       </span>
                     </h2>
                     <p className="text-[11px] text-slate-400">
-                      Scanned <span className="text-emerald-300 font-bold">800 historical records</span> in <span className="text-slate-300 font-mono">mock_grievance_history</span>
+                      {results?.agent_3_rag?.retrieval_mode === 'DENSE_SQLITE_COSINE'
+                        ? `SQLite persistent dense cosine search (${results.agent_3_rag.vector_store_backend})`
+                        : `Scanned 800 records (${results?.agent_3_rag?.fallback_reason || 'SPARSE_FALLBACK active'})`}
                     </p>
                   </div>
                 </div>
