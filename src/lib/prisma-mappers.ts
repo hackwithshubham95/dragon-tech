@@ -178,6 +178,7 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     assigned_to: c.assigned_officer?.user?.name || null,
     assigned_role: c.assigned_officer ? 'field_je' : 'desk_operator',
     escalation_level: c.status === 'ESCALATED' ? 1 : 0,
+    reopen_count: c.reopen_count ?? 0,
     sla_hours: slaHours,
     created_at: new Date(c.created_at).toISOString(),
     due_at: new Date(c.sla_deadline).toISOString(),

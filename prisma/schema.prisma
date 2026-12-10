@@ -186,6 +186,7 @@ model Complaint {
   sensitive_flag           Boolean   @default(false)
   identity_protection_flag Boolean   @default(false)
   confidence_score         Float?
+  reopen_count             Int       @default(0)
   affected_population      String?
   ai_extracted_json        String?
   sla_deadline             DateTime

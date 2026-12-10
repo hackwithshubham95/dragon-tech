@@ -231,6 +231,7 @@ export const VALID_TRANSITIONS: Record<ComplaintState, ComplaintState[]> = {
     'VERIFICATION_PENDING',
     'APPROVAL_PENDING',
     'CLOSED',
+    'REOPENED',
   ],
   CITIZEN_NOTIFIED: [
     'CLOSED',
@@ -269,6 +270,7 @@ export const VALID_TRANSITIONS: Record<ComplaintState, ComplaintState[]> = {
     'TRIAGED',
     'ASSIGNED',
     'INSPECTION_PENDING',
+    'HUMAN_REVIEW_REQUIRED',
     'ESCALATED',
   ],
   CANCELLED_WITH_REASON: [

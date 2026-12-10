@@ -64,15 +64,22 @@ export default function GrievanceDetailView({ id }: { id: string }) {
 
   const sendFeedback = async (reopened: boolean) => {
     if (!g) return;
+    const trimmed = comment.trim();
+    if (reopened && trimmed.length < 3) {
+      setErr(t('disputeReasonRequired'));
+      return;
+    }
     setBusy(true);
     setErr('');
     try {
       await apiSend('feedback', 'POST', {
         grievance_id: g.id,
+        action: reopened ? 'DISPUTE' : 'CONFIRM',
         citizen_user_id: user?.id,
         citizen_name: profile?.full_name || 'Citizen',
         rating: reopened ? 1 : rating,
-        comment: comment.trim(),
+        comment: trimmed,
+        reason: trimmed,
         reopened,
       });
       setComment('');
@@ -118,7 +125,8 @@ export default function GrievanceDetailView({ id }: { id: string }) {
 
   const title = (lang === 'mr' && g.title_mr) || (lang === 'hi' && g.title_hi) || g.title;
   const myCase = g.citizen_user_id === user?.id;
-  const canRate = myCase && g.status === 'resolved';
+  const canConfirm = myCase && g.status === 'resolved';
+  const canDispute = myCase && (g.status === 'resolved' || g.status === 'closed');
 
   return (
     <CitizenShell>
@@ -139,6 +147,11 @@ export default function GrievanceDetailView({ id }: { id: string }) {
             <span className="font-mono text-[12px] font-bold text-brand bg-brand-50 px-2.5 py-1 rounded-lg">{g.token}</span>
             <StatusBadge status={g.status} />
             <PriorityBadge priority={g.priority} />
+            {(g.reopen_count ?? 0) > 0 && (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
+                {t('reopenedCountLabel')}: {g.reopen_count} {t('timesSuffix')}
+              </span>
+            )}
             <span className="text-[12px] text-muted ml-auto">{tCategory(g.category)}</span>
           </div>
 
@@ -226,25 +239,34 @@ export default function GrievanceDetailView({ id }: { id: string }) {
               </Card>
             )}
 
-            {canRate && fb.length === 0 && (
+            {(canConfirm || canDispute) && (
               <Card className="p-5 border-2 border-accent/40">
-                <h2 className="font-display text-xl">{t('feedbackTitle')}</h2>
-                <p className="text-[13px] text-muted mt-1 mb-4">{t('feedbackSub')}</p>
-                <div className="flex gap-1.5 mb-4">
-                  {Array.from({ length: 5 }).map((_, i) => (
-                    <button key={i} onClick={() => setRating(i + 1)} className="transition hover:scale-110">
-                      <Star className={cx('w-8 h-8', i < rating ? 'fill-accent text-accent' : 'text-[#D9D2C4]')} />
-                    </button>
-                  ))}
-                </div>
-                <Textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('remarks')} />
+                <h2 className="font-display text-xl">{t('disputeTitle')}</h2>
+                <p className="text-[13px] text-muted mt-1 mb-3">{t('feedbackSub')}</p>
+                {canConfirm && (
+                  <div className="flex gap-1.5 mb-4">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <button key={i} onClick={() => setRating(i + 1)} className="transition hover:scale-110">
+                        <Star className={cx('w-8 h-8', i < rating ? 'fill-accent text-accent' : 'text-[#D9D2C4]')} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <Textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('disputeReasonLabel')} />
+                {g.sensitive_flag && (
+                  <p className="text-[11.5px] text-amber-700 mt-2">{t('sensitiveReopenNote')}</p>
+                )}
                 <div className="flex flex-col sm:flex-row gap-2 mt-4">
-                  <Button className="flex-1" loading={busy} onClick={() => sendFeedback(false)}>
-                    <CheckCircle2 className="w-4 h-4" /> {t('sendFeedback')}
-                  </Button>
-                  <Button variant="outline" className="flex-1 text-danger border-[#EFC6BE]" loading={busy} onClick={() => sendFeedback(true)}>
-                    <RotateCcw className="w-4 h-4" /> {t('reopen')}
-                  </Button>
+                  {canConfirm && (
+                    <Button className="flex-1" loading={busy} onClick={() => sendFeedback(false)}>
+                      <CheckCircle2 className="w-4 h-4" /> {t('sendFeedback')}
+                    </Button>
+                  )}
+                  {canDispute && (
+                    <Button variant="outline" className="flex-1 text-danger border-[#EFC6BE]" loading={busy} onClick={() => sendFeedback(true)}>
+                      <RotateCcw className="w-4 h-4" /> {t('reopen')}
+                    </Button>
+                  )}
                 </div>
               </Card>
             )}

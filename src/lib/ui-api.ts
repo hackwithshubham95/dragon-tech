@@ -71,6 +71,7 @@ export interface Grievance {
   assigned_to: string | null;
   assigned_role: string | null;
   escalation_level: number;
+  reopen_count?: number;
   sla_hours: number;
   created_at: string;
   due_at: string | null;
