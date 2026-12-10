@@ -7,6 +7,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
+import { AgentToolExecutor } from './agent-tool-executor';
 
 const SLA_BENCHMARK_CACHE_TTL_MS = 5 * 60_000;
 
@@ -727,6 +728,19 @@ export class SlaRiskService {
         });
 
         alertsCreated++;
+
+        await AgentToolExecutor.toolDispatchWebhook({
+          complaintId: item.complaint_db_id,
+          eventType: 'SLA_ESCALATION',
+          webhookTarget: 'mock',
+          idempotencyKey: `WH:${item.complaint_db_id}:SLA_ESCALATION:${alertKey}:mock`,
+          customPayload: {
+            risk_level: effectiveLevel,
+            predictive_risk_score: item.predictive_risk_score,
+            percentage_elapsed: item.percentage_elapsed,
+            alert_key: alertKey,
+          },
+        }).catch((e) => console.warn('[SLA monitoring] escalation webhook notice:', e));
       }
 
       const completedRun = await prisma.monitoringRun.update({

@@ -742,23 +742,27 @@ export class AgentToolExecutor {
           actor_role: 'WEBHOOK_AUTOMATION_GATEWAY',
           payload_json: JSON.stringify({
             event_reference_id: eventRefId,
+            event: eventType,
+            idempotency_key: effectiveKey,
             webhook_id: webhookId,
             target_platform: webhookTarget.toUpperCase(),
             simulated: isSimulated,
             status_code: statusCode,
           }),
           description: isSimulated
-            ? `[SIMULATED WEBHOOK] Recorded non-operational ${webhookTarget.toUpperCase()} webhook (${webhookId}, ref ${eventRefId}).`
-            : `[EXTERNAL WEBHOOK] Delivered to ${webhookTarget.toUpperCase()} (${endpointDisplay}, ref ${eventRefId}).`,
+            ? `[SIMULATED WEBHOOK] Recorded non-operational ${eventType} via ${webhookTarget.toUpperCase()} (${webhookId}, ref ${eventRefId}).`
+            : `[EXTERNAL WEBHOOK] Delivered ${eventType} to ${webhookTarget.toUpperCase()} (${endpointDisplay}, ref ${eventRefId}).`,
         },
       });
 
       const summary = isSimulated
-        ? `Simulated ${webhookTarget.toUpperCase()} webhook (${webhookId}) [MOCK]`
-        : `Delivered to external ${webhookTarget.toUpperCase()} webhook (${endpointDisplay})`;
+        ? `Simulated ${webhookTarget.toUpperCase()} webhook for ${eventType} (${webhookId}) [MOCK]`
+        : `Delivered to external ${webhookTarget.toUpperCase()} webhook for ${eventType} (${endpointDisplay})`;
 
       const outputPayload = {
         eventReferenceId: eventRefId,
+        eventType,
+        idempotencyKey: effectiveKey,
         webhookId,
         endpoint: endpointDisplay,
         statusCode,

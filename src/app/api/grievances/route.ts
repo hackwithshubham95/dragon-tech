@@ -528,6 +528,45 @@ export async function PUT(req: NextRequest) {
       });
     }
 
+    // T8: Dispatch idempotent simulated workflow webhooks for manual routing, assignment & status lifecycle
+    const whEvents: Array<{ eventType: string; idempotencyKey: string }> = [];
+    if (data.department_id && data.department_id !== existing.department_id) {
+      whEvents.push({
+        eventType: 'MANUAL_ROUTED',
+        idempotencyKey: `WH:${existing.id}:MANUAL_ROUTED:${data.department_id}:mock`,
+      });
+    }
+    if (data.assigned_officer_id && data.assigned_officer_id !== existing.assigned_officer_id) {
+      whEvents.push({
+        eventType: 'MANUAL_ASSIGNED',
+        idempotencyKey: `WH:${existing.id}:MANUAL_ASSIGNED:${data.assigned_officer_id}:mock`,
+      });
+    }
+    if (nextStatus && nextStatus !== existing.status) {
+      const statusEventMap: Record<string, string> = {
+        ESCALATED: 'SLA_ESCALATION',
+        RESOLUTION_REPORTED: 'COMPLAINT_RESOLVED',
+        CITIZEN_NOTIFIED: 'COMPLAINT_RESOLVED',
+        CLOSED: 'COMPLAINT_CLOSED',
+        REOPENED: 'COMPLAINT_REOPENED',
+      };
+      const mappedEvt = statusEventMap[nextStatus];
+      if (mappedEvt) {
+        whEvents.push({
+          eventType: mappedEvt,
+          idempotencyKey: `WH:${existing.id}:${mappedEvt}:mock`,
+        });
+      }
+    }
+    for (const evt of whEvents) {
+      await AgentToolExecutor.toolDispatchWebhook({
+        complaintId: existing.id,
+        eventType: evt.eventType,
+        webhookTarget: 'mock',
+        idempotencyKey: evt.idempotencyKey,
+      }).catch((e) => console.warn('[PUT /api/grievances] webhook notice:', e));
+    }
+
     return NextResponse.json(mapComplaintToUiGrievance(updated));
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });

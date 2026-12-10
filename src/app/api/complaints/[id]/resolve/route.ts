@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 
 export async function POST(
   req: NextRequest,
@@ -142,6 +143,14 @@ export async function POST(
         },
       });
     }
+
+    await AgentToolExecutor.toolDispatchWebhook({
+      complaintId: complaint.id,
+      eventType: 'COMPLAINT_RESOLVED',
+      webhookTarget: 'mock',
+      idempotencyKey: `WH:${complaint.id}:COMPLAINT_RESOLVED:${resolutionReport.id}:mock`,
+      customPayload: { is_verified: Boolean(is_verified), target_status: targetStatus },
+    }).catch((e) => console.warn('[POST resolve] webhook notice:', e));
 
     return NextResponse.json({
       success: true,

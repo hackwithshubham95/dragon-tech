@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { validateStateTransition, getAvailableNextStates, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 
 export async function POST(
   req: NextRequest,
@@ -114,6 +115,24 @@ export async function POST(
         new_values: JSON.stringify({ status: to_status, remarks }),
       },
     });
+
+    const statusEventMap: Record<string, string> = {
+      ESCALATED: 'SLA_ESCALATION',
+      RESOLUTION_REPORTED: 'COMPLAINT_RESOLVED',
+      CITIZEN_NOTIFIED: 'COMPLAINT_RESOLVED',
+      CLOSED: 'COMPLAINT_CLOSED',
+      REOPENED: 'COMPLAINT_REOPENED',
+    };
+    const whEventType = statusEventMap[to_status];
+    if (whEventType) {
+      await AgentToolExecutor.toolDispatchWebhook({
+        complaintId: complaint.id,
+        eventType: whEventType,
+        webhookTarget: 'mock',
+        idempotencyKey: `WH:${complaint.id}:${whEventType}:mock`,
+        customPayload: { from_status: complaint.status, to_status },
+      }).catch((e) => console.warn('[POST status] webhook notice:', e));
+    }
 
     return NextResponse.json({
       success: true,

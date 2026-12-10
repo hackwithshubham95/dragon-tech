@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 
 export async function POST(
   req: NextRequest,
@@ -109,6 +110,14 @@ export async function POST(
         }),
       },
     });
+
+    await AgentToolExecutor.toolDispatchWebhook({
+      complaintId: complaint.id,
+      eventType: 'COMPLAINT_CLOSED',
+      webhookTarget: 'mock',
+      idempotencyKey: `WH:${complaint.id}:COMPLAINT_CLOSED:mock`,
+      customPayload: { closed_by: user?.id || null, citizen_rating: citizen_feedback_rating ?? null },
+    }).catch((e) => console.warn('[POST close] webhook notice:', e));
 
     return NextResponse.json({
       success: true,

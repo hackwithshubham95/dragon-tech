@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
 import { validateStateTransition } from '@/lib/state-machine';
 import { isStaffRole, requireAuth } from '@/lib/server-auth';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 
 /** SLA extension assumed for reopened cases: 48 hours expedited re-remediation window from reopen timestamp. */
 const REOPENED_CASE_SLA_HOURS = 48;
@@ -283,6 +284,28 @@ export async function POST(req: NextRequest) {
     };
     store.feedbacks.unshift(entry);
     writeGovStore(store);
+
+    if (isDispute) {
+      await AgentToolExecutor.toolDispatchWebhook({
+        complaintId: complaint.id,
+        eventType: 'COMPLAINT_REOPENED',
+        webhookTarget: 'mock',
+        idempotencyKey: `WH:${complaint.id}:COMPLAINT_REOPENED:r${updatedComplaint.reopen_count}:mock`,
+        customPayload: {
+          reopen_count: updatedComplaint.reopen_count,
+          resulting_status: updatedComplaint.status,
+          sensitive_flag: complaint.sensitive_flag,
+        },
+      }).catch((e) => console.warn('[POST /api/feedback] reopen webhook notice:', e));
+    } else if (updatedComplaint.status === 'CLOSED') {
+      await AgentToolExecutor.toolDispatchWebhook({
+        complaintId: complaint.id,
+        eventType: 'COMPLAINT_CLOSED',
+        webhookTarget: 'mock',
+        idempotencyKey: `WH:${complaint.id}:COMPLAINT_CLOSED:mock`,
+        customPayload: { confirmed_by_citizen: auth.user.id, rating: entry.rating },
+      }).catch((e) => console.warn('[POST /api/feedback] close webhook notice:', e));
+    }
 
     return NextResponse.json(
       {

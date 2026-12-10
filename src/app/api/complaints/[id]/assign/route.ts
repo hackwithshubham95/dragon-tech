@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 
 export async function POST(
   req: NextRequest,
@@ -117,6 +118,14 @@ export async function POST(
         is_read: false,
       },
     });
+
+    await AgentToolExecutor.toolDispatchWebhook({
+      complaintId: complaint.id,
+      eventType: 'MANUAL_ASSIGNED',
+      webhookTarget: 'mock',
+      idempotencyKey: `WH:${complaint.id}:MANUAL_ASSIGNED:${officer.id}:mock`,
+      customPayload: { assigned_officer_id: officer.id, assigned_by: sessionUser.id },
+    }).catch((e) => console.warn('[POST assign] webhook notice:', e));
 
     return NextResponse.json({
       success: true,
