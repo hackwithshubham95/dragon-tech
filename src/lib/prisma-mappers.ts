@@ -1,4 +1,9 @@
 import { readGovStore } from './gov-store';
+import {
+  computeDeterministicSentiment,
+  computeOfficerPriorityScore,
+  normalizeSentimentValue,
+} from './services/queue-scoring';
 
 export function mapPrismaStatusToUi(status: string): string {
   switch (status) {
@@ -154,6 +159,64 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     Math.round((new Date(c.sla_deadline).getTime() - new Date(c.created_at).getTime()) / 3600000) || 48
   );
 
+  let aiExtracted: any = {};
+  if (c.ai_extracted_json) {
+    try {
+      aiExtracted = JSON.parse(c.ai_extracted_json);
+    } catch {}
+  }
+
+  let autoVerdict: any = null;
+  if (c.auto_resolve_verdict_json) {
+    try {
+      autoVerdict = JSON.parse(c.auto_resolve_verdict_json);
+    } catch {}
+  }
+
+  const normalizedSent = normalizeSentimentValue(aiExtracted?.sentiment);
+  const detSent = computeDeterministicSentiment(c.description || c.original_text, c.urgency, Boolean(c.sensitive_flag));
+  const aiSentiment = normalizedSent || detSent.sentiment;
+  const aiSentimentSource = normalizedSent
+    ? aiExtracted?.sentiment_source || (aiExtracted?.is_mock === false ? 'LIVE_AI_MODEL' : 'DETERMINISTIC_LEXICON')
+    : detSent.sentiment_source;
+
+  const latestReview = Array.isArray(c.human_reviews) && c.human_reviews.length > 0 ? c.human_reviews[0] : null;
+  const failedVerdictConditions = Array.isArray(autoVerdict?.conditions)
+    ? autoVerdict.conditions.filter((cond: any) => !cond.passed).map((cond: any) => cond.label)
+    : [];
+
+  let policyGateReason = latestReview?.review_reason || '';
+  if (!policyGateReason && c.sensitive_flag) {
+    policyGateReason = 'Sensitive grievance flagged — human review mandatory, auto-close blocked.';
+  } else if (!policyGateReason && c.identity_protection_flag) {
+    policyGateReason = 'Identity-hiding protection active — PII masked and auto-close blocked.';
+  } else if (!policyGateReason && autoVerdict?.approved) {
+    policyGateReason = `Auto-resolve ${autoVerdict.ruleId || 'AUTO_RESOLVE_V1'} approved awaiting citizen sign-off.`;
+  } else if (!policyGateReason && failedVerdictConditions.length > 0) {
+    policyGateReason = `Held for staff workflow (${failedVerdictConditions[0]}).`;
+  } else if (!policyGateReason) {
+    policyGateReason = `Standard municipal charter SLA (${slaHours}h).`;
+  }
+
+  const slaAlertsRaw = Array.isArray(c.sla_risk_alerts) ? c.sla_risk_alerts : Array.isArray(c.sla_alerts) ? c.sla_alerts : [];
+  const slaAlerts = slaAlertsRaw.map((a: any) => ({
+    id: a.id,
+    risk_level: a.risk_level,
+    risk_score: a.risk_score,
+    reason: a.reason,
+    recommended_action: a.recommended_action,
+  }));
+
+  const priorityBreakdown = computeOfficerPriorityScore({
+    priority: c.priority,
+    urgency: c.urgency,
+    severity: latestInspection?.severity,
+    sensitiveFlag: Boolean(c.sensitive_flag),
+    publicSafetyFlag: Boolean(aiExtracted?.public_safety_flag),
+    affectedPopulation: c.affected_population || aiExtracted?.affected_population,
+    description: c.description || c.original_text,
+  });
+
   return {
     id: c.id,
     token: c.complaint_id,
@@ -194,5 +257,19 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     approval_status: approvalStatus,
     confidence_score: c.confidence_score ?? null,
     sensitive_flag: !!c.sensitive_flag,
+    ai_summary: String(aiExtracted?.summary || c.description || c.original_text || '').slice(0, 140),
+    ai_sentiment: aiSentiment,
+    ai_sentiment_source: aiSentimentSource,
+    policy_gate_reason: policyGateReason,
+    duplicate_group: c.root_incident
+      ? {
+          incident_code: c.root_incident.incident_code,
+          report_count: c.root_incident._count?.complaints ?? c.root_incident.report_count ?? 1,
+          title: c.root_incident.title || c.category,
+        }
+      : null,
+    sla_alerts: slaAlerts,
+    priority_score_breakdown: priorityBreakdown,
+    ai_unverified_label: 'AI-generated, not verified',
   };
 }

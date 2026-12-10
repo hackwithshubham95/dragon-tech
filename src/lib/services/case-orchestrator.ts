@@ -15,6 +15,7 @@ import { SlaRiskService, SlaRiskAnalysis } from './sla-risk-service';
 import { resolveValidDepartment, resolveValidZoneId } from './fk-resolver';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import { AutoResolveVerdict, recordAndApplySafeAutoResolve } from './auto-resolve';
+import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-scoring';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -236,6 +237,20 @@ export class CaseOrchestrator {
       skipAudit: true,
     });
 
+    const resolvedSentiment =
+      normalizeSentimentValue(aiExtractedJson?.sentiment) ||
+      computeDeterministicSentiment(confirmedDescription, confirmedUrgency, Boolean(aiExtractedJson?.sensitive)).sentiment;
+    const resolvedSentimentSource = normalizeSentimentValue(aiExtractedJson?.sentiment)
+      ? aiExtractedJson?.sentiment_source || (aiExtractedJson?.is_mock === false ? 'LIVE_AI_MODEL' : 'DETERMINISTIC_LEXICON')
+      : 'DETERMINISTIC_LEXICON';
+    const enrichedExtractedJson = {
+      ...(aiExtractedJson || {}),
+      summary: aiExtractedJson?.summary || confirmedDescription.slice(0, 140),
+      sentiment: resolvedSentiment,
+      sentiment_source: resolvedSentimentSource,
+      affected_population: affectedPopulation || aiExtractedJson?.affected_population || 'Ward residents',
+    };
+
     // 3. Controlled Tool Action: createComplaint (ALWAYS preserves individual citizen token & record)
     const creationResult = await ControlledToolActions.createComplaint(
       {
@@ -258,7 +273,7 @@ export class CaseOrchestrator {
         initialStatus,
         evidenceUrl,
         affectedPopulation,
-        aiExtractedJson: JSON.stringify(aiExtractedJson || {}),
+        aiExtractedJson: JSON.stringify(enrichedExtractedJson),
       },
       context
     );

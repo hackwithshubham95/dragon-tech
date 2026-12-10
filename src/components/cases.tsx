@@ -86,11 +86,22 @@ export function StageTrack({ stage }: { stage: string }) {
   );
 }
 
-export function CaseRow({ g, to, index = 0 }: { g: Grievance; to: string; index?: number }) {
-  const { lang, pick, tCategory, tStage } = useI18n();
+export function CaseRow({
+  g,
+  to,
+  index = 0,
+  showQueueSignals,
+}: {
+  g: Grievance;
+  to: string;
+  index?: number;
+  showQueueSignals?: boolean;
+}) {
+  const { lang, pick, t, tCategory, tStage } = useI18n();
   const meta = useMeta();
   const title = (lang === 'mr' && g.title_mr) || (lang === 'hi' && g.title_hi) || g.title;
   const s = slaInfo(g);
+  const displayQueueSignals = showQueueSignals ?? to.startsWith('/admin');
 
   return (
     <motion.div data-index={index}>
@@ -130,6 +141,53 @@ export function CaseRow({ g, to, index = 0 }: { g: Grievance; to: string; index?
                   </span>
                 )}
               </div>
+              {displayQueueSignals && (
+                <div className="mt-2.5 pt-2.5 border-t border-line/70 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {g.priority_score_breakdown && (
+                      <span
+                        title={`${g.priority_score_breakdown.formula} (${g.priority_score_breakdown.excluded_factors_note})`}
+                        className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono font-bold text-[10.5px]"
+                      >
+                        {t('priorityScoreLabel')}: {g.priority_score_breakdown.score}/100 ({g.priority_score_breakdown.inputs_display})
+                      </span>
+                    )}
+                    {typeof g.confidence_score === 'number' && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                        {t('confidenceLabel')}: {Math.round(g.confidence_score * 100)}%
+                      </span>
+                    )}
+                    {g.ai_sentiment && (
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+                        {t('sentimentLabel')}: {g.ai_sentiment} ({g.ai_sentiment_source === 'LIVE_AI_MODEL' ? t('sentimentLiveLabel') : t('sentimentDeterministicLabel')})
+                      </span>
+                    )}
+                    {g.duplicate_group && (
+                      <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 font-semibold">
+                        {t('duplicateGroupLabel')}: #{g.duplicate_group.incident_code} ({g.duplicate_group.report_count})
+                      </span>
+                    )}
+                    {Array.isArray(g.sla_alerts) && g.sla_alerts.length > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-semibold">
+                        {t('slaAlertLabel')}: {g.sla_alerts[0].risk_level} ({Math.round(g.sla_alerts[0].risk_score)}/100)
+                      </span>
+                    )}
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                      {t('aiUnverifiedLabel')}
+                    </span>
+                  </div>
+                  {g.ai_summary && (
+                    <p className="text-muted line-clamp-1">
+                      <strong className="text-ink">{t('aiSummaryLabel')}:</strong> {g.ai_summary}
+                    </p>
+                  )}
+                  {g.policy_gate_reason && (
+                    <p className="text-muted line-clamp-1">
+                      <strong className="text-ink">{t('policyGateLabel')}:</strong> {g.policy_gate_reason}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
             <div className="hidden sm:flex flex-col items-end gap-2 w-40 shrink-0">
               <span className="text-[11px] font-semibold text-muted text-right">{tStage(g.stage)}</span>

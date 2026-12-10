@@ -123,6 +123,20 @@ export async function GET(req: NextRequest) {
         inspection_reports: { orderBy: { created_at: 'desc' }, take: 1 },
         approvals: { orderBy: { created_at: 'desc' }, take: 1 },
         evidence: { orderBy: { created_at: 'desc' }, take: 1 },
+        root_incident: {
+          select: {
+            incident_code: true,
+            title: true,
+            _count: { select: { complaints: true } },
+          },
+        },
+        sla_risk_alerts: {
+          where: { status: 'OPEN' },
+          orderBy: { created_at: 'desc' },
+          take: 3,
+          select: { id: true, risk_level: true, risk_score: true, reason: true, recommended_action: true },
+        },
+        human_reviews: { orderBy: { created_at: 'desc' }, take: 1, select: { status: true, review_reason: true } },
       },
       orderBy: { created_at: 'desc' },
       take: limit,
@@ -136,6 +150,8 @@ export async function GET(req: NextRequest) {
         const pii = SecurityGuard.maskPii({ name: ui.citizen_name });
         ui.citizen_name = pii.maskedName;
         ui.citizen_phone = '';
+        if (ui.ai_summary) ui.ai_summary = SecurityGuard.redactPiiText(ui.ai_summary);
+        if (ui.policy_gate_reason) ui.policy_gate_reason = SecurityGuard.redactPiiText(ui.policy_gate_reason);
       }
       return ui;
     });
@@ -502,6 +518,20 @@ export async function PUT(req: NextRequest) {
         inspection_reports: { orderBy: { created_at: 'desc' }, take: 1 },
         approvals: { orderBy: { created_at: 'desc' }, take: 1 },
         evidence: { orderBy: { created_at: 'desc' }, take: 1 },
+        root_incident: {
+          select: {
+            incident_code: true,
+            title: true,
+            _count: { select: { complaints: true } },
+          },
+        },
+        sla_risk_alerts: {
+          where: { status: 'OPEN' },
+          orderBy: { created_at: 'desc' },
+          take: 3,
+          select: { id: true, risk_level: true, risk_score: true, reason: true, recommended_action: true },
+        },
+        human_reviews: { orderBy: { created_at: 'desc' }, take: 1, select: { status: true, review_reason: true } },
       },
     });
 

@@ -193,6 +193,16 @@ const D: Record<string, Tri> = {
   conditionBlockedLabel: ['Blocked', 'प्रतिबंधित', 'अवरुद्ध'],
   viewFullTraceLabel: ['Open Decision Trace', 'संपूर्ण निर्णय ट्रेस पहा', 'पूर्ण निर्णय ट्रेस देखें'],
   publicMaskedNotice: ['Public Masked View: citizen & officer PII redacted.', 'सार्वजनिक गोपनीय दृश्य: वैयक्तिक माहिती झाकलेली आहे.', 'सार्वजनिक गोपनीय दृश्य: व्यक्तिगत जानकारी छिपाई गई है।'],
+  aiSummaryLabel: ['AI Summary', 'AI सारांश', 'AI सारांश'],
+  sentimentLabel: ['Sentiment', 'भावना विश्लेषण', 'भावना'],
+  confidenceLabel: ['Confidence', 'विश्वास पातळी', 'विश्वास'],
+  policyGateLabel: ['Policy Gate', 'धोरण नियम', 'नीति गेट'],
+  duplicateGroupLabel: ['Duplicate Group', 'डुप्लिकेट गट', 'डुप्लिकेट समूह'],
+  slaAlertLabel: ['SLA Alert', 'SLA सूचना', 'SLA चेतावनी'],
+  priorityScoreLabel: ['Priority Score', 'प्राधान्य गुण', 'प्राथमिकता अंक'],
+  duplicatesNoBoostNote: ['Submission count & upvotes excluded', 'तक्रार संख्या व अपव्होट्स ग्राह्य नाहीत', 'शिकायत संख्या व अपवोट शामिल नहीं'],
+  sentimentLiveLabel: ['Live AI Model', 'थेट AI मॉडेल', 'लाइव AI मॉडल'],
+  sentimentDeterministicLabel: ['Deterministic Lexicon', 'नियम-आधारित शब्दकोश', 'नियम-आधारित शब्दकोश'],
 };
 
 const STATUS: Record<string, Tri> = {

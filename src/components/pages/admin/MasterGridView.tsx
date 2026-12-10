@@ -47,7 +47,7 @@ import { AccessGate } from './shared';
 type SlaFilter = 'all' | 'ok' | 'risk' | 'breached';
 
 export default function MasterGridView() {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const { profile, designation } = useAuth();
   const meta = useMeta();
   const { maskPII } = useGov();
@@ -509,8 +509,26 @@ export default function MasterGridView() {
                           />
                         </td>
                         <td className="px-3 py-2.5 align-top max-w-[320px]">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono text-[10.5px] font-bold text-slate-500">{g.token}</span>
+                            {g.priority_score_breakdown && (
+                              <span
+                                title={`${g.priority_score_breakdown.formula} (${g.priority_score_breakdown.excluded_factors_note})`}
+                                className="text-[9.5px] font-mono font-bold bg-slate-900 text-white px-1.5 rounded"
+                              >
+                                P:{g.priority_score_breakdown.score}
+                              </span>
+                            )}
+                            {g.duplicate_group && (
+                              <span className="text-[9.5px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 rounded">
+                                #{g.duplicate_group.incident_code}
+                              </span>
+                            )}
+                            {Array.isArray(g.sla_alerts) && g.sla_alerts.length > 0 && (
+                              <span className="text-[9.5px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-1.5 rounded">
+                                SLA:{g.sla_alerts[0].risk_level}
+                              </span>
+                            )}
                             {isEmergency(g) && (
                               <span className="text-[9.5px] font-bold uppercase tracking-wide bg-red-600 text-white px-1.5 rounded">
                                 Emergency
@@ -531,6 +549,13 @@ export default function MasterGridView() {
                           <p className="text-[11px] text-slate-500 truncate max-w-[310px]">
                             {pii(g.citizen_name, maskPII)} · {pii(g.citizen_phone, maskPII, 'phone')}
                           </p>
+                          {(g.policy_gate_reason || g.ai_sentiment) && (
+                            <p className="text-[10px] text-slate-500 truncate max-w-[310px] mt-0.5">
+                              {g.ai_sentiment ? `${g.ai_sentiment} · ` : ''}
+                              {typeof g.confidence_score === 'number' ? `${Math.round(g.confidence_score * 100)}% · ` : ''}
+                              {g.policy_gate_reason} ({t('aiUnverifiedLabel')})
+                            </p>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 align-top">
                           {st.id === 'APPROVAL_PENDING' ? (

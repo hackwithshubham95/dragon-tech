@@ -354,7 +354,7 @@ export default function NewGrievanceView() {
                           <Globe className="w-4 h-4 text-brand" /> {t('makePublic')}
                         </span>
                         <span className="block text-[12px] text-muted mt-0.5">
-                          Other residents can see and upvote this issue, which raises its priority.
+                          Other residents can view this civic issue for public awareness. Official priority is based strictly on severity, urgency, and affected population.
                         </span>
                       </span>
                     </label>

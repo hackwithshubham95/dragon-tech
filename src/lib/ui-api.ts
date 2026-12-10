@@ -84,6 +84,37 @@ export interface Grievance {
   approval_status: string;
   confidence_score?: number | null;
   sensitive_flag?: boolean;
+  ai_summary?: string;
+  ai_sentiment?: string;
+  ai_sentiment_source?: string;
+  policy_gate_reason?: string;
+  duplicate_group?: {
+    incident_code: string;
+    report_count: number;
+    title: string;
+  } | null;
+  sla_alerts?: Array<{
+    id?: string;
+    risk_level: string;
+    risk_score: number;
+    reason: string;
+    recommended_action?: string;
+  }>;
+  priority_score_breakdown?: {
+    score: number;
+    severity: number;
+    urgency: number;
+    affected_population_factor: number;
+    weights: {
+      severity: number;
+      urgency: number;
+      affected_population: number;
+    };
+    formula: string;
+    inputs_display: string;
+    excluded_factors_note: string;
+  };
+  ai_unverified_label?: string;
 }
 
 export interface GEvent {

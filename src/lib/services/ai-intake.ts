@@ -3,6 +3,7 @@
 // Supports both a real AI provider (Google Gemini REST API) and deterministic MockAiProvider fallback.
 
 import { classifyCivicGrievance } from '@/lib/marathi-nlu';
+import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-scoring';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
 
@@ -202,6 +203,8 @@ export interface AiIntakeResult {
   language: string;
   sensitive: boolean;
   confidence: number;
+  sentiment?: string;
+  sentiment_source?: 'LIVE_AI_MODEL' | 'DETERMINISTIC_LEXICON';
   public_safety_flag?: boolean;
   legal_or_enforcement_flag?: boolean;
   suggested_department_code: 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE';
@@ -319,6 +322,7 @@ export class MockAiProvider implements AiIntakeAdapter {
     confidence = Math.max(0.45, Math.min(0.98, parseFloat(confidence.toFixed(2))));
 
     const description = raw.length > 0 ? raw : `Grievance regarding ${category} at ${locationText}`;
+    const detSentiment = computeDeterministicSentiment(raw, urgency, sensitive);
 
     const result: AiIntakeResult = {
       category,
@@ -331,6 +335,8 @@ export class MockAiProvider implements AiIntakeAdapter {
       language: resolvedLang,
       sensitive,
       confidence,
+      sentiment: detSentiment.sentiment,
+      sentiment_source: detSentiment.sentiment_source,
       public_safety_flag,
       legal_or_enforcement_flag,
       suggested_department_code: deptCode,
@@ -466,6 +472,7 @@ Return ONLY valid JSON with keys:
   "language": "mr" | "hi" | "en",
   "sensitive": boolean (true for corruption, illegal dumping, harassment, child/women safety, threats, unauthorized encroachment),
   "confidence": number between 0.50 and 0.99,
+  "sentiment": "DISTRESS_URGENT" | "FRUSTRATED_NEGATIVE" | "NEUTRAL_REPORTING" | "CONSTRUCTIVE_POSITIVE",
   "public_safety_flag": boolean,
   "legal_or_enforcement_flag": boolean,
   "suggested_department_code": string (e.g. SWM, SAN, WTR, PWD, ELE or D001..D020)
@@ -510,6 +517,8 @@ Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
             const parsed = JSON.parse(textOutput);
             const rawConf = typeof parsed.confidence === 'number' ? parsed.confidence : 0.92;
             const confidence = Math.max(0, Math.min(1, rawConf));
+            const liveSentiment = normalizeSentimentValue(parsed.sentiment);
+            const fallbackSentiment = computeDeterministicSentiment(raw, normalizeUrgency(parsed.urgency), Boolean(parsed.sensitive));
             const liveResult: AiIntakeResult = {
               category: parsed.category || 'General Civic Grievance',
               subcategory: parsed.subcategory || 'General Issue',
@@ -521,6 +530,8 @@ Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
               language: input.strictLanguage && explicitLang ? explicitLang : parsed.language || explicitLang || 'en',
               sensitive: Boolean(parsed.sensitive),
               confidence,
+              sentiment: liveSentiment || fallbackSentiment.sentiment,
+              sentiment_source: liveSentiment ? 'LIVE_AI_MODEL' : fallbackSentiment.sentiment_source,
               public_safety_flag: Boolean(parsed.public_safety_flag),
               legal_or_enforcement_flag: Boolean(parsed.legal_or_enforcement_flag),
               suggested_department_code: normalizeDeptCode(parsed.suggested_department_code),

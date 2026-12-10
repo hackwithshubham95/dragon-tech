@@ -172,6 +172,55 @@ export default function CaseFileView({ id }: { id: string }) {
             <SlaBar g={g} />
           </div>
 
+          {/* T9 Officer Queue Scoring & AI Signal Strip */}
+          {g.priority_score_breakdown && (
+            <div className="mt-5 rounded-xl border border-line bg-paper p-4 space-y-2 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-ink">
+                  {t('priorityScoreLabel')}: <span className="font-mono text-brand">{g.priority_score_breakdown.score}/100</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10.5px] font-semibold">
+                    {t('aiUnverifiedLabel')}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10.5px] font-mono">
+                    {g.priority_score_breakdown.inputs_display}
+                  </span>
+                </div>
+              </div>
+              <p className="text-[11px] text-muted">
+                {g.priority_score_breakdown.formula} · {t('duplicatesNoBoostNote')}
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
+                {g.ai_sentiment && (
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+                    {t('sentimentLabel')}: {g.ai_sentiment} ({g.ai_sentiment_source === 'LIVE_AI_MODEL' ? t('sentimentLiveLabel') : t('sentimentDeterministicLabel')})
+                  </span>
+                )}
+                {g.duplicate_group && (
+                  <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 font-semibold">
+                    {t('duplicateGroupLabel')}: #{g.duplicate_group.incident_code} ({g.duplicate_group.report_count})
+                  </span>
+                )}
+                {Array.isArray(g.sla_alerts) && g.sla_alerts.length > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-semibold">
+                    {t('slaAlertLabel')}: {g.sla_alerts[0].risk_level} ({Math.round(g.sla_alerts[0].risk_score)}/100)
+                  </span>
+                )}
+              </div>
+              {g.ai_summary && (
+                <p className="text-[11.5px] text-muted">
+                  <strong className="text-ink">{t('aiSummaryLabel')}:</strong> {g.ai_summary}
+                </p>
+              )}
+              {g.policy_gate_reason && (
+                <p className="text-[11.5px] text-muted">
+                  <strong className="text-ink">{t('policyGateLabel')}:</strong> {g.policy_gate_reason}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mt-6 pt-5 border-t border-line">
             <StageTrack stage={g.stage} />
           </div>
