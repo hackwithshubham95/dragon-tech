@@ -3,10 +3,27 @@
 // recurring patterns, and 800-row mock_grievance_history benchmarks.
 // POST: Runs SLA monitoring + pre-emptive escalation alerts, or acknowledges alerts.
 
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SlaRiskService } from '@/lib/services/sla-risk-service';
 import { requireStaff } from '@/lib/server-auth';
+
+function verifyCronSecretHeader(req: NextRequest): { provided: boolean; valid: boolean } {
+  const headerVal = req.headers.get('x-cron-secret')?.trim() || '';
+  const authHeader = req.headers.get('authorization')?.trim() || '';
+  const bearerVal = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const candidate = headerVal || bearerVal;
+  if (!candidate) return { provided: false, valid: false };
+
+  const expected = (process.env.CRON_SECRET || '').trim();
+  if (!expected) return { provided: true, valid: false };
+
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return { provided: true, valid: false };
+  return { provided: true, valid: crypto.timingSafeEqual(a, b) };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -38,14 +55,31 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = requireStaff(req);
-    if ('response' in auth) return auth.response;
+    const cronCheck = verifyCronSecretHeader(req);
+    let sessionUser: { id: string; email: string; role: string } | null = null;
+    let isCronCaller = false;
+
+    if (cronCheck.provided) {
+      if (!cronCheck.valid) {
+        return NextResponse.json({ error: 'Unauthorized: Invalid CRON_SECRET header.' }, { status: 401 });
+      }
+      isCronCaller = true;
+    } else {
+      const auth = requireStaff(req);
+      if ('response' in auth) return auth.response;
+      sessionUser = auth.user;
+    }
 
     const body = await req.json().catch(() => ({}));
     const { action = 'PREEMPTIVE_ESCALATION', department_id, alertId } = body;
 
     if (action === 'ACKNOWLEDGE_ALERT') {
-      const sessionUser = auth.user;
+      if (isCronCaller || !sessionUser) {
+        return NextResponse.json(
+          { error: 'Forbidden: Alert acknowledgement requires an authenticated municipal staff session.' },
+          { status: 403 }
+        );
+      }
       if (!alertId) {
         return NextResponse.json({ error: 'alertId is required' }, { status: 400 });
       }
@@ -69,9 +103,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, alert: updated });
     }
 
-    if (action === 'RUN_MONITORING') {
-      const result = await SlaRiskService.runMonitoringCycle('MANUAL', department_id);
-      return NextResponse.json({ success: true, ...result });
+    if (action === 'RUN_MONITORING' || isCronCaller) {
+      const triggerType = isCronCaller ? 'SCHEDULED' : 'MANUAL';
+      const result = await SlaRiskService.runMonitoringCycle(triggerType, department_id);
+      return NextResponse.json({ success: true, trigger_type: triggerType, ...result });
     }
 
     const result = await SlaRiskService.triggerPreemptiveEscalations(department_id);
