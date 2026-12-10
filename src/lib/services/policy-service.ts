@@ -1,22 +1,27 @@
-// JanSahayak AI - Policy & Safety Agent
-// Evaluates municipal policy rules using the Grievance Category Master as the runtime source of truth for:
+// JanSahayak AI - Policy & Safety Agent (T5 Data-Driven Policy)
+// Evaluates municipal policy rules using GrievanceCategoryMaster rows as runtime source of truth for:
 // - responsible department
 // - SLA days
 // - sensitivity
 // - identity-hiding
 // - default priority
 // - auto-resolution permission
-// (Do not hard-code sensitive categories separately).
+// Wires /admin/ai runtime governance settings (confidence threshold & sensitive keywords) with env fallback.
 
 import { AiIntakeResult } from './ai-intake';
 import { prisma } from '@/lib/prisma';
+import { readGovStore } from '@/lib/gov-store';
 import { mapMasterDeptToCode } from './fk-resolver';
+import { cosineSimilarityDense } from './vector-store';
+import { generateDenseEmbedding } from './embedding-service';
 
 export interface PolicyEvaluationResult {
   department_id: string;
   department_code: string;
   department_name: string;
   category_id?: string;
+  matched_category?: string;
+  matched_subcategory?: string;
   zone_id: string | null;
   zone_name: string | null;
   default_sla_hours: number;
@@ -24,6 +29,7 @@ export interface PolicyEvaluationResult {
   urgency: 'LOW' | 'MEDIUM' | 'HIGH' | 'EMERGENCY';
   sensitive_case: boolean;
   identity_protection_required: boolean;
+  auto_resolution_allowed: boolean;
   requires_senior_approval: boolean;
   auto_routing_allowed: boolean;
   mandatory_human_review: boolean;
@@ -31,6 +37,12 @@ export interface PolicyEvaluationResult {
   suggested_initial_status: 'REGISTERED' | 'HUMAN_REVIEW_REQUIRED' | 'TRIAGED';
   applicable_rules: string[];
   safety_warnings: string[];
+  primary_rule_id: string;
+  match_method: 'TARGET_ID' | 'MASTER_TEXT_MATCH' | 'EMBEDDING_MATCH' | 'KEYWORD_HINT' | 'UNMATCHED_FALLBACK';
+  confidence_threshold_used: number;
+  confidence_threshold_source: 'ADMIN_AI_SETTINGS' | 'ENV_FALLBACK';
+  matched_runtime_keywords: string[];
+  unmapped_department?: boolean;
   data_origin?: string;
 }
 
@@ -62,11 +74,16 @@ export interface CategoryMasterRow {
   policy_note?: string | null;
 }
 
+export interface RuntimeGovernanceConfig {
+  confidenceThreshold: number;
+  confidenceThresholdSource: 'ADMIN_AI_SETTINGS' | 'ENV_FALLBACK';
+  blockingKeywords: Array<{ keyword: string; category: string }>;
+}
+
 /**
- * Trilingual Semantic Category Mapping (English, Marathi, Hindi)
- * Maps common civic expressions directly to statutory category IDs (C001 - C030).
+ * Optional trilingual keyword hints keyed by sample category IDs (hints only; never authoritative flags).
  */
-const STATUTORY_CATEGORY_KEYWORDS: Record<string, string[]> = {
+const CATEGORY_KEYWORD_HINTS: Record<string, string[]> = {
   C001: ['pothole', 'potholes', 'खड्डे', 'खड्डा', 'गड्ढा', 'गड्ढे', 'सड़क', 'रस्ता खराब', 'रस्त्याची दुरवस्था', 'रस्ते खराब', 'damaged road', 'road damage', 'asphalt', 'khadda', 'khadde', 'rasta kharab'],
   C002: ['footpath', 'sidewalk', 'फूटपाथ', 'फुटपाथ', 'पादचारी मार्ग', 'pavement', 'पादचारी'],
   C003: ['pipeline leak', 'pipe leak', 'pipe burst', 'पाणी गळती', 'पाइपलाइन', 'पाईप फुटला', 'पाईप फुटली', 'पाण्याची पाईप', 'नळ गळत', 'पाइप गळत', 'रिसाव', 'water leakage'],
@@ -99,7 +116,7 @@ const STATUTORY_CATEGORY_KEYWORDS: Record<string, string[]> = {
   C030: ['confidential medical', 'bribe', 'corruption', 'लाच', 'भ्रष्टाचार', 'रिश्वत', 'घूस', 'हप्ता', 'पैसे मागितले', 'पैसे मांग', 'लाचखोरी'],
 };
 
-const POLICY_CACHE_TTL_MS = 60_000;
+const POLICY_CACHE_TTL_MS = 30_000;
 
 type PolicyMasterCache = {
   categoryMasterRows: CategoryMasterRow[];
@@ -115,55 +132,129 @@ function normalizeIndicDigits(text: string): string {
   return (text || '').replace(/[०-९]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
 }
 
+function tokenizePolicyText(text: string): string[] {
+  return (text || '')
+    .toLowerCase()
+    .replace(/[^\w\s\u0900-\u097F]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+}
+
+export function readRuntimeGovernanceConfig(): RuntimeGovernanceConfig {
+  const envThreshold = Number(process.env.AI_CONFIDENCE_THRESHOLD || 0.75);
+  try {
+    const store = readGovStore();
+    const storeThresh = Number(store?.ai_settings?.confidence_threshold);
+    const validStoreThresh = !Number.isNaN(storeThresh) && storeThresh > 0 && storeThresh <= 1;
+    const blockingKeywords = Array.isArray(store?.keywords)
+      ? store.keywords
+          .filter((k) => k.blocks_auto_close && k.keyword)
+          .map((k) => ({ keyword: String(k.keyword).trim().toLowerCase(), category: String(k.category || 'vigilance') }))
+      : [];
+
+    return {
+      confidenceThreshold: validStoreThresh ? storeThresh : envThreshold,
+      confidenceThresholdSource: validStoreThresh ? 'ADMIN_AI_SETTINGS' : 'ENV_FALLBACK',
+      blockingKeywords,
+    };
+  } catch {
+    return {
+      confidenceThreshold: envThreshold,
+      confidenceThresholdSource: 'ENV_FALLBACK',
+      blockingKeywords: [],
+    };
+  }
+}
+
 export class PolicyService {
+  static invalidateCache() {
+    globalForPolicy.__jansahayakPolicyCache = undefined;
+  }
+
   /**
-   * Runtime Source of Truth: Evaluates policy directly against GrievanceCategoryMaster.
-   * Derives sensitivity, identity protection, SLA days, responsible department, and auto-resolution
-   * entirely from the database without hard-coding category rules.
+   * Runtime Source of Truth: Evaluates policy directly against GrievanceCategoryMaster rows
+   * and live /admin/ai governance settings without fixed sensitive-ID ordering.
    */
   static async evaluateFromMaster(
     intake: AiIntakeResult,
     targetCategoryId?: string,
-    options?: { bypassCache?: boolean }
+    options?: { bypassCache?: boolean; embeddingScoresByCategoryId?: Map<string, number> }
   ): Promise<PolicyEvaluationResult> {
     const now = Date.now();
     const cached = !options?.bypassCache ? globalForPolicy.__jansahayakPolicyCache : undefined;
+    let categoryMasterRows: CategoryMasterRow[];
+    let departments: any[];
+
     if (cached && cached.expiresAt > now && cached.departments.length > 0) {
-      return this.evaluatePolicy(intake, cached.departments, cached.categoryMasterRows, targetCategoryId);
+      categoryMasterRows = cached.categoryMasterRows;
+      departments = cached.departments;
+    } else {
+      const [masterResult, deptResult] = await Promise.all([
+        prisma.grievanceCategoryMaster.findMany().catch((e) => {
+          console.warn('Could not query grievanceCategoryMaster from database, using fallback', e);
+          return [] as CategoryMasterRow[];
+        }),
+        prisma.department.findMany({ include: { zones: true } }).catch(() => [] as any[]),
+      ]);
+
+      categoryMasterRows = masterResult as CategoryMasterRow[];
+      departments = deptResult as any[];
+
+      if (!options?.bypassCache && (departments.length > 0 || categoryMasterRows.length > 0)) {
+        globalForPolicy.__jansahayakPolicyCache = {
+          categoryMasterRows,
+          departments,
+          expiresAt: now + POLICY_CACHE_TTL_MS,
+        };
+      }
     }
 
-    const [masterResult, deptResult] = await Promise.all([
-      prisma.grievanceCategoryMaster.findMany().catch((e) => {
-        console.warn('Could not query grievanceCategoryMaster from database, using fallback', e);
-        return [] as CategoryMasterRow[];
-      }),
-      prisma.department.findMany({ include: { zones: true } }).catch(() => [] as any[]),
-    ]);
-
-    const categoryMasterRows = masterResult as CategoryMasterRow[];
-    const departments = deptResult as any[];
-
-    if (departments.length > 0 || categoryMasterRows.length > 0) {
-      globalForPolicy.__jansahayakPolicyCache = {
-        categoryMasterRows,
-        departments,
-        expiresAt: now + POLICY_CACHE_TTL_MS,
-      };
+    // Optional semantic embedding fallback when master text overlap alone is weak & API key is valid
+    let embScores = options?.embeddingScoresByCategoryId;
+    if (!embScores && categoryMasterRows.length > 0 && !targetCategoryId) {
+      const apiKey = (process.env.GEMINI_API_KEY || process.env.EMBEDDING_API_KEY || '').trim();
+      if (apiKey.startsWith('AIza') && process.env.ENABLE_EMBEDDINGS !== 'false') {
+        const queryText = `${intake.category || ''} ${intake.subcategory || ''} ${intake.description || ''}`.trim();
+        const queryEmb = await generateDenseEmbedding(queryText);
+        if (queryEmb.embedding && queryEmb.embedding.length > 0) {
+          embScores = new Map<string, number>();
+          const rowEmbs = await Promise.all(
+            categoryMasterRows.slice(0, 40).map(async (r) => {
+              const res = await generateDenseEmbedding(`${r.category} ${r.subcategory}`);
+              return { id: r.category_id, vec: res.embedding };
+            })
+          );
+          for (const item of rowEmbs) {
+            if (item.vec) {
+              embScores.set(item.id, cosineSimilarityDense(queryEmb.embedding, item.vec));
+            }
+          }
+        }
+      }
     }
 
-    return this.evaluatePolicy(intake, departments, categoryMasterRows, targetCategoryId);
+    const runtimeConfig = readRuntimeGovernanceConfig();
+    return this.evaluatePolicy(intake, departments, categoryMasterRows, targetCategoryId, {
+      runtimeConfig,
+      embeddingScoresByCategoryId: embScores,
+    });
   }
 
   /**
    * Evaluates municipal policy against extracted intake information.
-   * Uses category master as runtime source of truth.
+   * Uses GrievanceCategoryMaster rows cleanly without any fixed sensitive-ID ordering.
    */
   static evaluatePolicy(
     intake: AiIntakeResult,
     departments: DepartmentSummary[],
     categoryMasterRows?: CategoryMasterRow[],
-    targetCategoryId?: string
+    targetCategoryId?: string,
+    extra?: {
+      runtimeConfig?: RuntimeGovernanceConfig;
+      embeddingScoresByCategoryId?: Map<string, number>;
+    }
   ): PolicyEvaluationResult {
+    const runtimeConfig = extra?.runtimeConfig || readRuntimeGovernanceConfig();
     const applicableRules: string[] = [];
     const safetyWarnings: string[] = [];
     const humanReviewReasons: string[] = [];
@@ -172,148 +263,194 @@ export class PolicyService {
     applicableRules.push('RULE-LEGAL-01: AI does not determine legal liability or penalty assessment.');
     applicableRules.push('RULE-DISCIPLINE-01: AI cannot impose fines or disciplinary actions on citizens or contractors.');
 
-    // MATCH CATEGORY MASTER ROW (Runtime Source of Truth)
+    // -------------------------------------------------------------------------
+    // DATA-DRIVEN CATEGORY MASTER MATCHING (No fixed sensitive-ID ordering)
+    // -------------------------------------------------------------------------
     let matchedMaster: CategoryMasterRow | null = null;
+    let matchMethod: PolicyEvaluationResult['match_method'] = 'UNMATCHED_FALLBACK';
 
     if (categoryMasterRows && categoryMasterRows.length > 0) {
       if (targetCategoryId) {
-        matchedMaster = categoryMasterRows.find((c) => c.category_id === targetCategoryId) || null;
+        matchedMaster =
+          categoryMasterRows.find((c) => c.category_id.toUpperCase() === targetCategoryId.toUpperCase()) || null;
+        if (matchedMaster) matchMethod = 'TARGET_ID';
       }
 
-      // Keyword / Semantic Dictionary Matcher: Prioritize sensitive categories first (Zero-Compromise Security)
       if (!matchedMaster) {
-        const rawDescription = (intake.description || '').toLowerCase();
-        const sensitiveOrder = ['C010', 'C017', 'C018', 'C026', 'C030'];
-        
-        // 1. Check sensitive / high-risk categories first
-        for (const catCode of sensitiveOrder) {
-          const keywords = STATUTORY_CATEGORY_KEYWORDS[catCode] || [];
-          if (keywords.some((kw) => rawDescription.includes(kw.toLowerCase()))) {
-            matchedMaster = categoryMasterRows.find((c) => c.category_id === catCode) || null;
-            if (matchedMaster) break;
-          }
-        }
+        const intakeCat = (intake.category || '').trim().toLowerCase();
+        const intakeSub = (intake.subcategory || '').trim().toLowerCase();
+        const intakeDesc = (intake.description || '').trim().toLowerCase();
+        const combinedQuery = `${intakeCat} ${intakeSub} ${intakeDesc}`.trim();
+        const queryTokens = new Set(tokenizePolicyText(combinedQuery));
 
-        // 2. Check remaining routine categories by highest keyword specificity score
-        if (!matchedMaster) {
-          let bestCode: string | null = null;
-          let bestScore = 0;
-          for (const [catCode, keywords] of Object.entries(STATUTORY_CATEGORY_KEYWORDS)) {
-            if (sensitiveOrder.includes(catCode)) continue;
-            let score = 0;
-            for (const kw of keywords) {
-              const lowerKw = kw.toLowerCase();
-              if (rawDescription.includes(lowerKw)) {
-                score += 1 + Math.min(lowerKw.length / 10, 1);
-              }
+        let bestRow: CategoryMasterRow | null = null;
+        let bestScore = 0;
+        let bestMethod: PolicyEvaluationResult['match_method'] = 'UNMATCHED_FALLBACK';
+
+        for (const row of categoryMasterRows) {
+          const rowCat = (row.category || '').trim().toLowerCase();
+          const rowSub = (row.subcategory || '').trim().toLowerCase();
+          const rowNote = (row.policy_note || '').trim().toLowerCase();
+
+          let score = 0;
+          let rowMethod: PolicyEvaluationResult['match_method'] = 'MASTER_TEXT_MATCH';
+
+          // 1. Direct matching against master's own category, subcategory, and policy note
+          if (rowSub && (intakeSub === rowSub || intakeCat === rowSub)) {
+            score += 6.0;
+          } else if (rowSub && (combinedQuery.includes(rowSub) || (intakeSub && rowSub.includes(intakeSub)))) {
+            score += 4.2;
+          }
+
+          if (rowCat && (intakeCat === rowCat || intakeSub === rowCat)) {
+            score += 4.0;
+          } else if (rowCat && (combinedQuery.includes(rowCat) || (intakeCat && rowCat.includes(intakeCat)))) {
+            score += 2.5;
+          }
+
+          // Token overlap against master category + subcategory + policy_note (works on completely unseen categories!)
+          const masterTokens = new Set(tokenizePolicyText(`${rowCat} ${rowSub}`));
+          let tokenHits = 0;
+          masterTokens.forEach((tok) => {
+            if (queryTokens.has(tok) || combinedQuery.includes(tok)) {
+              tokenHits++;
             }
-            if (score > bestScore) {
+          });
+          if (masterTokens.size > 0 && tokenHits > 0) {
+            score += tokenHits * 1.1 + (tokenHits / masterTokens.size) * 2.0;
+          }
+
+          // Optional keyword hint bonus if category ID matches sample hints (hint only, never forces sensitive ID order)
+          const hintKeywords = CATEGORY_KEYWORD_HINTS[row.category_id] || [];
+          let hintScore = 0;
+          for (const kw of hintKeywords) {
+            const lowerKw = kw.toLowerCase();
+            if (combinedQuery.includes(lowerKw)) {
+              hintScore += 1.0 + Math.min(lowerKw.length / 12, 0.8);
+            }
+          }
+          if (hintScore > 0) {
+            score += Math.min(hintScore, 3.8);
+            if (tokenHits === 0 && score === Math.min(hintScore, 3.8)) {
+              rowMethod = 'KEYWORD_HINT';
+            }
+          }
+
+          // Optional dense embedding similarity if provided
+          const embSim = extra?.embeddingScoresByCategoryId?.get(row.category_id);
+          if (typeof embSim === 'number' && embSim > 0.35) {
+            score += embSim * 3.0;
+            if (tokenHits === 0 && hintScore === 0) {
+              rowMethod = 'EMBEDDING_MATCH';
+            }
+          }
+
+          if (score > 0.4) {
+            // Tie-break strictly using the DB row's own sensitivity/identity flags when scores are nearly identical
+            const isHigher = score > bestScore + 0.05;
+            const isNearTie = Math.abs(score - bestScore) <= 0.05;
+            const currentSafer = Boolean(row.sensitive || row.identity_hiding);
+            const bestSafer = Boolean(bestRow?.sensitive || bestRow?.identity_hiding);
+            if (isHigher || (isNearTie && currentSafer && !bestSafer)) {
+              bestRow = row;
               bestScore = score;
-              bestCode = catCode;
+              bestMethod = rowMethod;
             }
           }
-          if (bestCode) {
-            matchedMaster = categoryMasterRows.find((c) => c.category_id === bestCode) || null;
-          }
         }
-      }
 
-      // Fallback: check category & subcategory tokens
-      if (!matchedMaster) {
-        const fullSearchText = `${intake.category || ''} ${intake.subcategory || ''}`.toLowerCase();
-        for (const [catCode, keywords] of Object.entries(STATUTORY_CATEGORY_KEYWORDS)) {
-          if (keywords.some((kw) => fullSearchText.includes(kw.toLowerCase()))) {
-            matchedMaster = categoryMasterRows.find((c) => c.category_id === catCode) || null;
-            if (matchedMaster) break;
-          }
-        }
-      }
-
-      // Fallback exact subcategory or category match
-      if (!matchedMaster && intake.category) {
-        const textToMatch = `${intake.category} ${intake.subcategory || ''} ${intake.description}`.toLowerCase();
-        matchedMaster = categoryMasterRows.find((c) =>
-          textToMatch.includes(c.subcategory.toLowerCase())
-        ) || null;
-
-        if (!matchedMaster) {
-          matchedMaster = categoryMasterRows.find((c) =>
-            textToMatch.includes(c.category.toLowerCase()) ||
-            c.category.toLowerCase().includes(intake.category.toLowerCase())
-          ) || null;
+        if (bestRow) {
+          matchedMaster = bestRow;
+          matchMethod = bestMethod;
         }
       }
     }
 
-    // Default Fallback values
+    // Default Fallback values (only used when no master row exists/matches)
     let deptId = departments[0]?.id || 'dept-unknown';
     let deptCode: string = intake.suggested_department_code || departments[0]?.code || 'GEN';
     let deptName = departments[0]?.name || 'Municipal General Administration';
     let defaultSlaHours = 48;
     let priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' = 'MEDIUM';
-    let isSensitive = Boolean(intake.sensitive);
-    let identityProtection = false;
-    let autoResolutionAllowed = true;
+    let isSensitive = matchedMaster ? Boolean(matchedMaster.sensitive) : Boolean(intake.sensitive);
+    let identityProtection = matchedMaster ? Boolean(matchedMaster.identity_hiding) : false;
+    let autoResolutionAllowed = matchedMaster ? Boolean(matchedMaster.auto_resolution_allowed) : false;
+    let primaryRuleId = matchedMaster ? `CATEGORY-MASTER-${matchedMaster.category_id}` : 'POLICY-FALLBACK-DEFAULT';
+    let unmappedDepartment = false;
 
-    // Apply values from Runtime Source of Truth (GrievanceCategoryMaster)
+    // Apply values strictly from Runtime Source of Truth (GrievanceCategoryMaster)
     if (matchedMaster) {
-      // 1. Responsible Department: map synthetic master directory ID (D001..D020) to active Prisma Department
+      const exactDept = departments.find(
+        (d) =>
+          d.name.toLowerCase() === matchedMaster!.responsible_department.toLowerCase() ||
+          d.code.toLowerCase() === matchedMaster!.responsible_department_id.toLowerCase()
+      );
       const canonicalCode = mapMasterDeptToCode(
         matchedMaster.responsible_department_id,
         matchedMaster.responsible_department,
         matchedMaster.category_id
       );
-      const dMatch =
-        departments.find(
-          (d) =>
-            d.name.toLowerCase() === matchedMaster?.responsible_department.toLowerCase() ||
-            d.code.toLowerCase() === matchedMaster?.responsible_department_id.toLowerCase()
-        ) || departments.find((d) => d.code.toUpperCase() === canonicalCode);
+      const dMatch = exactDept || departments.find((d) => d.code.toUpperCase() === canonicalCode);
 
       if (dMatch) {
         deptId = dMatch.id;
         deptCode = dMatch.code;
-        deptName = dMatch.name;
+        deptName = exactDept ? dMatch.name : matchedMaster.responsible_department || dMatch.name;
       } else {
+        unmappedDepartment = true;
         deptCode = canonicalCode;
         deptName = matchedMaster.responsible_department;
       }
 
-      // 2. SLA Days -> Hours
       defaultSlaHours = matchedMaster.sla_days * 24;
+      priority = (matchedMaster.default_priority as any) || 'MEDIUM';
+      isSensitive = Boolean(matchedMaster.sensitive);
+      identityProtection = Boolean(matchedMaster.identity_hiding);
+      autoResolutionAllowed = Boolean(matchedMaster.auto_resolution_allowed);
 
-      // 3. Sensitivity from Master (Not hard-coded!)
-      if (matchedMaster.sensitive) {
-        isSensitive = true;
-        applicableRules.push(`CATEGORY-MASTER-SENSITIVE: Category '${matchedMaster.subcategory}' is statutory sensitive in policy master.`);
+      applicableRules.push(
+        `CATEGORY-MASTER-${matchedMaster.category_id}: Matched '${matchedMaster.category} / ${matchedMaster.subcategory}' -> Dept '${matchedMaster.responsible_department}' (${matchedMaster.responsible_department_id}), SLA ${matchedMaster.sla_days}d.`
+      );
+
+      if (isSensitive) {
+        applicableRules.push(`CATEGORY-MASTER-SENSITIVE: Category '${matchedMaster.subcategory}' is marked sensitive in master.`);
       }
-
-      // 4. Identity-Hiding from Master (Not hard-coded!)
-      if (matchedMaster.identity_hiding) {
-        identityProtection = true;
+      if (identityProtection) {
         applicableRules.push(`CATEGORY-MASTER-IDENTITY: Identity-hiding enabled for '${matchedMaster.subcategory}'.`);
       }
-
-      // 5. Default Priority from Master
-      priority = (matchedMaster.default_priority as any) || 'MEDIUM';
-
-      // 6. Auto-Resolution Permission from Master
-      autoResolutionAllowed = matchedMaster.auto_resolution_allowed;
       if (!autoResolutionAllowed) {
-        applicableRules.push(`CATEGORY-MASTER-NO-AUTO-CLOSE: Auto-resolution prohibited for '${matchedMaster.subcategory}'.`);
+        applicableRules.push(`CATEGORY-MASTER-NO-AUTO-CLOSE: Auto-resolution disabled in master for '${matchedMaster.subcategory}'.`);
       }
-
       if (matchedMaster.policy_note) {
         applicableRules.push(`POLICY-NOTE: ${matchedMaster.policy_note}`);
       }
     } else {
-      // Standard department fallback
       const matchedDept = departments.find((d) => d.code === intake.suggested_department_code);
       if (matchedDept) {
         deptId = matchedDept.id;
         deptCode = matchedDept.code;
         deptName = matchedDept.name;
+      } else {
+        unmappedDepartment = true;
       }
+      applicableRules.push('POLICY-UNMATCHED-CATEGORY: No category master row matched; routing conservatively for desk review.');
+    }
+
+    // Wire /admin/ai configured blocking keywords (gov-store.json) into runtime policy
+    const hay = `${intake.description || ''} ${intake.category || ''} ${intake.subcategory || ''}`.toLowerCase();
+    const matchedRuntimeKeywords: string[] = [];
+    for (const kwObj of runtimeConfig.blockingKeywords) {
+      if (kwObj.keyword && hay.includes(kwObj.keyword.toLowerCase())) {
+        matchedRuntimeKeywords.push(kwObj.keyword);
+      }
+    }
+    if (matchedRuntimeKeywords.length > 0) {
+      isSensitive = true;
+      autoResolutionAllowed = false;
+      primaryRuleId = 'RUNTIME-ADMIN-KEYWORD-BLOCK';
+      applicableRules.push(
+        `RUNTIME-KEYWORD-BLOCK: Configured sensitive keyword(s) [${matchedRuntimeKeywords.join(', ')}] block auto-resolution and require human review.`
+      );
     }
 
     // Zone Resolution (Check location string for ward matching)
@@ -355,10 +492,9 @@ export class PolicyService {
     // MANDATORY HUMAN REVIEW CHECKS
     let mandatoryHumanReview = false;
 
-    // Rule 1 & Master Policy: Sensitive or Identity-Hiding cases require human review
     if (isSensitive) {
       mandatoryHumanReview = true;
-      humanReviewReasons.push('Sensitive Case: Statutory oversight requires human officer handling; autonomous closure prohibited.');
+      humanReviewReasons.push('Sensitive Case: Policy requires human officer handling; autonomous closure prohibited.');
       applicableRules.push('RULE-CLOSURE-GUARD: Sensitive grievances are blocked from automated closure and require Senior Officer audit.');
     }
 
@@ -369,20 +505,25 @@ export class PolicyService {
 
     if (!autoResolutionAllowed) {
       mandatoryHumanReview = true;
-      humanReviewReasons.push('Policy Master specifies auto-resolution is not permitted for this category.');
+      humanReviewReasons.push('Policy master specifies auto-resolution is not permitted for this category.');
     }
 
-    // Rule 5: Low-confidence cases must go to human review
-    const confidenceThreshold = Number(process.env.AI_CONFIDENCE_THRESHOLD || 0.75);
+    if (unmappedDepartment) {
+      mandatoryHumanReview = true;
+      humanReviewReasons.push('Responsible department could not be mapped to an active municipal queue; routed for desk verification.');
+      applicableRules.push('RULE-UNMAPPED-DEPT-01: Missing department mapping routed to Human Review Queue.');
+    }
+
+    // Confidence threshold from /admin/ai gov-store.json with env fallback
+    const confidenceThreshold = runtimeConfig.confidenceThreshold;
     if (intake.confidence < confidenceThreshold) {
       mandatoryHumanReview = true;
       humanReviewReasons.push(
-        `Low AI Confidence (${Math.round(intake.confidence * 100)}% < ${Math.round(confidenceThreshold * 100)}% threshold) - operator verification required.`
+        `Low AI Confidence (${Math.round(intake.confidence * 100)}% < ${Math.round(confidenceThreshold * 100)}% threshold [${runtimeConfig.confidenceThresholdSource}]) - operator verification required.`
       );
       applicableRules.push('RULE-AI-CONF-01: Low confidence triage diverted to Desk Operator.');
     }
 
-    // Rule 6: AI failure / fallback cases must go to human review
     if (intake.ai_failed) {
       mandatoryHumanReview = true;
       humanReviewReasons.push(
@@ -391,7 +532,6 @@ export class PolicyService {
       applicableRules.push('RULE-AI-FALLBACK-01: Live AI unavailable or failed; diverted to Human Review.');
     }
 
-    // Rule 6: Safety-related complaints must receive human oversight
     if (intake.public_safety_flag || intake.urgency === 'EMERGENCY' || priority === 'CRITICAL') {
       mandatoryHumanReview = true;
       safetyWarnings.push('CRITICAL: Public Safety Hazard detected. Immediate human intervention required.');
@@ -400,7 +540,6 @@ export class PolicyService {
       priority = 'CRITICAL';
     }
 
-    // Rule 8: Legal or enforcement cases must require human review
     if (intake.legal_or_enforcement_flag) {
       mandatoryHumanReview = true;
       humanReviewReasons.push(
@@ -409,7 +548,7 @@ export class PolicyService {
       applicableRules.push('RULE-LEGAL-REVIEW: Legal / Town planning disputes must undergo formal desk inquiry.');
     }
 
-    const autoRoutingAllowed = !mandatoryHumanReview && autoResolutionAllowed && intake.confidence >= 0.85;
+    const autoRoutingAllowed = !mandatoryHumanReview && autoResolutionAllowed && intake.confidence >= confidenceThreshold;
     const requiresSeniorApproval = isSensitive || intake.urgency === 'EMERGENCY' || intake.public_safety_flag || priority === 'CRITICAL';
     const suggestedStatus = mandatoryHumanReview ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED';
 
@@ -418,6 +557,8 @@ export class PolicyService {
       department_code: deptCode,
       department_name: deptName,
       category_id: matchedMaster?.category_id,
+      matched_category: matchedMaster?.category,
+      matched_subcategory: matchedMaster?.subcategory,
       zone_id: matchedZoneId,
       zone_name: matchedZoneName,
       default_sla_hours: defaultSlaHours,
@@ -425,6 +566,7 @@ export class PolicyService {
       urgency: intake.urgency,
       sensitive_case: isSensitive,
       identity_protection_required: identityProtection,
+      auto_resolution_allowed: autoResolutionAllowed,
       requires_senior_approval: Boolean(requiresSeniorApproval),
       auto_routing_allowed: autoRoutingAllowed,
       mandatory_human_review: mandatoryHumanReview,
@@ -432,6 +574,12 @@ export class PolicyService {
       suggested_initial_status: suggestedStatus,
       applicable_rules: applicableRules,
       safety_warnings: safetyWarnings,
+      primary_rule_id: primaryRuleId,
+      match_method: matchMethod,
+      confidence_threshold_used: confidenceThreshold,
+      confidence_threshold_source: runtimeConfig.confidenceThresholdSource,
+      matched_runtime_keywords: matchedRuntimeKeywords,
+      unmapped_department: unmappedDepartment,
       data_origin: 'MAHARASHTRA_CIVIC_ARCHIVE',
     };
   }
