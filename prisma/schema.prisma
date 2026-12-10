@@ -427,18 +427,26 @@ model Notification {
 }
 
 model AuditLog {
-  id          String   @id @default(uuid())
-  user_id     String?
-  action      String
-  entity_type String
-  entity_id   String
-  ip_address  String?
-  old_values  String?
-  new_values  String?
-  created_at  DateTime @default(now())
+  id           String   @id @default(uuid())
+  user_id      String?
+  actor_type   String?  // HUMAN, AI_SYSTEM, SYSTEM
+  agent_name   String?  // INTAKE_AGENT, POLICY_AGENT, RAG_AGENT, DUPLICATE_AGENT, SLA_AGENT, TOOL_ASSIGNMENT, TOOL_WEBHOOK, TOOL_NOTIFICATION, AUTO_RESOLVE_AGENT
+  model_name   String?  // e.g. gemini-3.6-flash or deterministic-rules-v1
+  confidence   Float?
+  reasoning    String?
+  complaint_id String?
+  action       String
+  entity_type  String
+  entity_id    String
+  ip_address   String?
+  old_values   String?
+  new_values   String?
+  created_at   DateTime @default(now())
 
   user User? @relation(fields: [user_id], references: [id], onDelete: SetNull)
 
+  @@index([actor_type, created_at])
+  @@index([complaint_id, created_at])
   @@map("audit_logs")
 }
 

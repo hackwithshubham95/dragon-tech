@@ -13,8 +13,17 @@ export async function GET(req: NextRequest) {
     if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const limit = parseInt(searchParams.get('limit') || '300', 10);
+    const actorFilter = (searchParams.get('actor') || '').trim().toUpperCase();
+
+    const where: any = {};
+    if (actorFilter === 'AI_SYSTEM') {
+      where.actor_type = 'AI_SYSTEM';
+    } else if (actorFilter === 'HUMAN') {
+      where.OR = [{ actor_type: null }, { actor_type: 'HUMAN' }];
+    }
 
     const logs = await prisma.auditLog.findMany({
+      where,
       include: { user: { select: { name: true, role: true } } },
       orderBy: { created_at: 'asc' },
       take: limit,
@@ -28,9 +37,10 @@ export async function GET(req: NextRequest) {
       } catch {
         parsed = { details: l.new_values };
       }
-      const actorName = parsed.actor_name || l.user?.name || 'Municipal System';
-      const actorRole = parsed.actor_role || l.user?.role || 'ADMIN';
-      const details = parsed.details || parsed.reason || l.new_values || l.action;
+      const isAiSystem = l.actor_type === 'AI_SYSTEM' || parsed.actor === 'AI_SYSTEM';
+      const actorName = isAiSystem ? 'AI_SYSTEM' : (parsed.actor_name || l.user?.name || 'Municipal System');
+      const actorRole = isAiSystem ? (l.agent_name || parsed.agent || 'AI_SYSTEM') : (parsed.actor_role || l.user?.role || 'ADMIN');
+      const details = l.reasoning || parsed.reasoning || parsed.details || parsed.reason || l.new_values || l.action;
       const hash = computeHash(prevHash, `${l.id}:${l.action}:${l.entity_id}:${l.created_at.toISOString()}`);
       const row = {
         id: idx + 1,
@@ -39,8 +49,14 @@ export async function GET(req: NextRequest) {
         action: l.action,
         actor_name: actorName,
         actor_role: String(actorRole).toLowerCase(),
+        actor_type: isAiSystem ? 'AI_SYSTEM' : (l.actor_type || 'HUMAN'),
+        agent_name: l.agent_name || parsed.agent || null,
+        model_name: l.model_name || parsed.model || null,
+        confidence: l.confidence ?? parsed.confidence ?? null,
+        reasoning: l.reasoning || parsed.reasoning || null,
+        complaint_id: l.complaint_id || parsed.complaint_id || null,
         details: String(details),
-        ip_hint: l.ip_address || '10.24.0.14 (ULB Intranet)',
+        ip_hint: isAiSystem ? 'AI_SYSTEM Runtime' : (l.ip_address || '10.24.0.14 (ULB Intranet)'),
         prev_hash: prevHash,
         hash,
         created_at: l.created_at.toISOString(),

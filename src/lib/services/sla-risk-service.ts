@@ -6,6 +6,7 @@
 // bottleneck analytics, and idempotent database-backed monitoring runs.
 
 import { prisma } from '@/lib/prisma';
+import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 
 const SLA_BENCHMARK_CACHE_TTL_MS = 5 * 60_000;
 
@@ -706,18 +707,22 @@ export class SlaRiskService {
             });
           }
 
-          await tx.auditLog.create({
-            data: {
-              action: 'SLA_PROACTIVE_ALERT',
-              entity_type: 'Complaint',
-              entity_id: item.complaint_db_id,
-              new_values: JSON.stringify({
-                complaint_id: item.complaint_id,
-                effectiveLevel,
-                score: item.predictive_risk_score,
-                recommended_intervention: item.recommended_intervention,
-              }),
+          await recordAiSystemAudit({
+            action: 'SLA_PROACTIVE_ALERT',
+            agent: 'SLA_AGENT',
+            model: DETERMINISTIC_RULES_MODEL,
+            deterministic: true,
+            confidence: Number((item.predictive_risk_score / 100).toFixed(2)),
+            complaintId: item.complaint_db_id,
+            complaintToken: item.complaint_id,
+            reasoning: `Proactive SLA ${effectiveLevel} alert triggered (${item.predictive_risk_score}/100, ${item.percentage_elapsed}% elapsed). Recommended: ${item.recommended_intervention}`,
+            metadata: {
+              effectiveLevel,
+              score: item.predictive_risk_score,
+              progress_pct: item.percentage_elapsed,
+              predicted_breach: item.predicted_breach,
             },
+            tx,
           });
         });
 

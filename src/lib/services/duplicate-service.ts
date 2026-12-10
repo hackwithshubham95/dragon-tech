@@ -5,6 +5,7 @@
 // Never silently drops, deletes, or merges citizen complaint records.
 
 import { prisma } from '@/lib/prisma';
+import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 
 export type DuplicateConfidenceBand =
   | 'UNLIKELY_DUPLICATE'
@@ -311,6 +312,7 @@ export class DuplicateService {
     currentComplaintId?: string;
     timeWindowDays?: number;
     thresholds?: Partial<DuplicateThresholds>;
+    skipAudit?: boolean;
   }): Promise<DuplicateDetectionResult> {
     const {
       department_id,
@@ -616,7 +618,7 @@ export class DuplicateService {
       ? topMatch.explanation
       : `No active duplicate complaints found within ${timeWindowDays}-day window (thresholds: possible≥${thresholds.possible}, strong≥${thresholds.strong}, veryStrong≥${thresholds.veryStrong}).`;
 
-    return {
+    const result: DuplicateDetectionResult = {
       has_duplicates: strongMatches.length > 0,
       confidence: maxScore,
       confidence_band: overallBand,
@@ -632,6 +634,26 @@ export class DuplicateService {
       no_silent_drops_guarantee:
         'No Silent Drops Guaranteed: Every citizen keeps an independent tracking token and receives individual status updates.',
     };
+
+    if (!params.skipAudit) {
+      await recordAiSystemAudit({
+        action: 'AI_DUPLICATE_CHECK',
+        agent: 'DUPLICATE_AGENT',
+        model: similarityMethod === 'GEMINI_EMBEDDING' ? 'text-embedding' : DETERMINISTIC_RULES_MODEL,
+        deterministic: similarityMethod !== 'GEMINI_EMBEDDING',
+        confidence: maxScore,
+        complaintId: currentComplaintId || null,
+        reasoning: `Duplicate check (${recommendation}, method=${similarityMethod}): ${explanation}`,
+        metadata: {
+          similarity_method: similarityMethod,
+          recommendation,
+          matched_count: strongMatches.length,
+          uncertain_count: uncertainCandidates.length,
+        },
+      });
+    }
+
+    return result;
   }
 
   private static buildExplanation(

@@ -151,6 +151,20 @@ export class SecurityGuard {
   }
 
   /**
+   * Free-text PII Redaction (phones, emails, Aadhaar 12-digit IDs, PAN):
+   * Used before external AI/embedding calls and in AI_SYSTEM audit reasoning text.
+   */
+  static redactPiiText(input: string): string {
+    if (!input) return '';
+    return input
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+      .replace(/(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED_PHONE]')
+      .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED_ID]')
+      .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, '[REDACTED_PAN]')
+      .trim();
+  }
+
+  /**
    * 7. Data Retention Policy Settings:
    * Municipal record retention rules as per Maharashtra Public Records Act:
    * - Routine Civic Complaints: 36 months (3 years)

@@ -46,6 +46,12 @@ interface AuditRow {
   action: string;
   actor_name: string;
   actor_role: string;
+  actor_type?: string;
+  agent_name?: string | null;
+  model_name?: string | null;
+  confidence?: number | null;
+  reasoning?: string | null;
+  complaint_id?: string | null;
   details: string;
   ip_hint: string;
   prev_hash: string;
@@ -81,6 +87,7 @@ export default function AuditRTIView() {
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
   const [entity, setEntity] = useState('');
+  const [actorFilter, setActorFilter] = useState<'ALL' | 'AI_SYSTEM' | 'HUMAN'>('ALL');
   const [dossierId, setDossierId] = useState('');
   const [building, setBuilding] = useState(false);
 
@@ -107,11 +114,13 @@ export default function AuditRTIView() {
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
     return logs.filter((l) => {
+      if (actorFilter === 'AI_SYSTEM' && l.actor_type !== 'AI_SYSTEM' && l.actor_name !== 'AI_SYSTEM') return false;
+      if (actorFilter === 'HUMAN' && (l.actor_type === 'AI_SYSTEM' || l.actor_name === 'AI_SYSTEM')) return false;
       if (entity && l.entity !== entity) return false;
-      if (term && !`${l.action} ${l.actor_name} ${l.details} ${l.entity_id} ${l.hash}`.toLowerCase().includes(term)) return false;
+      if (term && !`${l.action} ${l.actor_name} ${l.agent_name || ''} ${l.model_name || ''} ${l.details} ${l.entity_id} ${l.hash}`.toLowerCase().includes(term)) return false;
       return true;
     });
-  }, [logs, q, entity]);
+  }, [logs, q, entity, actorFilter]);
 
   const chainOk = useMemo(() => {
     const asc = [...logs].sort((a, b) => a.id - b.id);
@@ -322,11 +331,16 @@ Indian Evidence Act, 1872 read with the Information Technology Act, 2000. ${
               sub="Chronological, tamper-evident record of every console action."
               icon={<History className="w-4 h-4" />}
               right={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="relative w-44">
                     <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                     <GInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search trail" className="pl-8 py-1.5 text-[12px]" />
                   </div>
+                  <GSelect value={actorFilter} onChange={(e) => setActorFilter(e.target.value as 'ALL' | 'AI_SYSTEM' | 'HUMAN')} className="w-36 py-1.5 text-[12px]" aria-label="Filter by actor">
+                    <option value="ALL">All actors</option>
+                    <option value="AI_SYSTEM">AI_SYSTEM only</option>
+                    <option value="HUMAN">Staff / Human</option>
+                  </GSelect>
                   <GSelect value={entity} onChange={(e) => setEntity(e.target.value)} className="w-36 py-1.5 text-[12px]">
                     <option value="">All entities</option>
                     {entities.map((e) => (
@@ -344,7 +358,7 @@ Indian Evidence Act, 1872 read with the Information Technology Act, 2000. ${
                 {filtered.map((l, i) => {
                   const tone = ACTION_TONE[l.action] || 'slate';
                   const linked = i < filtered.length - 1 && filtered[i + 1].hash === l.prev_hash;
-                  const isAgent = /agent|system|ai/i.test(l.actor_role) || l.entity === 'ai_policy';
+                  const isAgent = l.actor_type === 'AI_SYSTEM' || l.actor_name === 'AI_SYSTEM' || /agent|system|ai/i.test(l.actor_role) || l.entity === 'ai_policy';
                   return (
                     <li key={l.id} className="relative pb-5 last:pb-0">
                       <span
@@ -381,7 +395,11 @@ Indian Evidence Act, 1872 read with the Information Technology Act, 2000. ${
                               isAgent ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-slate-100 text-slate-600 border-slate-200'
                             )}
                           >
-                            {isAgent ? 'AI Policy Agent' : `${pii(l.actor_name, maskPII)} · ${l.actor_role.replace(/_/g, ' ')}`}
+                            {l.actor_type === 'AI_SYSTEM' || l.actor_name === 'AI_SYSTEM'
+                              ? `AI_SYSTEM · ${l.agent_name || l.actor_role}${l.model_name ? ` · ${l.model_name}` : ''}${typeof l.confidence === 'number' ? ` · ${Math.round(l.confidence * 100)}% conf` : ''}`
+                              : isAgent
+                                ? 'AI Policy Agent'
+                                : `${pii(l.actor_name, maskPII)} · ${l.actor_role.replace(/_/g, ' ')}`}
                           </span>
                           <span className="text-[10.5px] text-slate-400">{l.ip_hint}</span>
                           <span

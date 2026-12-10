@@ -13,6 +13,7 @@ import { NotificationService } from './notification-service';
 import { AgentToolExecutor } from './agent-tool-executor';
 import { SlaRiskService, SlaRiskAnalysis } from './sla-risk-service';
 import { resolveValidDepartment, resolveValidZoneId } from './fk-resolver';
+import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -45,8 +46,37 @@ export class CaseOrchestrator {
   static async analyzeIntake(input: IntakeInput): Promise<IntakeAnalysisPackage> {
     const intakeAdapter = getAiIntakeAdapter();
     const intakeResult = await intakeAdapter.extractGrievance(input);
+    await recordAiSystemAudit({
+      action: 'AI_INTAKE_EXTRACT',
+      agent: 'INTAKE_AGENT',
+      model: intakeResult.model_used,
+      deterministic: intakeResult.is_mock,
+      confidence: intakeResult.confidence,
+      reasoning: `Extracted category='${intakeResult.category}', dept='${intakeResult.suggested_department_code}', urgency='${intakeResult.urgency}', lang='${intakeResult.language}', provider='${intakeResult.provider_mode}'.`,
+      metadata: {
+        provider_mode: intakeResult.provider_mode,
+        is_mock: intakeResult.is_mock,
+        ai_failed: intakeResult.ai_failed,
+        sensitive: intakeResult.sensitive,
+      },
+    });
 
     const policyResult = await PolicyService.evaluateFromMaster(intakeResult);
+    await recordAiSystemAudit({
+      action: 'AI_POLICY_EVALUATE',
+      agent: 'POLICY_AGENT',
+      model: DETERMINISTIC_RULES_MODEL,
+      deterministic: true,
+      confidence: intakeResult.confidence,
+      reasoning: `Policy evaluated against master category '${policyResult.category_id || 'fallback'}', dept='${policyResult.department_code}', initial_status='${policyResult.suggested_initial_status}'. Rules: ${policyResult.applicable_rules.join('; ') || 'standard-charter'}.`,
+      metadata: {
+        category_id: policyResult.category_id || null,
+        department_code: policyResult.department_code,
+        mandatory_human_review: policyResult.mandatory_human_review,
+        sensitive_case: policyResult.sensitive_case,
+        identity_protection_required: policyResult.identity_protection_required,
+      },
+    });
 
     const [historicalCases, duplicateAnalysis] = await Promise.all([
       RagCaseMemoryService.searchSimilarCases({
@@ -182,6 +212,7 @@ export class CaseOrchestrator {
       description: confirmedDescription,
       latitude,
       longitude,
+      skipAudit: true,
     });
 
     // 3. Controlled Tool Action: createComplaint (ALWAYS preserves individual citizen token & record)
@@ -221,6 +252,57 @@ export class CaseOrchestrator {
 
     const complaint = creationResult.data;
 
+    // 3b. T3 AI_SYSTEM Audit trail linked directly to registered complaint
+    await recordAiSystemAudit({
+      action: 'AI_INTAKE_REGISTERED',
+      agent: 'INTAKE_AGENT',
+      model: aiResultMock.model_used,
+      deterministic: aiResultMock.is_mock,
+      confidence: aiResultMock.confidence,
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      reasoning: `Confirmed intake linked to #${complaint.complaint_id}: category='${confirmedCategory}', dept='${effectiveDeptResult.code}', urgency='${confirmedUrgency}', provider='${aiResultMock.provider_mode}'.`,
+      metadata: {
+        provider_mode: aiResultMock.provider_mode,
+        is_mock: aiResultMock.is_mock,
+        ai_failed: aiResultMock.ai_failed,
+      },
+    });
+
+    await recordAiSystemAudit({
+      action: 'AI_POLICY_EVALUATE',
+      agent: 'POLICY_AGENT',
+      model: DETERMINISTIC_RULES_MODEL,
+      deterministic: true,
+      confidence: aiResultMock.confidence,
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      reasoning: `Policy gate assigned initial_status='${initialStatus}', priority='${policyEval.priority}', sensitive=${policyEval.sensitive_case}, identity_protection=${policyEval.identity_protection_required}. Rules: ${policyEval.applicable_rules.join('; ') || 'standard-charter'}.`,
+      metadata: {
+        category_id: policyEval.category_id || null,
+        department_code: policyEval.department_code,
+        mandatory_human_review: policyEval.mandatory_human_review,
+        reasons: policyEval.mandatory_human_review_reasons,
+      },
+    });
+
+    await recordAiSystemAudit({
+      action: 'AI_DUPLICATE_CHECK',
+      agent: 'DUPLICATE_AGENT',
+      model: duplicateAnalysis.similarity_method === 'GEMINI_EMBEDDING' ? 'text-embedding' : DETERMINISTIC_RULES_MODEL,
+      deterministic: duplicateAnalysis.similarity_method !== 'GEMINI_EMBEDDING',
+      confidence: duplicateAnalysis.confidence,
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      reasoning: `Duplicate check (${duplicateAnalysis.recommendation}): ${duplicateAnalysis.explanation}`,
+      metadata: {
+        similarity_method: duplicateAnalysis.similarity_method,
+        recommendation: duplicateAnalysis.recommendation,
+        matched_count: duplicateAnalysis.matched_complaints.length,
+        uncertain_count: duplicateAnalysis.uncertain_candidates.length,
+      },
+    });
+
     // 4. Log RAG historical retrieval in complaint audit trail
     if (retrievedHistoricalCaseIds.length > 0) {
       await prisma.complaintEvent.create({
@@ -234,6 +316,17 @@ export class CaseOrchestrator {
             ', '
           )}) as supporting decision evidence.`,
         },
+      });
+      await recordAiSystemAudit({
+        action: 'AI_RAG_RETRIEVAL',
+        agent: 'RAG_AGENT',
+        model: DETERMINISTIC_RULES_MODEL,
+        deterministic: true,
+        confidence: null,
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        reasoning: `Linked ${retrievedHistoricalCaseIds.length} historical precedents (${retrievedHistoricalCaseIds.join(', ')}) as supporting evidence only.`,
+        metadata: { historical_case_ids: retrievedHistoricalCaseIds },
       });
     }
 

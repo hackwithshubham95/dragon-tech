@@ -4,6 +4,7 @@
 // NOTE: Historical cases are supporting evidence only; system never blindly copies past decisions.
 
 import { prisma } from '@/lib/prisma';
+import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 
 const RAG_ARCHIVE_CACHE_TTL_MS = 5 * 60_000;
 
@@ -273,8 +274,11 @@ export class RagCaseMemoryService {
     categoryId?: string;
     location?: string;
     limit?: number;
+    complaintId?: string;
+    complaintToken?: string;
+    skipAudit?: boolean;
   }): Promise<RetrievedHistoricalCase[]> {
-    const { text, category, categoryId, location, limit = 3 } = query;
+    const { text, category, categoryId, location, limit = 3, complaintId, complaintToken, skipAudit } = query;
     const lowerText = (text || '').toLowerCase();
     const lowerCategory = (category || '').toLowerCase();
     const lowerLoc = (location || '').toLowerCase();
@@ -432,7 +436,25 @@ export class RagCaseMemoryService {
         });
 
         scoredDbCases.sort((a, b) => b.similarity_score - a.similarity_score);
-        return scoredDbCases.slice(0, limit);
+        const topResults = scoredDbCases.slice(0, limit);
+        if (!skipAudit) {
+          await recordAiSystemAudit({
+            action: 'AI_RAG_RETRIEVAL',
+            agent: 'RAG_AGENT',
+            model: DETERMINISTIC_RULES_MODEL,
+            deterministic: true,
+            confidence: topResults[0]?.similarity_score ?? 0,
+            complaintId: complaintId || null,
+            complaintToken: complaintToken || null,
+            reasoning: `Retrieved ${topResults.length} historical precedents (${topResults.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) via sparse trigram/concept search as supporting evidence only.`,
+            metadata: {
+              category: category || null,
+              matched_case_ids: topResults.map((c) => c.case_id),
+              retrieval_mode: 'SPARSE_FALLBACK',
+            },
+          });
+        }
+        return topResults;
       }
     } catch (dbErr) {
       console.warn('Unable to read mockGrievanceHistory from DB, falling back to static precedents:', dbErr);
@@ -489,8 +511,25 @@ export class RagCaseMemoryService {
 
     // Sort descending by similarity score
     scoredCases.sort((a, b) => b.similarity_score - a.similarity_score);
-
-    return scoredCases.slice(0, limit);
+    const fallbackTop = scoredCases.slice(0, limit);
+    if (!skipAudit) {
+      await recordAiSystemAudit({
+        action: 'AI_RAG_RETRIEVAL',
+        agent: 'RAG_AGENT',
+        model: DETERMINISTIC_RULES_MODEL,
+        deterministic: true,
+        confidence: fallbackTop[0]?.similarity_score ?? 0,
+        complaintId: complaintId || null,
+        complaintToken: complaintToken || null,
+        reasoning: `Retrieved ${fallbackTop.length} curated static precedents (${fallbackTop.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) via sparse fallback as supporting evidence only.`,
+        metadata: {
+          category: category || null,
+          matched_case_ids: fallbackTop.map((c) => c.case_id),
+          retrieval_mode: 'SPARSE_FALLBACK',
+        },
+      });
+    }
+    return fallbackTop;
   }
 
   /**

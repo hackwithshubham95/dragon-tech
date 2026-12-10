@@ -11,6 +11,7 @@ import { prisma } from '@/lib/prisma';
 import { validateStateTransition } from '@/lib/state-machine';
 import { hasPermission, UserRole } from '@/lib/permissions';
 import { SecurityGuard } from '@/lib/security';
+import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 
 export type AgentToolName =
   | 'tool_update_database_state'
@@ -249,16 +250,31 @@ export class AgentToolExecutor {
           },
         });
 
-        await tx.auditLog.create({
-          data: {
-            user_id: validActorId,
+        if (actorRole === 'AGENTIC_CONTROLLER') {
+          await recordAiSystemAudit({
             action: 'TOOL_UPDATE_DATABASE_STATE',
-            entity_type: 'Complaint',
-            entity_id: complaint.id,
-            old_values: JSON.stringify({ status: fromStatus }),
-            new_values: JSON.stringify({ status: toStatus, remarks, actorRole }),
-          },
-        });
+            agent: 'TOOL_STATE_UPDATE',
+            model: DETERMINISTIC_RULES_MODEL,
+            deterministic: true,
+            confidence: 1,
+            complaintId: complaint.id,
+            complaintToken: complaint.complaint_id,
+            reasoning: `Autonomous DB state transition: ${fromStatus} -> ${toStatus}. ${remarks || ''}`.trim(),
+            metadata: { fromStatus, toStatus, actorRole },
+            tx,
+          });
+        } else {
+          await tx.auditLog.create({
+            data: {
+              user_id: validActorId,
+              action: 'TOOL_UPDATE_DATABASE_STATE',
+              entity_type: 'Complaint',
+              entity_id: complaint.id,
+              old_values: JSON.stringify({ status: fromStatus }),
+              new_values: JSON.stringify({ status: toStatus, remarks, actorRole }),
+            },
+          });
+        }
 
         return comp;
       });
@@ -485,18 +501,21 @@ export class AgentToolExecutor {
           },
         });
 
-        await tx.auditLog.create({
-          data: {
-            user_id: assignerUserId,
-            action: 'TOOL_AUTONOMOUS_ASSIGNMENT',
-            entity_type: 'Complaint',
-            entity_id: complaint.id,
-            new_values: JSON.stringify({
-              officer_id: selectedOfficer!.id,
-              officer_name: selectedOfficer!.user.name,
-              status: nextStatus,
-            }),
+        await recordAiSystemAudit({
+          action: 'TOOL_AUTONOMOUS_ASSIGNMENT',
+          agent: 'TOOL_ASSIGNMENT',
+          model: DETERMINISTIC_RULES_MODEL,
+          deterministic: true,
+          confidence: 1,
+          complaintId: complaint.id,
+          complaintToken: complaint.complaint_id,
+          reasoning: `Lowest-caseload assignment in '${deptExists.name}' (${deptExists.code}): role=${selectedOfficer!.designation}, badge=${selectedOfficer!.badge_no}, nextStatus=${nextStatus}.`,
+          metadata: {
+            officer_id: selectedOfficer!.id,
+            department_code: deptExists.code,
+            status: nextStatus,
           },
+          tx,
         });
 
         return await tx.complaint.findUnique({
@@ -763,6 +782,18 @@ export class AgentToolExecutor {
         description: summary,
       });
 
+      await recordAiSystemAudit({
+        action: 'TOOL_DISPATCH_WEBHOOK',
+        agent: 'TOOL_WEBHOOK',
+        model: DETERMINISTIC_RULES_MODEL,
+        deterministic: true,
+        confidence: 1,
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        reasoning: `${isSimulated ? '[SIMULATED]' : '[EXTERNAL]'} Webhook dispatched for event '${eventType}' via ${webhookTarget.toUpperCase()} (${webhookId}, ref=${eventRefId}).`,
+        metadata: { eventType, webhookTarget, webhookId, simulated: isSimulated, statusCode },
+      });
+
       return { success: true, simulated: isSimulated, data: { webhookId, eventRefId, payload, simulated: isSimulated } };
     } catch (err: any) {
       await persistToolLog({
@@ -1002,6 +1033,18 @@ export class AgentToolExecutor {
         executionTimeMs: Date.now() - start,
         isSimulated: true,
         description: summary,
+      });
+
+      await recordAiSystemAudit({
+        action: 'TOOL_SEND_NOTIFICATION',
+        agent: 'TOOL_NOTIFICATION',
+        model: DETERMINISTIC_RULES_MODEL,
+        deterministic: true,
+        confidence: 1,
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        reasoning: `[SIMULATED] Dispatched notification across [${channels.join(', ')}] for lifecycle event '${eventType}' on #${complaint.complaint_id}.`,
+        metadata: { eventType, channels, simulated: true },
       });
 
       return { success: true, simulated: true, data: dispatchedChannels };
