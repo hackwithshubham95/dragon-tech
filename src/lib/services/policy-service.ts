@@ -11,7 +11,7 @@
 import { AiIntakeResult } from './ai-intake';
 import { prisma } from '@/lib/prisma';
 import { readGovStore } from '@/lib/gov-store';
-import { mapMasterDeptToCode } from './fk-resolver';
+import { mapMasterDeptToCode, resolveMasterDeptCodeStrict } from './fk-resolver';
 import { cosineSimilarityDense } from './vector-store';
 import { generateDenseEmbedding } from './embedding-service';
 
@@ -385,12 +385,14 @@ export class PolicyService {
           d.name.toLowerCase() === matchedMaster!.responsible_department.toLowerCase() ||
           d.code.toLowerCase() === matchedMaster!.responsible_department_id.toLowerCase()
       );
-      const canonicalCode = mapMasterDeptToCode(
+      const strictCode = resolveMasterDeptCodeStrict(
         matchedMaster.responsible_department_id,
         matchedMaster.responsible_department,
         matchedMaster.category_id
       );
-      const dMatch = exactDept || departments.find((d) => d.code.toUpperCase() === canonicalCode);
+      const dMatch =
+        exactDept ||
+        (strictCode ? departments.find((d) => d.code.toUpperCase() === strictCode) : undefined);
 
       if (dMatch) {
         deptId = dMatch.id;
@@ -398,8 +400,11 @@ export class PolicyService {
         deptName = exactDept ? dMatch.name : matchedMaster.responsible_department || dMatch.name;
       } else {
         unmappedDepartment = true;
-        deptCode = canonicalCode;
+        deptCode = strictCode || 'UNMAPPED';
         deptName = matchedMaster.responsible_department;
+        console.warn(
+          `[POLICY_ROUTING] Missing app department mapping for master '${matchedMaster.category_id}' (${matchedMaster.responsible_department_id} / ${matchedMaster.responsible_department}); routing safely to human review queue.`
+        );
       }
 
       defaultSlaHours = matchedMaster.sla_days * 24;
@@ -510,7 +515,9 @@ export class PolicyService {
 
     if (unmappedDepartment) {
       mandatoryHumanReview = true;
-      humanReviewReasons.push('Responsible department could not be mapped to an active municipal queue; routed for desk verification.');
+      humanReviewReasons.push(
+        `Missing app department mapping for '${matchedMaster?.responsible_department_id || intake.suggested_department_code}' (${matchedMaster?.responsible_department || 'Unknown'}); routed safely to human desk queue.`
+      );
       applicableRules.push('RULE-UNMAPPED-DEPT-01: Missing department mapping routed to Human Review Queue.');
     }
 

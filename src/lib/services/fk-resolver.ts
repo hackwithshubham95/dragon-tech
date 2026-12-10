@@ -57,11 +57,11 @@ export const UI_CATEGORY_MAP: Record<string, UiCategoryMapping> = {
   other: { deptCode: 'SWM', label: 'General Municipal Grievance' },
 };
 
-export function mapMasterDeptToCode(
+export function resolveMasterDeptCodeStrict(
   masterDeptId?: string | null,
   masterDeptName?: string | null,
   categoryId?: string | null
-): MunicipalDeptCode {
+): MunicipalDeptCode | null {
   if (categoryId) {
     const catOverride = CATEGORY_ID_DEPT_OVERRIDE[categoryId.toUpperCase()];
     if (catOverride) return catOverride;
@@ -76,13 +76,24 @@ export function mapMasterDeptToCode(
   }
 
   const lower = (masterDeptName || '').toLowerCase();
-  if (lower.includes('water') || lower.includes('irrigation')) return 'WTR';
+  if (lower.includes('water') || lower.includes('irrigation') || lower.includes('aquatic') || lower.includes('canal')) return 'WTR';
   if (lower.includes('electric') || lower.includes('light') || lower.includes('power')) return 'ELE';
   if (lower.includes('drain') || lower.includes('sew') || lower.includes('health')) return 'SAN';
   if (lower.includes('road') || lower.includes('public works') || lower.includes('transport') || lower.includes('park')) {
     return 'PWD';
   }
-  return 'SWM';
+  if (lower.includes('waste') || lower.includes('sanitation') || lower.includes('garbage')) {
+    return 'SWM';
+  }
+  return null;
+}
+
+export function mapMasterDeptToCode(
+  masterDeptId?: string | null,
+  masterDeptName?: string | null,
+  categoryId?: string | null
+): MunicipalDeptCode {
+  return resolveMasterDeptCodeStrict(masterDeptId, masterDeptName, categoryId) ?? 'SWM';
 }
 
 const KNOWN_PLACEHOLDER_CITIZEN_IDS = new Set(['citizen-demo-1', 'demo-citizen-id']);
