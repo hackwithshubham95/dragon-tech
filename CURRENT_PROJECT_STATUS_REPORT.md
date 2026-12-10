@@ -32,16 +32,15 @@
 
 - **Stage:** **Feature-Complete Functional Prototype / Hackathon MVP (Merged State)** — end-to-end citizen & officer workflows work locally with SQLite + JSON backing store and deterministic AI fallback.
 - **Git Context:** Currently sits on merged branch commits integrating multi-agent AI upgrades (`marathi-nlu.ts`, Agents 01–06 caching/N+1/vector RAG, `FloatingChatbotWidget` + `i18n` sync) with a comprehensive new UI Governance Console (`/admin/*`, `CitizenShell`, `AdminShell`, `gov-store.json`).
-- **Build Health:** `npx tsc --noEmit` (`node .\node_modules\typescript\bin\tsc --noEmit`) exits `0`; production `next build` succeeds across all 71 static/dynamic Next.js routes.
+- **Build Health:** `node .\node_modules\typescript\bin\tsc --noEmit` exits `0`; production `next build` succeeds across `72/72` static/dynamic Next.js routes.
 
 | Area | Status | Notes |
 |---|---|---|
-| Core 19-State Workflow & DB Schema | Implemented | Enforced in `src/lib/state-machine.ts` and Prisma (`prisma/schema.prisma`) |
-| Multilingual Chatbot & Voice UI | Implemented | Synced to `useI18n()` (`en` default, `mr`, `hi`) + Web Speech API |
-| Agents 01–06 Core Services | Implemented (Hybrid Live/Mock) | Live Gemini path works with `AIza...` key; deterministic fallback otherwise |
-| Governance Console (`/admin/*`, `gov-store.json`) | Implemented UI + File Persistence | Auxiliary store uses local `data/gov-store.json`; many API routes lack RBAC guards |
-| External Gateways (SMTP/SMS/WhatsApp/S3) | Simulated / Placeholder | No external mail/messaging SDK or cloud object storage wired |
-| Production Hardening (Auth, PostgreSQL, Tests) | Pending | Demo passwords (`demo123`), unhashed defaults, and partial route auth |
+| Core 19-State Workflow & DB Schema (33 Models) | Implemented | Enforced in `src/lib/state-machine.ts` & Prisma (`prisma/schema.prisma` + PostgreSQL parity blueprint) |
+| Server Auth, RBAC & Privacy Guard | Implemented | HMAC-SHA256 `HttpOnly` sessions (`SESSION_SECRET` required in prod), `scrypt` hashed passwords, `DEMO_MODE=false` default, PII redaction (`PUBLIC_MASKED`), RBAC on governance/admin endpoints |
+| Multilingual Chatbot & Voice UI | Implemented | Synced to `useI18n()` (`en` default, `mr`, `hi`) + Web Speech API + 3-language unsupported/error notices (`290` i18n keys verified) |
+| Agents 01–06 + Safe Auto-Resolve & Explainability | Implemented | Live Gemini path works with `AIza...` key; Dense SQLite Vector RAG (`gemini-embedding-2`) + labelled `SPARSE_FALLBACK`, `AUTO_RESOLVE_V1`, `AI_SYSTEM` audit log, Decision Explainability panel, `CRON_SECRET` SLA endpoint |
+| External Gateways & Cloud Storage (SMTP/SMS/WhatsApp/PostgreSQL/S3) | Simulated / Prepared (`NOT IMPLEMENTED` until approved) | Notifications & webhooks are simulated by default; PostgreSQL switch, `gov-store.json` DB migration, and S3 photo upload are documented in `docs/DEPLOYMENT.md` |
 
 ---
 
@@ -56,11 +55,9 @@ Verified from `package.json`, `tailwind.config.js`, `next.config.js`, and `.env.
 - **Auxiliary Local Persistence:** Node `fs` JSON store (`data/gov-store.json` via `src/lib/gov-store.ts`)
 - **AI / NLU:**
   - Google Gemini REST API (`generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, default `GEMINI_MODEL="gemini-3.6-flash"`)
-  - Optional Gemini `text-embedding-004` embeddings (`ENABLE_EMBEDDINGS=true`)
-  - Deterministic offline trilingual NLU lexicon (`src/lib/marathi-nlu.ts`) + sparse vector cosine similarity (`src/lib/services/rag-service.ts`)
-- **Browser APIs:** `window.SpeechRecognition` / `webkitSpeechRecognition` (voice dictation in `en-IN`, `mr-IN`, `hi-IN`), `window.speechSynthesis` (optional TTS)
-- **Authentication / Crypto:** Native Node `crypto` HMAC-SHA256 signed `HttpOnly` cookie sessions (`src/lib/server-auth.ts`)
-- **Verification Tooling:** Custom Node.js HTTP/Prisma/TS-compiled test scripts (`test-e2e.js`, `test-ai-workflow.js`, `test-production-mvp.js`, `test-agentic-04-05-06.js`, `test-task1-real-ai.js`, `test-marathi-chat.js`, `test-server.js`) — no Jest/Playwright/Vitest runner configured in `package.json`.
+  - Dense Vector Embeddings via Google Gemini `gemini-embedding-2` (configurable `EMBEDDING_MODEL`; retired `text-embedding-004` rejected) stored in SQLite `text_embeddings` (`SqliteInProcessVectorStore`), plus labelled `SPARSE_FALLBACK` cosine similarity (`src/lib/services/rag-service.ts`)
+  - Deterministic offline trilingual NLU lexicon (`src/lib/marathi-nlu.ts`)
+- **Verification Tooling:** Custom isolated Node.js HTTP/Prisma/TS-compiled test suites under root (`test-*.js`) & `tests/test-*.js` + `scripts/check-i18n-parity.js` (`455 Passed, 0 Failed + 17 live endpoint/auth probes`; no Jest/Playwright runner or ESLint config in `package.json`).
 
 ---
 
@@ -152,20 +149,21 @@ flowchart TD
 ## 6. Database Structure and Integrations
 
 ### Prisma Schema (`prisma/schema.prisma` — SQLite; `prisma/schema.postgresql.prisma` — PostgreSQL)
-Contains **27 models** organized into 4 groups:
+Contains **33 models** organized into 5 groups:
 
 1. **Identity & Municipal Org (6 models):** `User`, `Role`, `UserRole`, `Department` (`SWM`, `SAN`, `WTR`, `PWD`, `ELE`), `DepartmentZone`, `Officer`
-2. **Policy, SLA & Versioning (4 models):** `ComplaintCategory`, `SlaRule`, `PolicyRule`, `ModelVersion`, `PolicyVersion` *(5 total config/policy tables including `PolicyVersion`)*
-3. **Core Redressal Lifecycle (11 models):** `Complaint` (indexed on `[department_id, status, created_at]`, `[root_incident_id]`, `[sla_deadline]`), `ComplaintEvent`, `ComplaintAssignment`, `ComplaintEvidence`, `ComplaintStatusHistory`, `ComplaintRelation`, `RootIncident`, `InspectionReport`, `WorkOrder`, `ResolutionReport`, `Approval`, `HumanReview`, `Notification`, `AuditLog`
+2. **Policy, SLA & Versioning (5 models):** `ComplaintCategory`, `SlaRule`, `PolicyRule`, `ModelVersion`, `PolicyVersion`
+3. **Core Redressal Lifecycle (14 models):** `Complaint` (includes `reopen_count`, `auto_resolve_verdict_json`), `ComplaintEvent`, `ComplaintAssignment`, `ComplaintEvidence`, `ComplaintStatusHistory`, `ComplaintRelation`, `RootIncident`, `InspectionReport`, `WorkOrder`, `ResolutionReport`, `Approval`, `HumanReview`, `Notification`, `AuditLog` (extended with `actor_type`, `agent_name`, `model_name`, `confidence`, `reasoning`, `complaint_id`)
 4. **HackFusion Synthetic Dataset Pack (3 models):**
    - `DepartmentDirectory` (`D001`–`D020`, `20` records from `data/department_directory.csv`, flagged `data_origin: "SYNTHETIC_DEMO"`, `is_real_contact: false`)
    - `GrievanceCategoryMaster` (`C001`–`C030`, `30` statutory policy categories from `data/grievance_category_master.csv`)
    - `MockGrievanceHistory` (`GRV-00001`–`GRV-00800`, `800` synthetic historical cases from `data/mock_grievance_history.csv`)
-5. **Agentic Execution & Risk Tracking (4 models, added in `prisma/migrations/1_agentic_04_05_06/migration.sql`):**
+5. **Agentic Execution, Vector RAG & Risk Tracking (5 models):**
    - `AgentToolExecutionLog` (unique `idempotency_key`, `is_simulated` flag)
    - `SlaRiskAlert` (unique `alert_key` preventing duplicate escalation alerts)
    - `MonitoringRun` (`SCHEDULED` | `MANUAL` | `POST_REGISTRATION`)
    - `DuplicateCandidateReview` (unique `[source_complaint_id, candidate_complaint_id]`)
+   - `TextEmbedding` (`text_embeddings`, dense `gemini-embedding-2` vectors cached in SQLite with `SqliteInProcessVectorStore`)
 
 ### Secondary JSON Store (`data/gov-store.json` via `src/lib/gov-store.ts`)
 Stores non-Prisma UI governance data: escalation `tiers`, municipal `holidays` (`pauses_sla`), `ai_settings`, `rag_documents` metadata, sensitive `keywords`, officer `beats`, duty `handovers`, contractor `quotes`, `expenditures`, citizen `feedbacks`, `announcements`, and `upvotes`.
@@ -220,8 +218,8 @@ sequenceDiagram
 |---|---|---|---|---|
 | **01: Intake & NLU** | `ai-intake.ts`, `marathi-nlu.ts` | Live: Google Gemini REST (`GEMINI_MODEL`, default `gemini-3.6-flash`, JSON mode, `temp=0.2`, `8s` timeout). Fallback: Regex + lexicon `MockAiProvider` (`en`, `mr`, Minglish, `hi`) | 30s TTL in-memory cache (`intakeLiveCache`, max 100 entries); strict normalization (`normalizeUrgency`, `normalizeDeptCode`) | Never saves without citizen confirmation; API errors/bad keys/timeouts set `ai_failed=true` -> forces human review |
 | **02: Policy & Safety Gate** | `policy-service.ts` | Runtime evaluation against `GrievanceCategoryMaster` (`C001`–`C030`) & `DepartmentZone`; specificity-scored matching after prioritizing sensitive categories | 60s TTL `globalThis` cache for master categories + departments fetched via `Promise.all`; Indic numeral (`०-९`) normalization | Sensitive (`C010`, `C017`, `C018`, `C026`, `C030`), `!auto_resolution_allowed`, `ai_failed`, `<0.75` confidence, safety/legal flags route to `HUMAN_REVIEW_REQUIRED` |
-| **03: Vector Case Memory RAG** | `rag-service.ts` | L2-normalized sparse vectors (word tokens + char 3-grams + trilingual civic concepts) cosine similarity + category/locality match against 800 `MockGrievanceHistory` rows (`vector_cosine_pct`); SOP & cost synthesis (`synthesizeFieldSop`) | 5m TTL in-memory pre-indexed archive (`globalForRag`) avoiding per-request 800-row SQLite reads | Explicit non-copy disclaimer; marks `> ₹25,000` repairs (`C003` water pipe break `₹28,500`) as Senior Officer sanction required |
-| **04: Duplicate & Root Clustering** | `duplicate-service.ts` | 5-factor scoring (Semantic `0.28`, Haversine/Ward Geo `0.28`, Temporal Window `0.16`, Category `0.18`, Dept Compat `0.10`); optional Gemini `text-embedding-004` (`ENABLE_EMBEDDINGS=true`) | 15m TTL `embeddingCache` (max 300), concurrency-6 batch prefetch (max 24 compatible candidates), parallel DB queries | Ward-only cross-ward guard prevents false merges; preserves **every** citizen complaint token while linking to shared `RootIncident` |
+| **03: Dense Vector RAG Memory** | `rag-service.ts`, `embedding-service.ts`, `vector-store.ts` | Persistent dense vector embeddings (`gemini-embedding-2`) stored in SQLite (`text_embeddings`, `SqliteInProcessVectorStore` cosine search) with explicitly labelled `SPARSE_FALLBACK` cosine similarity; SOP & cost synthesis (`synthesizeFieldSop`) | 5m TTL in-memory pre-indexed archive (`globalForRag`) + SQLite cached dense vectors | PII masked via `SecurityGuard.redactPiiText` before embedding; past cases supporting evidence only; `> ₹25,000` repairs require Senior Officer sanction |
+| **04: Duplicate & Root Clustering** | `duplicate-service.ts` | 6-factor scoring (Semantic `0.28`, Geographic Proximity `0.28`, Temporal Proximity `0.12`, Category Similarity `0.16`, Department Compatibility `0.08`, Keyword Similarity `0.08`); shares `gemini-embedding-2` dense embeddings cached in SQLite | 15m TTL `embeddingCache` (max 300), concurrency-6 batch prefetch (max 24 candidates), parallel DB queries | Ward-only cross-ward guard prevents false merges; preserves **every** citizen complaint token while linking to shared `RootIncident` |
 | **05: Predictive SLA Monitor** | `sla-risk-service.ts` | Rule tiers (`LOW <50%`, `MEDIUM 50-74.9%`, `HIGH >=75%`, `BREACHED >100%`) + `PREDICTED_BREACH` before 75% using 800-row P75/avg benchmarks & recurring ward patterns | 5m TTL cache for `buildHistoricalBenchmarkMap()`; batch pre-fetch of `alert_key`s & supervisor pool in `runMonitoringCycle` | Idempotent alerts via unique `alert_key`; missing history handled cleanly without inventing averages |
 | **06: Tool Executor** | `agent-tool-executor.ts`, `tool-actions.ts` | Validates state transitions (`state-machine.ts`), picks least-loaded available officer, dispatches webhook + notifications concurrently | Single `user.findMany` fallback lookup; `Promise.all` for independent webhook + notification dispatch | Blocks auto-assignment if `HUMAN_REVIEW_REQUIRED`; never invents missing officers; enforces `idempotency_key` & labels `is_simulated` |
 
@@ -301,9 +299,9 @@ sequenceDiagram
 
 | Category | Features |
 |---|---|
-| **Completed** | • 19-state complaint lifecycle & validation (`state-machine.ts`)<br>• 27-table SQLite/Prisma schema + 800-row dataset import + 30 statutory categories (`C001`–`C030`)<br>• Master Marathi/Minglish/Hindi/English offline NLU (`marathi-nlu.ts`) + live Gemini intake adapter<br>• Agents 02, 03 (Hybrid Vector RAG + caching), 04 (clustering), 05 (SLA monitor + idempotent runs), 06 (autonomous backend tools)<br>• Synchronized EN/MR/HI Chatbot UI + Floating Widget + Web Speech voice UI<br>• Governance Console UI routes (`/admin/*`, `/citizen/*`) |
-| **Partially Completed** | • **Live AI:** Built (`RealAiProvider`), requires user `GEMINI_API_KEY` (`AIza...`) in `.env`<br>• **Auth & RBAC:** Core `/api/complaints/*` & `/api/agent/tools/execute` check HMAC sessions; `/api/admin-accounts`, `/api/governance`, `/api/grievances`, etc. do not<br>• **Admin AI Governance (`/admin/ai`):** Persists slider & document metadata in `gov-store.json`, but `PolicyService` still reads `process.env.AI_CONFIDENCE_THRESHOLD` (`0.75`) and `STATUTORY_CATEGORY_KEYWORDS` instead of `gov-store.json`<br>• **File Upload (`/api/upload`):** Validates MIME/size, returns base64 data URI instead of persistent disk/object storage<br>• **Webhooks:** Supports real `N8N_WEBHOOK_URL`, defaults to simulated logs |
-| **Pending / Missing** | • Real SMTP email, SMS gateway, and WhatsApp Business API adapters<br>• Real PDF parsing/chunking/embedding ingestion for uploaded SOP documents<br>• Production authentication (hashed passwords via bcrypt/argon2, CSRF protection, rate limiting, session revocation)<br>• PostgreSQL migration deployment & automated CI pipeline<br>• Real automated E2E browser tests (Playwright/Cypress) for the merged `CitizenShell` + `AdminShell` UI & language switching |
+| **Completed** | • 19-state complaint lifecycle & validation (`state-machine.ts`) + T1 server-side RBAC, `scrypt` password hashing, `DEMO_MODE=false` default, `SESSION_SECRET` enforcement & `PUBLIC_MASKED` trace clamp<br>• **33-model** SQLite/Prisma schema + 800-row dataset + validated CSV importer (`dataset-importer.ts`, `/api/dataset/import`) + PostgreSQL parity schema<br>• **T3 `AI_SYSTEM` Audit** (`ai-audit.ts`, `/api/audit-logs?actor=AI_SYSTEM`) & **T10 Explainability Panel** (`decision-trace.ts`, `ExplainabilityPanel.tsx`)<br>• **T4 Dense Vector RAG** (`gemini-embedding-2` + SQLite `TextEmbedding` store + labelled `SPARSE_FALLBACK`) & **T5 Data-Driven Policy** (runtime `GrievanceCategoryMaster` + `/admin/ai` settings)<br>• **T6 Citizen Confirm/Dispute** (`reopen_count`, state machine reopen, `REOPENED -> HUMAN_REVIEW_REQUIRED` for sensitive), **T7 Safe Auto-Resolve** (`AUTO_RESOLVE_V1` 7-condition gate, never closes directly), **T8 Lifecycle Webhooks** (simulated, idempotent) & Positive SLA Tests<br>• **T9 Officer Queue** (`100*(0.40*sev + 0.35*urg + 0.25*pop)` excluding upvotes/duplicates + sentiment), **T11** 34-case Accuracy Benchmark (`docs/ACCURACY_REPORT.md`), **T12** Routing Coverage (all 30 categories + unmapped guard)<br>• **T13** EN/MR/HI parity (`290` keys) & localized voice error notices + **T14** `CRON_SECRET` SLA scheduler auth & `docs/DEPLOYMENT.md` + **T15** compliance/demo/observability docs |
+| **Partially Completed** | • **Live Gemini LLM & Dense Embeddings:** Built and verified via mocked HTTP (`RealAiProvider`, `embedding-service.ts`), pending a live `AIza...` `GEMINI_API_KEY` in `.env` (`live call NOT RUN`)<br>• **Webhooks & Notifications:** Dispatched & logged cleanly across all workflow transitions, remaining `SIMULATED` unless external `N8N_WEBHOOK_URL` / SMTP gateways are wired |
+| **Pending / Not Implemented** | • Real SMTP email, SMS gateway, and WhatsApp Business API adapters<br>• PostgreSQL production cutover, `data/gov-store.json` migration into Prisma, and external S3/GCS photo object storage (intentionally marked `NOT IMPLEMENTED` awaiting hosting approval)<br>• Live interactive headless Chrome browser E2E run (DevTools port unavailable in local environment -> `NOT RUN`) |
 
 ---
 
@@ -311,14 +309,11 @@ sequenceDiagram
 
 Observed directly in codebase files:
 
-1. **CRITICAL — Missing Server-Side Auth on Governance & Admin APIs:** Routes added in the Governance Console (`src/app/api/admin-accounts/route.ts`, `/api/governance/route.ts`, `/api/grievances/route.ts`, `/api/approvals/route.ts`, `/api/inspections/route.ts`, `/api/sla-rules/route.ts`, `/api/workforce/route.ts`, `/api/notifications/route.ts`) do **not** call `getAuthenticatedUser(req)`. Any unauthenticated caller can `POST /api/admin-accounts` to create `ADMIN`/`SENIOR_OFFICER` accounts or mutate SLA rules via API calls.
-2. **HIGH — Unprotected Officer Trace View (`src/app/api/complaints/[id]/trace/route.ts:14`):** Defaults `?view=` to `'OFFICER'` without checking `getAuthenticatedUser(req)`, exposing unmasked PII/internal notes if `?view=PUBLIC_MASKED` is omitted.
-3. **HIGH — Disconnected AI Governance Controls (`gov-store.json` vs `PolicyService`):** Updating confidence thresholds, sensitive keywords, or RAG document lists on `/admin/ai` writes to `data/gov-store.json`, whereas `PolicyService.evaluatePolicy()` reads `process.env.AI_CONFIDENCE_THRESHOLD` (`0.75`) and hardcoded `STATUTORY_CATEGORY_KEYWORDS`.
-4. **MEDIUM — Plaintext Demo Passwords & Hardcoded Secrets:** `src/app/api/auth/login/route.ts` accepts `demo123`/`demo1234`/`admin123` and compares `user.password_hash !== password.trim()` directly without hashing; `src/lib/server-auth.ts` falls back to a static dev signing secret if `SESSION_SECRET` is unset.
-5. **MEDIUM — Dual Storage & Ephemeral Filesystem Risk:** `src/lib/gov-store.ts` performs synchronous `fs.readFileSync`/`writeFileSync` against `data/gov-store.json` (risk of race conditions and data loss on serverless/multi-instance hosts). `src/app/api/upload/route.ts` embeds raw `data:image/...;base64` strings directly into SQLite `ComplaintEvidence` rows, inflating database size.
-6. **MEDIUM — Dead Duplicate Language Context:** `src/context/LanguageContext.tsx` (`jansahayak_lang`) still wraps `src/app/layout.tsx` even though the entire UI and chatbot use `@/lib/i18n` (`js_lang`).
-7. **LOW — External Font Download Warning in Offline/Restricted Builds:** `next build` logs a warning trying to fetch Google Fonts CSS (`Fraunces`, `Mukta`, `IBM Plex Mono`, `Tiro Devanagari Marathi`) in `src/app/layout.tsx` when offline.
-8. **LOW — Dev Server vs Production `.next` Collision:** Running scripts like `test-task1-real-ai.js` or `test-agentic-04-05-06.js` spawns `next dev`, which overwrites `.next/` build artifacts used by any concurrently running `next start -p 3000` server.
+1. **Live Gemini API Key Missing Locally (`NON_AIZA_PREFIX`):** `.env` currently uses a non-`AIza` key, so live Google Gemini extraction & embedding network calls cannot authenticate and are marked `NOT RUN` (verified cleanly via explicit mock mode & mocked HTTP responses).
+2. **Deferred Storage & Database Cutover (`NOT IMPLEMENTED` until approved):** `src/lib/gov-store.ts` persists `/admin/ai` settings, announcements, and upvotes to `data/gov-store.json`, photos remain inline base64 Data URLs in SQLite `ComplaintEvidence`, and `prisma/schema.prisma` remains SQLite (`docs/DEPLOYMENT.md`).
+3. **External Notification Gateways (`SIMULATED`):** No SMTP, SMS, or WhatsApp Cloud API transport is wired (`is_simulated = true`).
+4. **Lint & Live Chrome E2E:** ESLint is not configured (`next lint` has no config file) and live Chrome DevTools automation (`DevToolsActivePort ENOENT`) is unavailable in this environment (`NOT RUN`).
+5. **Dual Route Shell Styling:** Standalone `/agents` and `/trace` pages keep dark observability theme styling separate from `CitizenShell`/`AdminShell`.
 
 ---
 
@@ -346,31 +341,47 @@ Observed directly in codebase files:
 
 | Test Script | Scope | Latest Observed Status |
 |---|---|---|
-| `node .\node_modules\typescript\bin\tsc --noEmit` | Full TypeScript type check | **Passed (exit `0`)** after all edits |
-| `node .\node_modules\next\dist\bin\next build` | Production compilation & 71-route check | **Passed (exit `0`)** after all edits |
-| `node test-marathi-chat.js` | Master Marathi NLU + chatbot `/api/ai/chat` | **12 Passed, 0 Failed** (run after final chatbot edits) |
-| `node test-task1-real-ai.js` | Live/Mock Gemini fallback, `<0.75` gate, `/api/ai/*`, RBAC `401/403` | **26 Passed, 0 Failed** (run after final chatbot edits) |
-| Live SSR + Strict EN/MR/HI Probe (`localhost:3000`) | Pages (`/`, `/new`, `/track`, `/transparency`, `/citizen/chat`, `/admin`), SLA/tracking/errors in EN/MR/HI, context retention | **Passed (all `200`, strict language verified)** |
-| `node test-agentic-04-05-06.js` | Agents 04/05/06 + workflow integration | **48 Passed, 0 Failed** *(ran prior to final `AiChatbot`/`route.ts` edits)* |
-| `node test-ai-workflow.js` | Canonical demo scenarios, SLA 75% rule, RAG, audit logs | **28 Passed, 0 Failed** *(ran prior to final `AiChatbot`/`route.ts` edits)* |
-| `node test-production-mvp.js` | 75 safety, approval gates, PII, and dataset checks | **75 Passed, 0 Failed** *(ran prior to final `AiChatbot`/`route.ts` edits)* |
-| `node test-e2e.js` | DB seed integrity, 7 roles, state machine walkthrough | **25 Passed, 0 Failed** *(ran prior to final `AiChatbot`/`route.ts` edits)* |
-| Automated Browser E2E (`browser` subagent) | Chrome click-through of language switch + reload persistence | **Blocked / Not Run** (Chrome remote debugging unavailable: `DevToolsActivePort` `ENOENT`) |
+| `node .\node_modules\typescript\bin\tsc --noEmit` | Full TypeScript type check | **Passed (Exit `0`)** |
+| `node .\node_modules\next\dist\bin\next build` | Production compilation & 72-route check | **Passed (`72/72`, Exit `0`)** |
+| `node scripts/check-i18n-parity.js` | EN / MR / HI translation key parity gate | **290 keys checked, 0 missing/empty** |
+| `node test-task1-real-ai.js` | Live/Mock Gemini fallback, invalid model, `<0.75` gate, RBAC `401/403` | **31 Passed, 0 Failed** |
+| `node test-security-t1.js` | Session cookies, `scrypt` hashes, `DEMO_MODE`, negative auth tests | **24 Passed, 0 Failed** |
+| `node test-e2e.js` | DB seed integrity, 7 roles, 19-state transitions | **25 Passed, 0 Failed** |
+| `node test-ai-workflow.js` | Canonical demo scenarios, SLA 75% rule, RAG, audit logs | **28 Passed, 0 Failed** |
+| `node test-production-mvp.js` | 75 safety, approval gates, PII, and dataset checks | **75 Passed, 0 Failed** |
+| `node test-agentic-04-05-06.js` | Agents 04/05/06 + workflow integration | **48 Passed, 0 Failed** |
+| `node test-marathi-chat.js` | Master Marathi NLU + chatbot `/api/ai/chat` | **12 Passed, 0 Failed** |
+| `node test-server.js` | SSR page & authenticated/unauthenticated API route probes | **17/17 Probed Successfully** |
+| `node tests/test-audit-t3.js` | T3 `AI_SYSTEM` audit schema, masking & `?actor=AI_SYSTEM` API | **26 Passed, 0 Failed** |
+| `node tests/test-vector-rag-t4.js` | T4 dense `gemini-embedding-2` SQLite RAG & `SPARSE_FALLBACK` | **17 Passed, 0 Failed** |
+| `node tests/test-policy-t5.js` | T5 data-driven policy, `/admin/ai` settings & CSV importer | **16 Passed, 0 Failed** |
+| `node tests/test-confirm-dispute-t6.js` | T6 citizen confirm/dispute reopen loop & history/audit | **15 Passed, 0 Failed** |
+| `node tests/test-auto-resolve-t7.js` | T7 safe auto-resolve `AUTO_RESOLVE_V1` & transition gate | **36 Passed, 0 Failed** |
+| `node tests/test-webhooks-sla-t8.js` | T8 lifecycle webhooks + positive SLA pattern & alert tests | **21 Passed, 0 Failed** |
+| `node tests/test-officer-queue-t9.js` | T9 queue AI signals, sentiment, `40/35/25` priority invariance | **16 Passed, 0 Failed** |
+| `node tests/test-explainability-t10.js` | T10 explainability panel, condition breakdown & `PUBLIC_MASKED` | **19 Passed, 0 Failed** |
+| `node tests/test-accuracy-t11.js` | T11 34-case trilingual/messy accuracy benchmark (`docs/ACCURACY_REPORT.md`) | **5 Passed, 0 Failed** *(Mock mode)* |
+| `node tests/test-routing-coverage-t12.js` | T12 all 30 categories routing coverage + unmapped dept guard | **11 Passed, 0 Failed** |
+| `node tests/test-voice-lang-t13.js` | T13 EN/MR/HI voice unsupported notice & i18n reload check | **5 Passed, 0 Failed** |
+| `node tests/test-deployment-prep-t14.js` | T14 `CRON_SECRET` SLA scheduler auth & SQLite safety check | **10 Passed, 0 Failed** |
+| `node tests/test-final-scenarios.js` | Final mandatory scenarios + dispute reopen loop | **15 Passed, 0 Failed** |
+| **Combined Suite Totals** | All 20 automated assertion scripts + live server probe | **455 Passed, 0 Failed + 17 Probed** |
+| Automated Browser E2E (`browser` subagent) | Chrome click-through of language switch, voice & responsive layout | **NOT RUN** (Chrome DevTools unavailable: `DevToolsActivePort ENOENT`) |
 
 ---
 
 ## 16. Deployment Readiness
 
-**Verdict: Not Production-Ready Yet — Local Demo & Jury Showcase Ready.**
+**Verdict: Hardened Prototype & Demo Showcase Ready; Cloud Infra Cutover Pending Approval (`NOT IMPLEMENTED`).**
 
-| Requirement | Current State | Blocking? |
+| Requirement | Current State | Blocking Cloud Prod? |
 |---|---|---|
-| Database Engine | Local SQLite (`prisma/dev.db`); `prisma/schema.postgresql.prisma` present but separate | **Yes** for serverless/multi-instance cloud deploy |
-| File/State Storage | `data/gov-store.json` + base64 image URLs in DB | **Yes** (ephemeral FS loses `gov-store.json`; large base64 bloats DB) |
-| Authentication & API Guards | Hardcoded demo credentials + unguarded Governance API routes | **Yes** |
-| Real AI Provider | Works cleanly if `GEMINI_API_KEY` (`AIza...`) & `SESSION_SECRET` are set in hosting env | Conditional |
-| Notifications & Webhooks | Simulated SMS/WhatsApp/Email; webhooks live only if `N8N_WEBHOOK_URL` set | Partial |
-| Production Build (`next build`) | Clean (`71/71` routes build with `0` TypeScript errors) | Ready |
+| Database Engine | Local SQLite (`prisma/dev.db`); `prisma/schema.postgresql.prisma` in parity (`33` models) | **Yes** — PostgreSQL cutover marked `NOT IMPLEMENTED` until hosting approved |
+| File/State Storage | `data/gov-store.json` + base64 image URLs in DB | **Yes** — marked `NOT IMPLEMENTED` until cloud object storage approved |
+| Authentication & API Guards | `scrypt` hashed passwords, `SESSION_SECRET` prod guard, `DEMO_MODE=false` default, `CRON_SECRET` SLA cron, RBAC across routes | Ready |
+| Real AI Provider | Works with valid `GEMINI_API_KEY` (`AIza...`); live run marked `NOT RUN` until key supplied | Conditional |
+| Notifications & Webhooks | Simulated by default (`AgentToolExecutionLog.is_simulated = true`); external webhook URL optional | Partial |
+| Production Build (`next build`) | Clean (`72/72` routes build with `0` TypeScript errors) | Ready |
 
 ---
 

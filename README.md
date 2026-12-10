@@ -1,362 +1,155 @@
-# JanSahayak AI (जनसहाय्यक)
-### Multilingual Municipal Grievance Redressal System — Production-Quality MVP
-**Simulated Maharashtra Nagarpalika (Urban Local Body) Redressal Platform**
+# JanSahayak AI (जनसहाय्यक AI)
+**HackFusion 4.0 — Multilingual Agentic Municipal Grievance Redressal Platform**
 
-[![Next.js](https://img.shields.io/badge/Next.js-14.2-black?logo=next.js)](https://nextjs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue?logo=typescript)](https://www.typescriptlang.org/)
-[![Prisma](https://img.shields.io/badge/Prisma-5.22-green?logo=prisma)](https://www.prisma.io/)
-[![Tailwind CSS](https://img.shields.io/badge/TailwindCSS-3.4-38bdf8?logo=tailwind-css)](https://tailwindcss.com/)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-99%2F99%20Passing-brightgreen)](#-automated-verification--testing)
+> **"AI recommends, coordinates, and records; authorised municipal personnel inspect, approve, perform, verify, and close."**
+
+JanSahayak AI is a full-stack Next.js 14 + Prisma (SQLite/PostgreSQL-ready) municipal grievance redressal platform tailored to Maharashtra Nagarpalika Citizen Charters (*नागरी सनद*) in **English (`en`)**, **Marathi (`mr` + Romanised Minglish)**, and **Hindi (`hi`)**.
 
 ---
 
-## 🏛️ Executive Summary & Core Principle
-
-**JanSahayak AI** is a production-quality municipal grievance-redressal application tailored to the statutory workflow and citizen charter (*नागरी सनद*) of a simulated Maharashtra Nagarpalika (e.g., Chhatrapati Sambhajinagar / Pune Division).
-
-### The Core Principle
-> **“AI recommends, coordinates, and records; authorised municipal personnel inspect, approve, perform, verify, and close.”**
->
-> *The AI must never replace government officers, autonomously impose statutory penalties, or approve financial expenditures.*
-
----
-
-## 🏗️ System Architecture
+## 1. Architecture Overview
 
 ```mermaid
 flowchart TD
-    subgraph CitizenLayer ["1. Citizen & Intake Layer"]
-        C[Citizen / CFC Counter] -->|Text / Voice / Photo| Intake[AI Intake Agent]
-        Intake -->|Extract Category, Location, Urgency| Conf[Citizen Confirmation UI]
-        Conf -->|Confirm / Edit / Add Info| Reg[Case Orchestrator]
+    subgraph UI["Citizen & Officer Portals (Next.js App Router + React 18)"]
+        Portal["Citizen Portal (/, /new, /my, /track, /citizen/*)"]
+        Chatbot["AiChatbot + FloatingChatbotWidget (EN/MR/HI + Web Speech API)"]
+        Admin["Officer & Governance Consoles (/admin/*, /staff/*, /agents, /trace)"]
     end
 
-    subgraph OrchestratorLayer ["2. Orchestration & Policy Layer"]
-        Reg --> Policy[Policy & Safety Agent]
-        Policy --> RAG[RAG Memory Service]
-        Policy --> Dup[Duplicate Detection]
-        Policy --> SLA[SLA Risk Engine]
-        Policy --> HRQueue[Human Review Queue]
+    subgraph Security["Auth, RBAC & Privacy Guard (src/lib/server-auth.ts, security.ts)"]
+        Session["HMAC-SHA256 HttpOnly Cookie + scrypt Passwords + DEMO_MODE Gate"]
+        Sanitizer["SecurityGuard (sanitizeCivicText, redactPiiText, maskPii)"]
     end
 
-    subgraph MunicipalFieldLayer ["3. Authorized Field Workflow"]
-        Reg --> Assign[Supervisor Allocation]
-        Assign --> Inspect[Field Inspection Checklist]
-        Inspect --> Gate{Approval Gate Required?}
-        Gate -->|Yes: Cost >25k, Road, Bridge, Contractor| Sanction[Senior Officer Sanction]
-        Sanction -->|Approved| WorkOrder[Work Order Issued]
-        Sanction -->|Returned| Inspect
-        Sanction -->|Rejected| ActionPlanned[Action Plan Revised]
-        Gate -->|No| WorkOrder
-        WorkOrder --> Action[Field Crew / Contractor Action]
-        Action --> Proof[Completion Photo & Proof]
-        Proof --> Verify[Site Verification Checklist]
+    subgraph Agents["Multi-Agent Pipeline (src/lib/services/*)"]
+        A1["Agent 01: AI Intake (ai-intake.ts / marathi-nlu.ts)"]
+        A2["Agent 02: Data-Driven Policy Gate (policy-service.ts)"]
+        A3["Agent 03: Dense Vector RAG (rag-service.ts + embedding-service.ts + vector-store.ts)"]
+        A4["Agent 04: Duplicate Clustering (duplicate-service.ts -> RootIncident)"]
+        A5["Agent 05: Predictive SLA Monitor (sla-risk-service.ts)"]
+        A6["Agent 06: Safe Auto-Resolve & Tool Executor (auto-resolve.ts, agent-tool-executor.ts)"]
+        Audit["T3 AI_SYSTEM Audit & T10 Explainability (ai-audit.ts, decision-trace.ts)"]
     end
 
-    subgraph ObservabilityLayer ["4. Observability, Audit & Notification"]
-        Verify --> Notify[Citizen Notification]
-        Notify --> CloseGate{Sensitive Case?}
-        CloseGate -->|Yes| SeniorClose[Senior Officer Closure Sign-off]
-        CloseGate -->|No| Close[Department Closure]
-        Close --> Audit[Linear Decision Trace & Audit Log]
+    subgraph Data["Persistence Layer"]
+        DB["SQLite via Prisma ORM (33 Models incl. TextEmbedding & AuditLog)"]
+        Store["Runtime Governance JSON (data/gov-store.json)"]
     end
+
+    UI --> Security --> Agents --> Data
 ```
 
----
-
-## 🔄 19 Redressal States & Lifecycle State Machine
-
-JanSahayak AI implements a strict 19-state transition state machine preventing illegal lifecycle skips (e.g., `DRAFT` cannot transition directly to `CLOSED` without ground verification).
-
-```mermaid
-stateDiagram-v2
-    [*] --> DRAFT
-    DRAFT --> REGISTERED: Citizen Submits
-    DRAFT --> CANCELLED_WITH_REASON: Cancelled
-
-    REGISTERED --> TRIAGED: Central Desk Triage
-    REGISTERED --> HUMAN_REVIEW_REQUIRED: Low Conf / Sensitive
-    REGISTERED --> DUPLICATE_RELATED: Clustered under Root Incident
-    REGISTERED --> WAITING_FOR_CITIZEN_INFORMATION: Clarification
-
-    TRIAGED --> ASSIGNED: Supervisor Assigns
-    TRIAGED --> ESCALATED: Emergency / SLA Breach
-
-    ASSIGNED --> INSPECTION_PENDING: Officer Accepts
-    INSPECTION_PENDING --> ACTION_PLANNED: Routine Work
-    INSPECTION_PENDING --> APPROVAL_PENDING: Cost >25k, Road, Bridge, Contractor
-
-    ACTION_PLANNED --> APPROVAL_PENDING: High Cost
-    ACTION_PLANNED --> WORK_ASSIGNED: Crew Allocated
-
-    APPROVAL_PENDING --> WORK_ASSIGNED: Approved by Senior Officer
-    APPROVAL_PENDING --> INSPECTION_PENDING: Returned for Correction
-    APPROVAL_PENDING --> ACTION_PLANNED: Rejected with Reason
-
-    WORK_ASSIGNED --> VERIFICATION_PENDING: Work Executed
-    WORK_ASSIGNED --> RESOLUTION_REPORTED: Resolution Filed
-
-    VERIFICATION_PENDING --> RESOLUTION_REPORTED: Verification Passed
-    VERIFICATION_PENDING --> WORK_ASSIGNED: Defect Found
-
-    RESOLUTION_REPORTED --> CITIZEN_NOTIFIED: Notification Dispatched
-    CITIZEN_NOTIFIED --> CLOSED: Citizen Confirmed / 72h Window
-    CITIZEN_NOTIFIED --> REOPENED: Citizen Dissatisfied
-
-    REOPENED --> ASSIGNED: Re-opened for Action
-    HUMAN_REVIEW_REQUIRED --> TRIAGED: Reviewer Approved
-    HUMAN_REVIEW_REQUIRED --> ASSIGNED: Reviewer Re-routed
-
-    CLOSED --> [*]
-    CANCELLED_WITH_REASON --> [*]
-```
+### Core Safety Invariants
+1. **Citizen Confirmation Gate:** AI never commits a complaint to the database before explicit citizen review/confirmation (`CaseOrchestrator.analyzeIntake` -> `confirmAndRegister`).
+2. **No Silent Drops:** Every citizen receives and retains their own unique complaint token (`MH-MC-YYYY-NNNNN`), even when linked to a common `RootIncident` cluster.
+3. **Never Auto-Close Sensitive or Costed Cases:** Sensitive, identity-hiding, AI-failed, low-confidence, safety/legal, field-work, or `> ₹25,000` cases never auto-resolve and never close without authorised human oversight.
+4. **Auto-Resolve Bound (`AUTO_RESOLVE_V1`):** Routine non-field cases that satisfy all 7 eligibility conditions transition strictly to `CITIZEN_NOTIFIED` (awaiting citizen confirmation) with an unverified `ResolutionReport`, and **never** set `CLOSED` directly.
+5. **Mandatory Unverified Labelling:** AI summaries, sentiment, priority estimates, SOP notes, and auto-resolutions carry `"AI-generated, not verified"` across English, Marathi, and Hindi.
 
 ---
 
-## 🛡️ Responsible AI Boundaries & Safety Rules
+## 2. Routes Inventory
 
-JanSahayak AI enforces 8 mandatory statutory rules across all AI and municipal operations:
+### Key UI Pages (`src/app/**/page.tsx`)
+- **Citizen Portal:** `/`, `/new`, `/my`, `/track`, `/transparency`, `/notices`, `/profile`, `/g/[id]`, `/citizen/chat`, `/citizen/new`, `/citizen/complaints`, `/citizen/complaints/[id]`, `/citizen/complaints/[id]/trace`, `/citizen/track`, `/citizen/transparency`, `/citizen/notifications`, `/citizen/profile`
+- **Staff, Officer & Governance Console:** `/login`, `/admin`, `/admin/desk`, `/admin/clerk`, `/admin/field`, `/admin/estimation`, `/admin/supervisor`, `/admin/ledger`, `/admin/grid`, `/admin/audit`, `/admin/ai`, `/admin/charter`, `/admin/staff`, `/admin/agents-hub`, `/admin/case/[id]` (plus `/staff/*` aliases, `/agents`, `/trace`)
 
-1. **Sensitive cases must never be automatically closed:** Whistleblower, anti-corruption, vigilance, and illegal dumping complaints require independent senior officer audit before closure.
-2. **AI must not automatically reject a valid complaint:** Disputed or unconfirmed complaints route to human desk triage.
-3. **AI must not determine legal liability:** Fines, show-cause notices, or civil penalties require designated municipal officer sanction.
-4. **AI must not make final disciplinary or enforcement decisions:** Demolitions, sealing of premises, or vendor evictions require statutory executive authority.
-5. **Low-confidence cases must go to human review:** Confidence scores `< 0.85` are held in the Human Review Queue.
-6. **Safety-related complaints must receive human oversight:** Open drains, leaning electric poles, and water contamination receive high urgency routing with senior alerts.
-7. **Illegal dumping complaints require authorised human action:** Automated routing is allowed, but statutory penalties require physical *panchnama* by Junior Engineers.
-8. **Town-planning, enforcement, and corruption cases require human review:** All cases touching town planning, unauthorized construction, or officer misconduct require desk operator review.
-
----
-
-## 📋 Full Municipal Field Workflow
-
-The workflow following department assignment guarantees complete accountability:
-
-```
-Complaint Assignment
-  → Field Officer Accepts Assignment (moves to INSPECTION_PENDING)
-  → Inspection Report with Ground Checklist:
-      • Visit Date
-      • Location Verified on Ground (Checkbox)
-      • Problem Confirmed (Checkbox)
-      • Severity (LOW / MEDIUM / HIGH / CRITICAL)
-      • Required Work Scope & Materials
-      • Estimated Cost (₹ INR)
-      • Ground Evidence Photo
-      • Recommended Action Plan
-  → Approval Gate Check (Cost > ₹25,000, Road reconstruction, Bridge, Contractor, Sensitive)
-  → Work Order Issued to Ward Crew or Empanelled Contractor
-  → Contractor / Crew Action & Post-Work Proof Photo
-  → Site Verification Checklist Signed Off by Junior Engineer
-  → Department-Head & Senior Executive Review
-  → Citizen Notification Dispatched with Completion Photos
-  → Formal Closure with Recorded Audit Log
-```
+### API Route Handlers (`src/app/api/**/route.ts`)
+- **Auth & Identity:** `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/profiles`, `/api/admin-accounts` (`ADMIN` only), `/api/workforce`
+- **AI Intake, Chat & Datasets:** `/api/ai/intake`, `/api/ai/chat`, `/api/ai/agent-workbench`, `/api/dataset`, `/api/dataset/import` (`ADMIN` only, dry-run default)
+- **Complaints & 19-State Workflow:** `/api/complaints`, `/api/complaints/[id]`, `/api/complaints/register-confirmed`, `/api/complaints/[id]/assign`, `/api/complaints/[id]/inspect`, `/api/complaints/[id]/approve`, `/api/complaints/[id]/resolve`, `/api/complaints/[id]/close`, `/api/complaints/[id]/status`, `/api/complaints/[id]/trace` (`PUBLIC_MASKED` enforced for non-staff)
+- **Governance, Triage & Feedback:** `/api/grievances`, `/api/grievances/history`, `/api/feedback` (Confirm / Dispute & Reopen), `/api/events`, `/api/inspections`, `/api/approvals`, `/api/human-review`, `/api/human-review/[id]/action`, `/api/notifications`, `/api/upload`
+- **Intelligence, Audit & Admin:** `/api/duplicates`, `/api/root-incidents`, `/api/sla-risks` (Staff RBAC + `CRON_SECRET` scheduler auth), `/api/sla-rules`, `/api/agent/tools/execute`, `/api/agent/tools/logs`, `/api/audit`, `/api/audit-logs` (`?actor=AI_SYSTEM`), `/api/analytics`, `/api/admin/metrics`, `/api/governance`, `/api/categories`, `/api/departments`, `/api/meta`, `/api/ledger`
 
 ---
 
-## ⚖️ Approval Gates & Executive Sanctions
+## 3. Database Schema (33 Prisma Models)
 
-Certain cases require formal approval before work can proceed:
-- **Expenditure > ₹25,000:** Exceeds field delegation limits; requires Additional Municipal Commissioner sanction.
-- **Road Reconstruction:** Major civil engineering work gate.
-- **Bridge-related complaints:** Structural stability and safety gate.
-- **Streetlight installation:** New capital asset creation.
-- **Water tank repair:** Public reservoir maintenance sanction.
-- **Town-planning / Demolition:** Statutory enforcement gate.
-- **Contractor Engagement:** Empanelled contractor work order release.
+Defined in `prisma/schema.prisma` (SQLite default) with PostgreSQL parity in `prisma/schema.postgresql.prisma`:
+- **Identity & Municipal Org (6):** `User`, `Role`, `UserRole`, `Department`, `DepartmentZone`, `Officer`
+- **Policy, SLA & Governance Config (5):** `ComplaintCategory`, `SlaRule`, `PolicyRule`, `ModelVersion`, `PolicyVersion`
+- **Core Redressal Lifecycle (14):** `Complaint` (includes `reopen_count`, `auto_resolve_verdict_json`), `ComplaintEvent`, `ComplaintAssignment`, `ComplaintEvidence`, `ComplaintStatusHistory`, `ComplaintRelation`, `RootIncident`, `InspectionReport`, `WorkOrder`, `ResolutionReport`, `Approval`, `HumanReview`, `Notification`, `AuditLog` (includes `actor_type`, `agent_name`, `model_name`, `confidence`, `reasoning`, `complaint_id`)
+- **Synthetic Master & Historical Dataset Pack (3):** `DepartmentDirectory` (`D001`–`D020`), `GrievanceCategoryMaster` (`C001`–`C030`), `MockGrievanceHistory` (`GRV-00001`–`GRV-00800`)
+- **Agentic Execution, Vector RAG & Risk Models (5):** `AgentToolExecutionLog`, `SlaRiskAlert`, `MonitoringRun`, `DuplicateCandidateReview`, `TextEmbedding` (`text_embeddings`)
 
-### Supported Executive Decisions
-| Decision | Effect | Next State |
-|---|---|---|
-| **`APPROVED`** | Sanctions budget, issues formal `WorkOrder` code, assigns crew/contractor | `WORK_ASSIGNED` |
-| **`RETURNED_FOR_CORRECTION`** | Returns case to field officer for estimate/scope revision with specific notes | `INSPECTION_PENDING` |
-| **`REJECTED`** | Declines sanction with mandatory recorded administrative reason | `ACTION_PLANNED` |
+Auxiliary runtime governance store (`data/gov-store.json` via `src/lib/gov-store.ts`): stores `/admin/ai` `confidence_threshold`, blocking `keywords`, `tiers`, `holidays`, `beats`, `handovers`, `quotes`, `expenditures`, `feedbacks`, `announcements`, and `upvotes` metadata.
 
 ---
 
-## 🔍 Audit & Observability — Decision Trace
+## 4. Setup & Running Locally
 
-JanSahayak AI provides a dedicated Decision Trace page (`/citizen/complaints/[id]/trace`) offering full observability without exposing hidden internal chain-of-thought.
+### Prerequisites
+- Node.js 20+ and npm
 
-### Structured Decision Trace Schema
-```json
-{
-  "case_id": "MH-MC-2026-DEMO-01",
-  "step": "POLICY_CHECK",
-  "input_summary": "Garbage has not been collected for four days",
-  "result": "Routine solid-waste complaint mapped to standard charter SLA",
-  "confidence": 0.93,
-  "policy_rule": "SOLID_WASTE_ROUTINE",
-  "human_review_required": false,
-  "actor_role": "POLICY_AGENT",
-  "timestamp": "2026-11-17T03:30:00.000Z",
-  "model_version": "JanSahayak-IndicTriage-v1.0.4",
-  "policy_version": "Maharashtra Citizen Charter 2026.1"
-}
-```
-
-### 3 Audience View Modes
-- **Officer View:** Operational context with assigned engineer designations and timelines.
-- **Admin View:** Full security audit metadata, database IDs, and raw system records.
-- **Public Masked View:** Citizen names, phone numbers, and emails are masked (e.g. `R**** P****`, `+91 98*** **10`) for public audit and evaluation demos.
-
----
-
-## 🔒 Security & Privacy Hardening
-
-- **Citizen Data Isolation:** Citizens can view and manage only their own filed grievances (`GET /api/complaints/[id]` verifies complainant ID).
-- **PII Masking:** Names, telephone numbers, and email addresses are dynamically masked for public trace views.
-- **File Upload Validation:** Strictly limits evidence photos to `image/jpeg`, `image/png`, and `image/webp` with a 5MB maximum file size.
-- **Prompt Injection Defense:** Sanitizes civic text inputs against prompt overrides, script injection, and SQL commands.
-- **Controlled Tool Execution:** AI operations route strictly through 15 controlled tool actions in `ToolActionRegistry`; arbitrary SQL generation or shell execution is strictly blocked.
-- **Data Retention Settings:** Configurable retention periods (36 months routine, 84 months sensitive, permanent audit logs).
-
----
-
-## 🌐 Multilingual & Accessibility Support
-
-- **Languages Supported:** English, मराठी (Marathi), and हिन्दी (Hindi).
-- **Interactive Language Switcher:** Available in the primary navbar and mobile drawer.
-- **Audio & Dictation Support:** Citizen filing screen accepts voice transcripts in English, Marathi, Hindi, and mixed Indic speech.
-- **Accessibility:** Large clickable touch controls, accessible color contrast ratios, screen-reader labels, and keyboard-navigable forms.
-
----
-
-## 📊 Dashboards & Analytics (Synthetic Demo Data)
-
-All dashboards prominently feature a **Synthetic Sandbox Banner** disclosing simulated municipal data:
-
-1. **Grievance Desk (`/staff/grievance-desk`):**
-   - Live KPI counters: Total Intake, Unassigned Cases, Low Confidence, Human Review Queue, SLA Escalated, Clustered Duplicates.
-   - Interactive Triage Queue and Human Review action modal.
-2. **Department Supervisor (`/staff/supervisor`):**
-   - 8-stage pipeline radar: Total Dept, Assigned, Inspection Pending, Action Planned, Approval Pending, Work In Progress, Verification Pending, Resolved.
-   - SLA Risk Radar with 75% elapsed threshold calculation.
-   - Clustered Root Incident viewer.
-3. **Senior Executive Commissioner (`/staff/senior-officer`):**
-   - City-wide indicators: Resolution Rate, Overdue SLA Breaches, Escalations, > ₹25k Sanctions, Sensitive Oversight.
-   - 3-way Approval Gate modal (Approve, Return for Correction, Reject with reason).
-   - Sensitive Case Closure Review sign-off.
-
----
-
-## 🎬 3 Ready-to-Run Demo Cases for Evaluators
-
-| Demo Scenario | Token ID | Highlights & What to Demonstrate |
-|---|---|---|
-| **Demo A: Routine Civic Grievance** | `MH-MC-2026-DEMO-01` | • AI structured extraction (`0.93` confidence)<br>• Citizen two-stage confirmation<br>• RAG memory retrieval of 3 historical cases<br>• Routed to Solid Waste Management |
-| **Demo B: Sensitive Whistleblower Case** | `MH-MC-2026-DEMO-02` | • Commercial chemical dumping report with photo<br>• `sensitive_flag: true`, `identity_protection: true`<br>• Routed to Human Review Queue<br>• Autonomous closure strictly blocked; requires Senior Officer sign-off |
-| **Demo C: Clustered Incident & SLA Escalation** | `INC-1001`<br>(`MH-MC-2026-DEMO-03A`, `03B`, `03C`) | • 3 distinct citizen complaints clustered into Root Incident `INC-1001`<br>• Individual tokens preserved; citizen records not merged<br>• SLA Risk Engine: 83.3% elapsed (>75% rule) triggers High Risk & Escalation |
-
----
-
-## 👥 7 Role Accounts & Credentials
-
-Switch roles in 1 click using the **Top Role Switcher Bar**, or log in via `/login`:
-
-| Role | Name & Designation | Demo Email | Password | Primary Interface |
-|---|---|---|---|---|
-| `CITIZEN` | Ramesh Patil (नागरिक) | `citizen@jansahayak.gov.in` | `demo123` | `/citizen/complaints` |
-| `CFC_CLERK` | Vijay Shinde (CFC Clerk) | `cfc@jansahayak.gov.in` | `demo123` | `/staff/grievance-desk` |
-| `GRIEVANCE_DESK_OPERATOR` | Pooja Kulkarni (Desk Triage) | `grievance@jansahayak.gov.in` | `demo123` | `/staff/grievance-desk` |
-| `DEPARTMENT_SUPERVISOR` | Er. Anand Gaikwad (SWM Head) | `supervisor.swm@jansahayak.gov.in` | `demo123` | `/staff/supervisor` |
-| `FIELD_OFFICER` | Sanjay More (Sanitary Inspector / JE) | `field.swm@jansahayak.gov.in` | `demo123` | `/staff/field-officer` |
-| `SENIOR_OFFICER` | Dr. Pravin Salunkhe (Addl. Commissioner) | `senior@jansahayak.gov.in` | `demo123` | `/staff/senior-officer` |
-| `ADMIN` | Sachin Thorat (Municipal IT Admin) | `admin@jansahayak.gov.in` | `demo123` | `/staff/admin` |
-
----
-
-## 🚀 Setup & Execution Guide
-
-### 1. Prerequisites
-- Node.js 18+ or 20+
-- npm or pnpm
-
-### 2. Installation
+### 1) Install Dependencies & Environment
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/jansahayak-ai.git
-cd jansahayak-ai
-
-# Install dependencies
 npm install
+cp .env.example .env
 ```
+Edit `.env` to configure `SESSION_SECRET` (required in production), optional `GEMINI_API_KEY` (`AIza...`), and optional `CRON_SECRET`. **Never commit `.env` or `*.db`.**
 
-### 3. Database Initialization & Seeding
+### 2) Initialize & Seed SQLite Database
 ```bash
-# Push Prisma schema to SQLite dev database
-npx prisma db push
-
-# Generate Prisma Client
 npx prisma generate
-
-# Seed 35 demo complaints, 7 roles, and 3 canonical scenarios
+npx prisma db push
 node prisma/seed.js
+node prisma/import-synthetic-dataset.js --apply
 ```
 
-### 4. Running the Development Server
+### 3) Optional: Backfill Historical Vector Embeddings
+```bash
+node scripts/backfill-embeddings.js
+```
+*(When a valid `AIza...` key is present, embeds the 800 `MockGrievanceHistory` rows into `text_embeddings` using PII-masked text; idempotent & resumable.)*
+
+### 4) Start Development or Production Server
 ```bash
 npm run dev
-# Server starts at http://localhost:3000
+# or production:
+npm run build
+npm run start
 ```
 
 ---
 
-## 🧪 Automated Verification & Testing
+## 5. Environment Variables Reference
 
-JanSahayak AI includes 3 comprehensive automated test suites covering 99 distinct assertions:
-
-```bash
-# 1. Full Production-Quality MVP Test Suite (46 Tests)
-node test-production-mvp.js
-
-# 2. AI Municipal Workflow & Orchestration Tests (28 Tests)
-node test-ai-workflow.js
-
-# 3. End-to-End State Machine & Database Integrity Tests (25 Tests)
-node test-e2e.js
-
-# 4. Strict TypeScript Typecheck (0 Errors)
-npx tsc --noEmit
-```
-
-### Test Suite Summary
-```
-======================================================
-PRODUCTION-QUALITY MVP TEST SUITE: 46 Passed, 0 Failed
-AI MUNICIPAL WORKFLOW TESTS:       28 Passed, 0 Failed
-END-TO-END VERIFICATION TESTS:     25 Passed, 0 Failed
-------------------------------------------------------
-TOTAL AUTOMATED TESTS:             99 Passed, 0 Failed
-TYPESCRIPT TYPECHECK:              0 Errors
-======================================================
-```
-
----
-
-## 📡 API Endpoint Reference
-
-| Method | Endpoint | Description |
+| Variable | Default / Required | Description |
 |---|---|---|
-| `POST` | `/api/ai/intake` | Extracts structured JSON from multilingual text/voice |
-| `POST` | `/api/complaints/register-confirmed` | Registers confirmed citizen grievance |
-| `GET` | `/api/complaints` | Lists complaints with role filtering |
-| `GET` | `/api/complaints/[id]` | Fetches full complaint details with data isolation |
-| `POST` | `/api/complaints/[id]/inspect` | Submits field inspection checklist & triggers approval gates |
-| `POST` | `/api/complaints/[id]/approve` | Sanctions (`APPROVED`, `REJECTED`, `RETURNED_FOR_CORRECTION`) |
-| `POST` | `/api/complaints/[id]/resolve` | Submits work completion proof & site verification |
-| `POST` | `/api/complaints/[id]/close` | Senior review and formal closure of sensitive/verified cases |
-| `GET` | `/api/complaints/[id]/trace` | Returns structured decision trace (Officer, Admin, Public Masked) |
-| `GET` | `/api/human-review` | Fetches pending human review queue |
-| `POST` | `/api/human-review/[id]/action` | Reviews, overrides, or re-routes held complaints |
-| `GET` | `/api/sla-risks` | Returns SLA risk evaluations (75% threshold rule) |
-| `GET` | `/api/root-incidents` | Lists clustered duplicate neighborhood incidents |
+| `DATABASE_URL` | `file:./dev.db` | Prisma SQLite path (or PostgreSQL URI when switched to `schema.postgresql.prisma`). |
+| `SESSION_SECRET` | Required in prod | HMAC-SHA256 signing secret for `jansahayak_session`. App refuses fallback secrets in `NODE_ENV=production`. |
+| `DEMO_MODE` | `"false"` | Enables/disables auto-citizen login, one-click role switching, and demo credential hints (`true` for local demos only). |
+| `CRON_SECRET` | Optional (prod cron) | Shared secret accepted on `POST /api/sla-risks` (`x-cron-secret` or `Bearer`) to run `SCHEDULED` SLA monitoring. |
+| `GEMINI_API_KEY` | Optional (`AIza...`) | Google Gemini key for live extraction & embeddings. If missing/invalid, app logs visibly and uses `MockAiProvider` / `SPARSE_FALLBACK`. |
+| `GEMINI_MODEL` | `gemini-3.6-flash` | Validated against official Google Gemini model list; retired/invalid models fail visibly. |
+| `EMBEDDING_MODEL` | `gemini-embedding-2` | Validated embedding model (`text-embedding-004` rejected as retired). |
+| `AI_CONFIDENCE_THRESHOLD` | `0.75` | Fallback confidence threshold when `/admin/ai` `gov-store.json` setting is absent (`0.85` active in current `gov-store.json`). |
+| `JUDGE_EMAIL` / `JUDGE_PASSWORD` / `JUDGE_ROLE` | Optional | Evaluator account bootstrap from environment variables (or JSON via `JUDGE_ACCOUNTS_JSON`). |
+| `N8N_WEBHOOK_URL` / `ZAPIER_WEBHOOK_URL` / `WEBHOOK_SECRET` | Unset (simulated) | Leave unset to keep webhooks strictly `SIMULATED`. |
 
 ---
 
-## 📄 License & Attribution
+## 6. Real vs. Simulated Modes & Known Limitations
 
-Developed for the Maharashtra Urban Development Department & Municipal Corporations.
-Synthetic demonstration dataset created for hackathon and municipal technical evaluations.
-All identities, telephone numbers, and addresses are simulated.
+| Capability | Current Behaviour | Notes / Limitations |
+|---|---|---|
+| **LLM Extraction & Chat** | Real Gemini REST (`GEMINI_LIVE`) when `AIza...` key is valid; else `MOCK_FALLBACK` (`MockAiProvider`) | Without a valid `AIza...` key, deterministic NLU fallback runs and flags `ai_failed=true` for non-explicit mock calls. |
+| **Vector RAG & Duplicate Semantic Factor** | Dense SQLite Cosine store (`DENSE_SQLITE_COSINE` via `gemini-embedding-2`) with labelled `SPARSE_FALLBACK` | Requires `AIza...` key to generate live dense embeddings; pre-stored `text_embeddings` or sparse cosine runs offline. |
+| **Notifications & Webhooks** | `SIMULATED` by default (`Notification` SQLite rows & `AgentToolExecutionLog` `is_simulated=true`) | No SMTP/SMS/WhatsApp external gateway configured. Synthetic department contacts (`@example.invalid`) are never contacted. |
+| **Voice Input** | Browser `SpeechRecognition` / `webkitSpeechRecognition` (`en-IN`, `mr-IN`, `hi-IN`) | No server-side audio transcription fallback. Unsupported browsers or denied mic show clear EN/MR/HI alert banner (`voiceUnsupportedMsg` / `voiceFailedMsg`). |
+| **Storage & Database Cutover** | SQLite (`prisma/dev.db`), `data/gov-store.json`, inline base64 photo `file_url` | PostgreSQL migration, `gov-store.json` DB migration, and S3/GCS photo storage are documented in `docs/DEPLOYMENT.md` and marked `NOT IMPLEMENTED` awaiting hosting approval. |
+| **Linting** | Not configured (`next lint` has no `.eslintrc` config) | Run `node .\node_modules\typescript\bin\tsc --noEmit` for strict static type verification. |
+
+---
+
+## 7. Automated Verification & Test Suites
+
+All isolated tests copy `prisma/dev.db` to a temporary directory (`tests/test-db-helper.js`) and never mutate development data:
+- **Type Check & Production Build:** `tsc --noEmit` (`Exit 0`), `next build` (`72/72` pages, `Exit 0`)
+- **i18n Parity Check:** `node scripts/check-i18n-parity.js` (`290` keys verified across EN/MR/HI, `0` missing/empty)
+- **Root Regression Suites (8 scripts):**
+  - `test-task1-real-ai.js` (`31 Passed`), `test-security-t1.js` (`24 Passed`), `test-e2e.js` (`25 Passed`), `test-ai-workflow.js` (`28 Passed`), `test-production-mvp.js` (`75 Passed`), `test-agentic-04-05-06.js` (`48 Passed`), `test-marathi-chat.js` (`12 Passed`), `test-server.js` (`17` endpoint & auth gate probes)
+- **Task T3–T15 Feature Suites (12 scripts):**
+  - `tests/test-audit-t3.js` (`26 Passed`), `tests/test-vector-rag-t4.js` (`17 Passed`), `tests/test-policy-t5.js` (`16 Passed`), `tests/test-confirm-dispute-t6.js` (`15 Passed`), `tests/test-auto-resolve-t7.js` (`36 Passed`), `tests/test-webhooks-sla-t8.js` (`21 Passed`), `tests/test-officer-queue-t9.js` (`16 Passed`), `tests/test-explainability-t10.js` (`19 Passed`), `tests/test-accuracy-t11.js` (`5 Passed` + 34-case benchmark in `docs/ACCURACY_REPORT.md`), `tests/test-routing-coverage-t12.js` (`11 Passed` across 30 categories + unmapped dept guard), `tests/test-voice-lang-t13.js` (`5 Passed`), `tests/test-deployment-prep-t14.js` (`10 Passed`), `tests/test-final-scenarios.js` (`15 Passed`)
+- **Combined Verified Total:** **455 Passed, 0 Failed + 17 live endpoint/auth probes** *(evaluated with `MOCK_FALLBACK` / mocked HTTP for Gemini API calls when no `AIza...` key is configured; browser UI check marked `NOT RUN`)*.
