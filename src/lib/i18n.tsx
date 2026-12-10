@@ -203,6 +203,16 @@ const D: Record<string, Tri> = {
   duplicatesNoBoostNote: ['Submission count & upvotes excluded', 'तक्रार संख्या व अपव्होट्स ग्राह्य नाहीत', 'शिकायत संख्या व अपवोट शामिल नहीं'],
   sentimentLiveLabel: ['Live AI Model', 'थेट AI मॉडेल', 'लाइव AI मॉडल'],
   sentimentDeterministicLabel: ['Deterministic Lexicon', 'नियम-आधारित शब्दकोश', 'नियम-आधारित शब्दकोश'],
+  voiceUnsupportedMsg: [
+    'Voice input is not supported in this browser. Please type your grievance directly in English, Marathi, or Hindi.',
+    'या ब्राउझरमध्ये व्हॉइस इनपुट उपलब्ध नाही. कृपया आपली तक्रार मराठी, हिंदी किंवा इंग्रजीत टाइप करा.',
+    'इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है। कृपया अपनी शिकायत हिंदी, मराठी या अंग्रेज़ी में टाइप करें।',
+  ],
+  voiceFailedMsg: [
+    'Speech recognition failed or microphone permission was denied. Please check mic access or type your grievance.',
+    'व्हॉइस ओळख अयशस्वी झाली किंवा मायक्रोफोनची परवानगी नाकारली गेली. कृपया मायक्रोफोन तपासा किंवा टाइप करा.',
+    'आवाज़ पहचान विफल रही या माइक्रोफ़ोन अनुमति अस्वीकृत हुई। कृपया माइक अनुमति जांचें या टाइप करें।',
+  ],
 };
 
 const STATUS: Record<string, Tri> = {
@@ -291,6 +301,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const saved = localStorage.getItem('js_lang') as Lang | null;
     if (saved && ['en', 'mr', 'hi'].includes(saved)) {
       setLangState(saved);
+      document.documentElement.lang = saved;
     }
   }, []);
 

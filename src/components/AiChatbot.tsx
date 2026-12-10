@@ -135,7 +135,8 @@ interface ChatLocaleCopy {
   footerRight: string;
   sendErrorText: string;
   submitErrorPrefix: string;
-  fallbackVoiceSample: string;
+  voiceUnsupportedText: string;
+  voiceErrorText: string;
   defaultAffectedPopulation: string;
   liveProviderLabel: string;
   mockProviderLabel: string;
@@ -222,7 +223,8 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     footerRight: 'Citizen Confirmation Gate',
     sendErrorText: 'Sorry, a technical error prevented sending your message. Please try again.',
     submitErrorPrefix: 'Submission error',
-    fallbackVoiceSample: 'Garbage has not been collected from our lane for 3 days near Shivaji Nagar, Ward 1.',
+    voiceUnsupportedText: 'Speech recognition is not supported in this browser. Please type your grievance directly.',
+    voiceErrorText: 'Speech recognition failed or microphone permission was denied. Please check your microphone or type your message.',
     defaultAffectedPopulation: 'Ward residents',
     liveProviderLabel: 'Live Gemini',
     mockProviderLabel: 'MockAiProvider',
@@ -307,8 +309,8 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     footerRight: 'नागरिक पुष्टीकरण द्वार',
     sendErrorText: 'माफ करा, तांत्रिक अडचणीमुळे संदेश पाठवता आला नाही. कृपया पुन्हा प्रयत्न करा.',
     submitErrorPrefix: 'नोंदणी त्रुटी',
-    fallbackVoiceSample:
-      'आमच्या गल्लीमध्ये ३ दिवसांपासून कचरा साचला असून घंटागाडी आलेली नाही. प्रभाग क्र. १, शिवाजी नगर.',
+    voiceUnsupportedText: 'या ब्राउझरमध्ये व्हॉइस ओळख (Speech Recognition) उपलब्ध नाही. कृपया आपली तक्रार येथे टाइप करा.',
+    voiceErrorText: 'व्हॉइस ओळख अयशस्वी झाली किंवा मायक्रोफोनची परवानगी नाही. कृपया मायक्रोफोन तपासा किंवा टाइप करा.',
     defaultAffectedPopulation: 'प्रभागातील नागरिक',
     liveProviderLabel: 'लाइव्ह Gemini',
     mockProviderLabel: 'MockAiProvider',
@@ -393,8 +395,8 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     footerRight: 'नागरिक पुष्टिकरण गेट',
     sendErrorText: 'क्षमा करें, तकनीकी समस्या के कारण संदेश नहीं भेजा जा सका। कृपया पुनः प्रयास करें।',
     submitErrorPrefix: 'पंजीकरण त्रुटि',
-    fallbackVoiceSample:
-      'हमारे मोहल्ले में पिछले तीन दिनों से कचरा नहीं उठाया गया है। वार्ड क्र. २, क्रांति चौक।',
+    voiceUnsupportedText: 'इस ब्राउज़र में वॉइस पहचान (Speech Recognition) समर्थित नहीं है। कृपया अपनी शिकायत टाइप करें।',
+    voiceErrorText: 'आवाज़ पहचान विफल रही या माइक्रोफ़ोन अनुमति अस्वीकृत हुई। कृपया माइक अनुमति जांचें या टाइप करें।',
     defaultAffectedPopulation: 'क्षेत्र के निवासी',
     liveProviderLabel: 'लाइव Gemini',
     mockProviderLabel: 'MockAiProvider',
@@ -410,7 +412,7 @@ export default function AiChatbot({
   onClose?: () => void;
 }) {
   const { user } = useAuth();
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const copy = CHAT_COPY[lang] || CHAT_COPY.en;
 
   const [messages, setMessages] = useState<Message[]>(() => [
@@ -425,6 +427,7 @@ export default function AiChatbot({
 
   const [inputText, setInputText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
@@ -462,6 +465,7 @@ export default function AiChatbot({
   }, [messages, editingDraftId, isSending]);
 
   const toggleRecording = () => {
+    setVoiceError('');
     if (isRecording) {
       if (recognitionRef.current) {
         try {
@@ -477,37 +481,42 @@ export default function AiChatbot({
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
         : null;
 
-    if (SpeechRecognition) {
-      try {
-        const recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = true;
-        recognition.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
-
-        recognition.onstart = () => setIsRecording(true);
-        recognition.onresult = (event: any) => {
-          const transcript = Array.from(event.results)
-            .map((r: any) => r[0].transcript)
-            .join('');
-          setInputText(transcript);
-        };
-        recognition.onerror = () => setIsRecording(false);
-        recognition.onend = () => setIsRecording(false);
-
-        recognitionRef.current = recognition;
-        recognition.start();
-        return;
-      } catch (e) {
-        console.warn('SpeechRecognition failed to initialize:', e);
-      }
+    if (!SpeechRecognition) {
+      setIsRecording(false);
+      setVoiceError(t('voiceUnsupportedMsg') || copy.voiceUnsupportedText);
+      return;
     }
 
-    // Simulated dictation fallback if microphone permission is unavailable
-    setIsRecording(true);
-    setTimeout(() => {
-      setInputText(copy.fallbackVoiceSample);
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
+
+      recognition.onstart = () => {
+        setVoiceError('');
+        setIsRecording(true);
+      };
+      recognition.onresult = (event: any) => {
+        const transcript = Array.from(event.results)
+          .map((r: any) => r[0].transcript)
+          .join('');
+        setInputText(transcript);
+        setVoiceError('');
+      };
+      recognition.onerror = () => {
+        setIsRecording(false);
+        setVoiceError(t('voiceFailedMsg') || copy.voiceErrorText);
+      };
+      recognition.onend = () => setIsRecording(false);
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (e) {
+      console.warn('SpeechRecognition failed to initialize:', e);
       setIsRecording(false);
-    }, 1500);
+      setVoiceError(t('voiceFailedMsg') || copy.voiceErrorText);
+    }
   };
 
   const speakText = (text: string) => {
@@ -1094,6 +1103,23 @@ export default function AiChatbot({
 
       {/* Input Box & Voice Controls */}
       <div className="p-3 bg-surface border-t border-line shrink-0 space-y-2">
+        {voiceError && (
+          <div
+            role="alert"
+            data-testid="voice-error-banner"
+            className="flex items-start justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs"
+          >
+            <span className="leading-snug">{voiceError}</span>
+            <button
+              type="button"
+              onClick={() => setVoiceError('')}
+              aria-label="Dismiss voice notice"
+              className="text-[11px] font-bold underline shrink-0 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
         {isRecording && (
           <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-danger-50 border border-danger/30 text-danger text-xs">
             <div className="flex items-center gap-2">
