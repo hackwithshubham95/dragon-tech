@@ -30,6 +30,10 @@ export async function POST(req: NextRequest) {
       aiExtractedJson,
       retrievedHistoricalCaseIds,
       matchedDuplicateIds,
+      estimatedCost,
+      requiresFieldWork,
+      requiresContractor,
+      requiresApproval,
     } = body;
 
     const citizenResolved = await resolveValidCitizenId(
@@ -66,6 +70,10 @@ export async function POST(req: NextRequest) {
         aiExtractedJson,
         retrievedHistoricalCaseIds,
         matchedDuplicateIds,
+        estimatedCost,
+        requiresFieldWork,
+        requiresContractor,
+        requiresApproval,
       },
       context
     );
@@ -83,6 +91,7 @@ export async function POST(req: NextRequest) {
       rootIncident: result.rootIncident,
       agent06Execution: result.agent06Execution,
       slaRisk: result.slaRisk,
+      autoResolveVerdict: result.autoResolveVerdict,
     });
   } catch (error: any) {
     console.error('Confirmed registration error:', error);

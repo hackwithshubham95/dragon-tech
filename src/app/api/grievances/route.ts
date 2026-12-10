@@ -5,6 +5,7 @@ import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
 import { PolicyService } from '@/lib/services/policy-service';
 import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
 import {
@@ -334,6 +335,52 @@ export async function POST(req: NextRequest) {
       }
     } catch (dupErr) {
       console.warn('Non-blocking duplicate clustering notice:', dupErr);
+    }
+
+    // T7: Evaluate & audit AUTO_RESOLVE_V1 verdict for every registered case via /api/grievances too
+    try {
+      const intakeForPost = {
+        category: uiMapping?.label || b.category || 'other',
+        subcategory: b.landmark || '',
+        description: rawText,
+        location_text: b.location_text || '',
+        urgency: (urgencyMap[b.priority] as any) || 'MEDIUM',
+        affected_population: 'Ward residents',
+        missing_details: [],
+        language: b.language || 'en',
+        sensitive: isSensitive,
+        confidence: isSensitive ? 0.72 : 0.94,
+        public_safety_flag: isSensitive,
+        legal_or_enforcement_flag: false,
+        suggested_department_code: (finalDeptResolved.code as any) || 'SWM',
+        provider_mode: 'MOCK_FALLBACK' as const,
+        is_mock: true,
+        model_used: 'grievance-post-intake',
+        ai_failed: false,
+      };
+      const arVerdict = await recordAndApplySafeAutoResolve({
+        complaintId: created.id,
+        complaintToken: created.complaint_id,
+        currentStatus: created.status,
+        citizenId,
+        intake: intakeForPost,
+        policy: policyEval,
+        complaintText: rawText,
+        estimatedCost: b.estimated_cost ?? null,
+        requiresFieldWork: b.requires_field_work,
+        requiresContractor: Boolean(b.requires_contractor),
+        requiresApproval: Boolean(b.requires_approval),
+        resolverUserId: createdByUserId || citizenId,
+      });
+      if (arVerdict.approved) {
+        await AgentToolExecutor.toolDispatchWebhook({
+          complaintId: created.id,
+          eventType: 'AUTO_RESOLVED',
+          webhookTarget: 'mock',
+        });
+      }
+    } catch (arErr) {
+      console.warn('Non-blocking auto-resolve verdict audit notice:', arErr);
     }
 
     // Agent 06: Dispatch mock webhook & real-time status notification

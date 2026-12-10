@@ -14,6 +14,7 @@ import { AgentToolExecutor } from './agent-tool-executor';
 import { SlaRiskService, SlaRiskAnalysis } from './sla-risk-service';
 import { resolveValidDepartment, resolveValidZoneId } from './fk-resolver';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
+import { AutoResolveVerdict, recordAndApplySafeAutoResolve } from './auto-resolve';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -32,6 +33,7 @@ export interface ConfirmedRegistrationResult {
   rootIncident?: any;
   agent06Execution?: any;
   slaRisk?: SlaRiskAnalysis;
+  autoResolveVerdict?: AutoResolveVerdict;
   error?: string;
   message?: string;
 }
@@ -131,6 +133,10 @@ export class CaseOrchestrator {
         embedding_model?: string;
         fallback_reason?: string | null;
       };
+      estimatedCost?: number | null;
+      requiresFieldWork?: boolean;
+      requiresContractor?: boolean;
+      requiresApproval?: boolean;
     },
     context: ActionContext
   ): Promise<ConfirmedRegistrationResult> {
@@ -153,6 +159,10 @@ export class CaseOrchestrator {
       retrievedHistoricalCaseIds = [],
       matchedDuplicateIds = [],
       ragRetrievalMeta,
+      estimatedCost = null,
+      requiresFieldWork,
+      requiresContractor = false,
+      requiresApproval = false,
     } = params;
 
     // Ensure background SLA monitoring is active on server
@@ -409,10 +419,56 @@ export class CaseOrchestrator {
       });
     }
 
-    // 7. Agent 06: Autonomous Backend Execution (DB triage + officer assignment + webhook + multichannel alert)
+    // 6b. T7 Safe Auto-Resolve Evaluation (logs AUTO_RESOLVE_V1 verdict for EVERY case; transitions ONLY if all 7 pass)
+    const [masterForAuto, precedentsForAuto] = await Promise.all([
+      policyEval.category_id
+        ? prisma.grievanceCategoryMaster.findUnique({ where: { category_id: policyEval.category_id } }).catch(() => null)
+        : Promise.resolve(null),
+      RagCaseMemoryService.searchSimilarCases({
+        text: confirmedDescription,
+        category: confirmedCategory,
+        categoryId: policyEval.category_id,
+        location: confirmedLocation,
+        limit: 1,
+        skipAudit: true,
+      }).catch(() => [] as RetrievedHistoricalCase[]),
+    ]);
+
+    const autoResolveVerdict = await recordAndApplySafeAutoResolve({
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      currentStatus: complaint.status,
+      citizenId: complaint.citizen_id,
+      intake: aiResultMock,
+      policy: policyEval,
+      complaintText: `${confirmedCategory} ${confirmedSubcategory || ''} ${confirmedDescription}`,
+      estimatedCost,
+      requiresFieldWork,
+      requiresContractor,
+      requiresApproval,
+      precedents: precedentsForAuto,
+      masterPolicyNote: masterForAuto?.policy_note || null,
+      resolverUserId: context.actorId,
+    });
+
+    // 7. Agent 06: Autonomous Backend Execution (or webhook only if safely auto-resolved to CITIZEN_NOTIFIED)
     let agent06Execution: any = null;
     try {
-      agent06Execution = await AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id);
+      if (autoResolveVerdict.approved) {
+        const wh = await AgentToolExecutor.toolDispatchWebhook({
+          complaintId: complaint.id,
+          eventType: 'AUTO_RESOLVED',
+          webhookTarget: 'mock',
+        });
+        agent06Execution = {
+          stateChange: { success: true, toStatus: 'CITIZEN_NOTIFIED', autoResolved: true },
+          assignment: { success: false, skipped: true, reason: 'Safely auto-resolved awaiting citizen confirmation' },
+          webhook: wh,
+          notification: { success: true, simulated: true },
+        };
+      } else {
+        agent06Execution = await AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id);
+      }
     } catch (toolErr) {
       console.warn('Agent 06 execution notice:', toolErr);
     }
@@ -448,6 +504,7 @@ export class CaseOrchestrator {
       rootIncident,
       agent06Execution,
       slaRisk,
+      autoResolveVerdict,
     };
   }
 }

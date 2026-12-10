@@ -278,13 +278,24 @@ export const VALID_TRANSITIONS: Record<ComplaintState, ComplaintState[]> = {
   ],
 };
 
+export interface AutoResolveTransitionProof {
+  ruleId: string;
+  approved: boolean;
+  conditions: Array<{ key: string; passed: boolean }>;
+}
+
 /**
  * Validates whether a state transition is permitted.
  * Explicitly guards against invalid skips (such as DRAFT -> CLOSED).
+ * Allows REGISTERED/TRIAGED -> CITIZEN_NOTIFIED ONLY for actor AI_SYSTEM with a stored, verified AUTO_RESOLVE_V1 proof.
  */
 export function validateStateTransition(
   fromStatus: string,
-  toStatus: string
+  toStatus: string,
+  options?: {
+    actorRole?: string;
+    autoResolveProof?: AutoResolveTransitionProof | null;
+  }
 ): { isValid: boolean; error?: string } {
   const from = fromStatus as ComplaintState;
   const to = toStatus as ComplaintState;
@@ -301,11 +312,41 @@ export function validateStateTransition(
     return { isValid: false, error: `Complaint is already in state '${from}'` };
   }
 
+  // AI_SYSTEM is strictly prohibited from ever transitioning a complaint to CLOSED
+  if (options?.actorRole === 'AI_SYSTEM' && to === 'CLOSED') {
+    return {
+      isValid: false,
+      error: 'Safety Guard: Actor AI_SYSTEM is strictly prohibited from setting CLOSED.',
+    };
+  }
+
   // Explicit check for DRAFT to CLOSED prohibition
   if (from === 'DRAFT' && to === 'CLOSED') {
     return {
       isValid: false,
       error: 'Direct transition from DRAFT to CLOSED is strictly prohibited. Complaints must be registered and verified.',
+    };
+  }
+
+  // Strictly gated AI_SYSTEM-only path for Safe Auto-Resolve (REGISTERED/TRIAGED -> CITIZEN_NOTIFIED)
+  if (
+    (from === 'REGISTERED' || from === 'TRIAGED') &&
+    to === 'CITIZEN_NOTIFIED' &&
+    options?.actorRole === 'AI_SYSTEM'
+  ) {
+    const proof = options.autoResolveProof;
+    const allConditionsPassed =
+      Boolean(proof?.approved) &&
+      proof?.ruleId === 'AUTO_RESOLVE_V1' &&
+      Array.isArray(proof.conditions) &&
+      proof.conditions.length >= 7 &&
+      proof.conditions.every((c) => c.passed === true);
+    if (allConditionsPassed) {
+      return { isValid: true };
+    }
+    return {
+      isValid: false,
+      error: 'AI_SYSTEM transition to CITIZEN_NOTIFIED rejected: valid AUTO_RESOLVE_V1 eligibility proof required.',
     };
   }
 

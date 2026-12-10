@@ -110,6 +110,7 @@ const D: Record<string, Tri> = {
   reopenedCountLabel: ['Reopened', 'पुन्हा उघडले', 'पुनः खोला गया'],
   timesSuffix: ['time(s)', 'वेळा', 'बार'],
   sensitiveReopenNote: ['Disputed sensitive grievances are automatically routed to Human Review.', 'संवेदनशील तक्रारींवरील आक्षेप स्वयंचलितपणे मानवी पुनरावलोकनाकडे पाठवले जातात.', 'संवेदनशील मामलों की आपत्तियाँ स्वतः मानव समीक्षा के लिए भेजी जाती हैं।'],
+  aiUnverifiedLabel: ['AI-generated, not verified', 'AI-निर्मित, अद्याप पडताळलेले नाही', 'AI-जनित, सत्यापित नहीं'],
   upvote: ['I face this too', 'मलाही ही अडचण आहे', 'मुझे भी यह समस्या है'],
   slaLeft: ['left', 'बाकी', 'बाकी'],
   slaOver: ['overdue', 'मुदत संपली', 'समय बीता'],

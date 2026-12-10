@@ -189,6 +189,7 @@ model Complaint {
   reopen_count             Int       @default(0)
   affected_population      String?
   ai_extracted_json        String?
+  auto_resolve_verdict_json String?
   sla_deadline             DateTime
   created_by               String?
   created_at               DateTime  @default(now())
