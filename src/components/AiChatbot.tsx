@@ -24,6 +24,15 @@ import {
   Check,
 } from 'lucide-react';
 
+interface AiProviderTelemetry {
+  provider_mode: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
+  is_mock: boolean;
+  model_used: string;
+  ai_failed?: boolean;
+  model_invalid?: boolean;
+  fallback_reason?: string;
+}
+
 interface StructuredDraft {
   category: string;
   subcategory: string;
@@ -40,6 +49,12 @@ interface StructuredDraft {
   missing_details: string[];
   raw_text: string;
   language: string;
+  provider_mode?: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
+  is_mock?: boolean;
+  model_used?: string;
+  ai_failed?: boolean;
+  model_invalid?: boolean;
+  fallback_reason?: string;
 }
 
 interface Message {
@@ -47,6 +62,7 @@ interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  aiMeta?: AiProviderTelemetry;
   structuredDraft?: StructuredDraft;
   confirmedTicket?: {
     id: string;
@@ -121,6 +137,9 @@ interface ChatLocaleCopy {
   submitErrorPrefix: string;
   fallbackVoiceSample: string;
   defaultAffectedPopulation: string;
+  liveProviderLabel: string;
+  mockProviderLabel: string;
+  humanReviewWarningLabel: string;
 }
 
 const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
@@ -205,6 +224,9 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     submitErrorPrefix: 'Submission error',
     fallbackVoiceSample: 'Garbage has not been collected from our lane for 3 days near Shivaji Nagar, Ward 1.',
     defaultAffectedPopulation: 'Ward residents',
+    liveProviderLabel: 'Live Gemini',
+    mockProviderLabel: 'MockAiProvider',
+    humanReviewWarningLabel: 'AI fallback active — flagged for human review',
   },
   mr: {
     langBadge: 'मराठी',
@@ -288,6 +310,9 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     fallbackVoiceSample:
       'आमच्या गल्लीमध्ये ३ दिवसांपासून कचरा साचला असून घंटागाडी आलेली नाही. प्रभाग क्र. १, शिवाजी नगर.',
     defaultAffectedPopulation: 'प्रभागातील नागरिक',
+    liveProviderLabel: 'लाइव्ह Gemini',
+    mockProviderLabel: 'MockAiProvider',
+    humanReviewWarningLabel: 'AI फॉलबॅक सक्रिय — मानवी पुनरावलोकनासाठी राखीव',
   },
   hi: {
     langBadge: 'हिंदी',
@@ -371,6 +396,9 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     fallbackVoiceSample:
       'हमारे मोहल्ले में पिछले तीन दिनों से कचरा नहीं उठाया गया है। वार्ड क्र. २, क्रांति चौक।',
     defaultAffectedPopulation: 'क्षेत्र के निवासी',
+    liveProviderLabel: 'लाइव Gemini',
+    mockProviderLabel: 'MockAiProvider',
+    humanReviewWarningLabel: 'AI फ़ॉलबैक सक्रिय — मानव समीक्षा के लिए चिह्नित',
   },
 };
 
@@ -536,6 +564,7 @@ export default function AiChatbot({
         role: 'assistant',
         content: data.reply,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        aiMeta: data.aiMeta,
         structuredDraft: data.structuredDraft,
         trackedComplaint: data.trackedComplaint,
         quickReplies: data.quickReplies,
@@ -723,11 +752,31 @@ export default function AiChatbot({
                     <>
                       <Bot className="w-3 h-3 text-brand" />
                       <span className="text-ink">{copy.senderAi}</span>
+                      {msg.aiMeta && (
+                        <span
+                          className={`ml-1 px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
+                            !msg.aiMeta.is_mock && !msg.aiMeta.ai_failed
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : msg.aiMeta.ai_failed || msg.aiMeta.model_invalid
+                              ? 'bg-red-50 text-red-700 border-red-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {!msg.aiMeta.is_mock ? copy.liveProviderLabel : copy.mockProviderLabel} · {msg.aiMeta.model_used}
+                        </span>
+                      )}
                     </>
                   )}
                 </span>
                 {msg.timestamp && <span>{msg.timestamp}</span>}
               </div>
+
+              {(msg.aiMeta?.ai_failed || msg.aiMeta?.model_invalid) && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[10.5px] text-red-800 font-medium">
+                  ⚠️ {copy.humanReviewWarningLabel}
+                  {msg.aiMeta.fallback_reason ? `: ${msg.aiMeta.fallback_reason}` : ''}
+                </div>
+              )}
 
               {/* Message Body */}
               <div className="whitespace-pre-wrap leading-relaxed text-[12.5px]">

@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const store = readGovStore();
     let expenditures = store.expenditures;
 
@@ -43,6 +46,9 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'COMPLAINT_APPROVE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
     const entry = {
@@ -64,6 +70,9 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'COMPLAINT_APPROVE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
     const idx = store.expenditures.findIndex((e) => String(e.id) === String(b.id));

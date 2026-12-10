@@ -123,7 +123,12 @@ async function runTask1Tests() {
     assert(aiIntakeSrc.includes('gemini-3.6-flash'), 'Source check: supported default gemini-3.6-flash present');
 
     tempCompileDir = compileLibToTemp();
-    const { getAiIntakeAdapter, RealAiProvider } = require(path.join(tempCompileDir, 'src/lib/services/ai-intake.js'));
+    const {
+      getAiIntakeAdapter,
+      RealAiProvider,
+      validateGeminiModelConfig,
+      getAiProviderStatus,
+    } = require(path.join(tempCompileDir, 'src/lib/services/ai-intake.js'));
     const { PolicyService } = require(path.join(tempCompileDir, 'src/lib/services/policy-service.js'));
     const { CaseOrchestrator } = require(path.join(tempCompileDir, 'src/lib/services/case-orchestrator.js'));
 
@@ -203,6 +208,49 @@ async function runTask1Tests() {
     const badJsonRes = await getAiIntakeAdapter().extractGrievance({ text: 'Water leak in Ward 3' });
     assert(badJsonRes.is_mock === true && badJsonRes.ai_failed === true, 'Malformed JSON from Gemini falls back safely with ai_failed=true');
 
+    // T2: Invalid / Retired GEMINI_MODEL must fail visibly (not silently) and route to HUMAN_REVIEW_REQUIRED
+    assert(
+      validateGeminiModelConfig('gemini-3.8-flash').valid === true &&
+        validateGeminiModelConfig('gemini-4-hydrogen').valid === true &&
+        validateGeminiModelConfig('gemini-2.0-flash').valid === false &&
+        validateGeminiModelConfig('invalid-unknown-model-999').valid === false,
+      'validateGeminiModelConfig accepts official Gemini models and rejects retired/unknown models'
+    );
+
+    process.env.GEMINI_API_KEY = 'AIzaSyFakeUnitTestKeyFormat123456';
+    process.env.GEMINI_MODEL = 'gemini-2.0-flash';
+    const retiredRes = await getAiIntakeAdapter().extractGrievance({ text: 'Water pipeline broken in Ward 4' });
+    const retiredPolicy = await PolicyService.evaluateFromMaster(retiredRes);
+    assert(
+      retiredRes.ai_failed === true &&
+        retiredRes.model_invalid === true &&
+        retiredRes.is_mock === true &&
+        (retiredRes.fallback_reason || '').includes('deprecated/retired') &&
+        retiredPolicy.suggested_initial_status === 'HUMAN_REVIEW_REQUIRED',
+      'Retired GEMINI_MODEL (gemini-2.0-flash) fails visibly and routes to HUMAN_REVIEW_REQUIRED'
+    );
+
+    process.env.GEMINI_MODEL = 'bogus-nonexistent-model';
+    const bogusRes = await getAiIntakeAdapter().extractGrievance({ text: 'Streetlight off in Ward 2' });
+    assert(
+      bogusRes.ai_failed === true &&
+        bogusRes.model_invalid === true &&
+        bogusRes.is_mock === true &&
+        (bogusRes.fallback_reason || '').includes('bogus-nonexistent-model'),
+      'Invalid GEMINI_MODEL fails visibly with explicit model error and fallback_reason'
+    );
+    delete process.env.GEMINI_MODEL;
+
+    const statusInfo = getAiProviderStatus();
+    assert(
+      statusInfo.configured_model === 'gemini-3.6-flash' &&
+        statusInfo.model_valid === true &&
+        Array.isArray(statusInfo.supported_models) &&
+        statusInfo.supported_models.includes('gemini-3.6-flash') &&
+        !JSON.stringify(statusInfo).includes('AIzaSyFake'),
+      'getAiProviderStatus reports active config and supported models without exposing secrets'
+    );
+
     // Incompatible key format -> fallback + ai_failed + HUMAN_REVIEW_REQUIRED
     process.env.GEMINI_API_KEY = 'gsk_incompatible_format_for_unit_test';
     const incompatRes = await getAiIntakeAdapter().extractGrievance({ text: 'Drainage blocked Ward 2' });
@@ -276,6 +324,16 @@ async function runTask1Tests() {
     assert(ready, 'Next.js server started cleanly on port 3098');
 
     if (ready) {
+      // Valid GET /api/ai/intake status telemetry (no secrets)
+      const intakeStatusApi = await httpRequest('http://127.0.0.1:3098/api/ai/intake');
+      assert(
+        intakeStatusApi.statusCode === 200 &&
+          Boolean(intakeStatusApi.json?.configured_model) &&
+          typeof intakeStatusApi.json?.model_valid === 'boolean' &&
+          Boolean(intakeStatusApi.json?.active_provider),
+        'GET /api/ai/intake exposes non-secret active_provider, configured_model, and model_valid'
+      );
+
       // Valid /api/ai/intake
       const intakeApi = await httpRequest(
         'http://127.0.0.1:3098/api/ai/intake',

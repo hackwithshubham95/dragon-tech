@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { getAuthenticatedUser, isStaffRole, requireStaff } from '@/lib/server-auth';
 
 export async function GET(
   req: NextRequest,
@@ -97,9 +97,31 @@ export async function GET(
       } else {
         return NextResponse.json(
           { error: 'Access restricted: Sensitive enforcement / vigilance case requiring authorized access.' },
-          { status: 403 }
+          { status: sessionUser ? 403 : 401 }
         );
       }
+    }
+
+    if (!sessionUser) {
+      const pii = complaint.citizen
+        ? SecurityGuard.maskPii({
+            name: complaint.citizen.name,
+            phone: complaint.citizen.phone,
+            email: complaint.citizen.email,
+          })
+        : null;
+      const masked = {
+        ...complaint,
+        citizen: complaint.citizen && pii
+          ? {
+              ...complaint.citizen,
+              name: pii.maskedName,
+              phone: pii.maskedPhone,
+              email: pii.maskedEmail,
+            }
+          : null,
+      };
+      return NextResponse.json({ complaint: masked });
     }
 
     return NextResponse.json({ complaint });
@@ -114,6 +136,9 @@ export async function PATCH(
   { params }: { params: { id: string } }
 ) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
+
     const { id } = params;
     const body = await req.json();
     const {
@@ -123,9 +148,12 @@ export async function PATCH(
       urgency,
       sensitive_flag,
       identity_protection_flag,
-      actor_id,
       notes,
     } = body;
+
+    if (!isStaffRole(auth.user.role)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
     const existing = await prisma.complaint.findFirst({
       where: { OR: [{ id }, { complaint_id: id }] },
@@ -154,7 +182,8 @@ export async function PATCH(
       data: {
         complaint_id: existing.id,
         event_type: 'METADATA_UPDATED',
-        actor_id: actor_id || null,
+        actor_id: auth.user.id,
+        actor_role: auth.user.role,
         description: `Complaint details updated: ${notes || Object.keys(updateData).join(', ')}`,
       },
     });

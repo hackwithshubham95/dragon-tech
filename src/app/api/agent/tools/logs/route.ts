@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { prisma } from '@/lib/prisma';
+import { requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const toolName = searchParams.get('toolName') || undefined;
     const status = searchParams.get('status') || undefined;

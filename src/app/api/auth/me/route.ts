@@ -1,16 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
-import { getAuthenticatedUser, setAuthCookies, ServerSessionUser } from '@/lib/server-auth';
+import {
+  getAuthenticatedUser,
+  isDemoMode,
+  setAuthCookies,
+  ServerSessionUser,
+} from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const demoMode = isDemoMode();
     const verifiedUser = getAuthenticatedUser(req);
     if (verifiedUser) {
-      return NextResponse.json({ user: verifiedUser });
+      return NextResponse.json({
+        authenticated: true,
+        user: verifiedUser,
+        demoMode,
+      });
     }
 
-    // Default unauthenticated arrival safely receives CITIZEN demo identity only (never staff/admin)
+    // Automatic citizen demo login is allowed ONLY when DEMO_MODE=true
+    if (!demoMode) {
+      return NextResponse.json({
+        authenticated: false,
+        user: null,
+        demoMode: false,
+      });
+    }
+
     const defaultUser = await prisma.user.findFirst({
       where: { role: 'CITIZEN' },
       include: { officer: true },
@@ -31,7 +49,11 @@ export async function GET(req: NextRequest) {
           role: 'CITIZEN',
         };
 
-    const res = NextResponse.json({ user: sessionUser });
+    const res = NextResponse.json({
+      authenticated: true,
+      user: sessionUser,
+      demoMode: true,
+    });
     setAuthCookies(res, sessionUser);
     return res;
   } catch (error: any) {

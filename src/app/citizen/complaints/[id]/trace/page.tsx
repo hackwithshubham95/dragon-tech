@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import CitizenShell from '@/components/CitizenShell';
 import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
+import { useAuth } from '@/context/AuthContext';
 import {
   Shield,
   FileText,
@@ -82,12 +83,14 @@ interface AuditPackage {
 export default function ComplaintTracePage() {
   const params = useParams();
   const router = useRouter();
+  const { user } = useAuth();
+  const isStaff = Boolean(user && user.role !== 'CITIZEN');
   const id = params?.id as string;
 
   const [auditPkg, setAuditPkg] = useState<AuditPackage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [viewMode, setViewMode] = useState<'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED'>('OFFICER');
+  const [viewMode, setViewMode] = useState<'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED'>('PUBLIC_MASKED');
   const [showJson, setShowJson] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -180,26 +183,30 @@ export default function ComplaintTracePage() {
 
         {/* View Mode Toggle Switcher */}
         <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-semibold">
-          <button
-            onClick={() => setViewMode('OFFICER')}
-            className={`px-3 py-1.5 rounded-lg transition ${
-              viewMode === 'OFFICER'
-                ? 'bg-white text-slate-900 shadow-xs font-bold'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Officer View
-          </button>
-          <button
-            onClick={() => setViewMode('ADMIN')}
-            className={`px-3 py-1.5 rounded-lg transition ${
-              viewMode === 'ADMIN'
-                ? 'bg-white text-slate-900 shadow-xs font-bold'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Admin Compliance
-          </button>
+          {isStaff && (
+            <>
+              <button
+                onClick={() => setViewMode('OFFICER')}
+                className={`px-3 py-1.5 rounded-lg transition ${
+                  viewMode === 'OFFICER'
+                    ? 'bg-white text-slate-900 shadow-xs font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Officer View
+              </button>
+              <button
+                onClick={() => setViewMode('ADMIN')}
+                className={`px-3 py-1.5 rounded-lg transition ${
+                  viewMode === 'ADMIN'
+                    ? 'bg-white text-slate-900 shadow-xs font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Admin Compliance
+              </button>
+            </>
+          )}
           <button
             onClick={() => setViewMode('PUBLIC_MASKED')}
             className={`px-3 py-1.5 rounded-lg transition flex items-center gap-1 ${

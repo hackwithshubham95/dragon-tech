@@ -24,7 +24,7 @@ const NAV = [
 
 export default function CitizenShell({ children }: { children: ReactNode }) {
   const { t, pick } = useI18n();
-  const { profile, signOut } = useAuth();
+  const { user, profile, signOut } = useAuth();
   const meta = useMeta();
   const pathname = usePathname() || '/';
   const [menu, setMenu] = useState(false);
@@ -86,37 +86,51 @@ export default function CitizenShell({ children }: { children: ReactNode }) {
                       <motion.div className="absolute right-0 mt-2 w-60 card p-2 z-20">
                         <div className="px-3 py-2">
                           <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{t('signedInAs')}</p>
-                          <p className="text-sm font-semibold truncate">{profile?.email}</p>
-                          <p className="text-[12px] text-muted">
-                            {t('ward')}: {meta.wardName(profile?.ward_id ?? null, pick)}
-                          </p>
+                          <p className="text-sm font-semibold truncate">{profile?.email || t('login')}</p>
+                          {user && (
+                            <p className="text-[12px] text-muted">
+                              {t('ward')}: {meta.wardName(profile?.ward_id ?? null, pick)}
+                            </p>
+                          )}
                         </div>
                         <div className="sm:hidden px-3 py-2">
                           <LanguageSwitcher />
                         </div>
-                        <Link
-                          href="/profile"
-                          onClick={() => setMenu(false)}
-                          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold hover:bg-brand-50 hover:text-brand"
-                        >
-                          <UserRound className="w-4 h-4" /> {t('navProfile')}
-                        </Link>
-                        <Link
-                          href="/login"
-                          onClick={() => setMenu(false)}
-                          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold hover:bg-brand-50 hover:text-brand"
-                        >
-                          <Shield className="w-4 h-4" /> {t('adminPortal')} / Switch Login
-                        </Link>
-                        <button
-                          onClick={() => {
-                            setMenu(false);
-                            void signOut();
-                          }}
-                          className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold text-danger hover:bg-danger-50"
-                        >
-                          <LogOut className="w-4 h-4" /> {t('logout')}
-                        </button>
+                        {user ? (
+                          <>
+                            <Link
+                              href="/profile"
+                              onClick={() => setMenu(false)}
+                              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold hover:bg-brand-50 hover:text-brand"
+                            >
+                              <UserRound className="w-4 h-4" /> {t('navProfile')}
+                            </Link>
+                            <Link
+                              href="/login"
+                              onClick={() => setMenu(false)}
+                              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold hover:bg-brand-50 hover:text-brand"
+                            >
+                              <Shield className="w-4 h-4" /> {t('adminPortal')}
+                            </Link>
+                            <button
+                              onClick={() => {
+                                setMenu(false);
+                                void signOut();
+                              }}
+                              className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold text-danger hover:bg-danger-50"
+                            >
+                              <LogOut className="w-4 h-4" /> {t('logout')}
+                            </button>
+                          </>
+                        ) : (
+                          <Link
+                            href="/login"
+                            onClick={() => setMenu(false)}
+                            className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold text-brand hover:bg-brand-50"
+                          >
+                            <Shield className="w-4 h-4" /> {t('login')}
+                          </Link>
+                        )}
                       </motion.div>
                     </>
                   )}

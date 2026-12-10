@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const grievanceId = searchParams.get('grievance_id');
     const status = searchParams.get('status');
@@ -50,17 +53,16 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'COMPLAINT_INSPECT');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id: String(b.grievance_id) }, { complaint_id: String(b.grievance_id) }] },
     });
     if (!complaint) return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
 
-    const officerUser = await prisma.user.findFirst({
-      where: {
-        OR: [{ name: { contains: b.engineer_name || '' } }, { role: 'FIELD_OFFICER' }],
-      },
-    });
+    const officerUser = await prisma.user.findUnique({ where: { id: auth.user.id } });
     if (!officerUser) return NextResponse.json({ error: 'Inspector user not found' }, { status: 400 });
 
     const created = await prisma.inspectionReport.create({

@@ -6,9 +6,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SlaRiskService } from '@/lib/services/sla-risk-service';
+import { requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const type = searchParams.get('type') || 'summary';
 

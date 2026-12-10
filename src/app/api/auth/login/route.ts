@@ -2,82 +2,162 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
 import { getDefaultDashboardPath, UserRole } from '@/lib/permissions';
-import { setAuthCookies, ServerSessionUser } from '@/lib/server-auth';
+import {
+  hashPassword,
+  isDemoMode,
+  matchConfiguredJudgeAccount,
+  setAuthCookies,
+  ServerSessionUser,
+  verifyPassword,
+} from '@/lib/server-auth';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { email, role, phone, identifier, password, signup, full_name } = body;
 
+    const demoEnabled = isDemoMode();
     const queryTarget = (identifier || email || phone || '').toString().trim();
+    const rawPassword = typeof password === 'string' ? password : '';
     let user: any = null;
+    let authMode = 'PASSWORD_SESSION';
 
-    if (signup && queryTarget) {
+    // 1. Citizen self-registration (always hashes password and forces CITIZEN role)
+    if (signup) {
+      if (!queryTarget || !queryTarget.includes('@')) {
+        return NextResponse.json({ error: 'Valid email is required for signup.' }, { status: 400 });
+      }
+      if (rawPassword.trim().length < 6) {
+        return NextResponse.json(
+          { error: 'Password must be at least 6 characters.' },
+          { status: 400 }
+        );
+      }
       const existing = await prisma.user.findFirst({ where: { email: queryTarget.toLowerCase() } });
       if (existing) {
-        return NextResponse.json({ error: 'Account already exists with this email' }, { status: 409 });
+        return NextResponse.json({ error: 'Account already exists with this email.' }, { status: 409 });
       }
       user = await prisma.user.create({
         data: {
           name: (full_name || queryTarget.split('@')[0] || 'Citizen').trim(),
           email: queryTarget.toLowerCase(),
           role: 'CITIZEN',
-          password_hash: password || 'demo1234',
+          password_hash: hashPassword(rawPassword.trim()),
         },
         include: { officer: true },
       });
+      authMode = 'HASHED_SIGNUP_SESSION';
     }
 
-    if (!user && queryTarget) {
-      user = await prisma.user.findFirst({
-        where: {
-          OR: [
-            { email: { equals: queryTarget } },
-            { phone: { equals: queryTarget } },
-            { email: { contains: queryTarget } },
-            { phone: { contains: queryTarget } },
-          ],
-        },
-        include: { officer: true },
-      });
-    }
-
-    if (!user && role) {
+    // 2. Role-only one-click switching: restricted strictly to DEMO_MODE=true
+    if (!user && role && !queryTarget) {
+      if (!demoEnabled) {
+        return NextResponse.json(
+          { error: 'One-click role switching is disabled unless DEMO_MODE=true.' },
+          { status: 403 }
+        );
+      }
       user = await prisma.user.findFirst({
         where: { role },
         include: { officer: true },
       });
+      if (!user) {
+        const fallback = DEMO_ACCOUNTS.find((a) => a.role === role);
+        if (fallback) user = fallback as any;
+      }
+      authMode = 'DEMO_ROLE_SWITCH';
     }
 
-    if (!user) {
-      const fallback = DEMO_ACCOUNTS.find(
-        (a) =>
-          (queryTarget &&
-            (a.email.toLowerCase() === queryTarget.toLowerCase() ||
-              (a.phone && a.phone.replace(/\s+/g, '').includes(queryTarget.replace(/\s+/g, ''))))) ||
-          (role && a.role === role)
-      );
-      if (fallback) {
-        user = fallback as any;
+    // 3. Judge / evaluator accounts configured strictly via environment variables
+    if (!user && queryTarget && rawPassword) {
+      const judge = matchConfiguredJudgeAccount(queryTarget, rawPassword);
+      if (judge) {
+        const existingJudge = await prisma.user.findUnique({
+          where: { email: judge.email },
+          include: { officer: true },
+        });
+        if (existingJudge) {
+          user = existingJudge;
+        } else {
+          user = await prisma.user.create({
+            data: {
+              name: judge.name,
+              email: judge.email,
+              phone: judge.phone || null,
+              role: judge.role,
+              password_hash: hashPassword(rawPassword),
+            },
+            include: { officer: true },
+          });
+        }
+        authMode = 'JUDGE_ENV_SESSION';
+      }
+    }
+
+    // 4. Database account credential authentication
+    if (!user && queryTarget) {
+      if (!rawPassword && !demoEnabled) {
+        return NextResponse.json(
+          { error: 'Email and password are required.' },
+          { status: 401 }
+        );
+      }
+
+      user = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { email: { equals: queryTarget.toLowerCase() } },
+            { email: { equals: queryTarget } },
+            { phone: { equals: queryTarget } },
+          ],
+        },
+        include: { officer: true },
+      });
+
+      if (!user && demoEnabled) {
+        const fallback = DEMO_ACCOUNTS.find(
+          (a) =>
+            a.email.toLowerCase() === queryTarget.toLowerCase() ||
+            (a.phone && a.phone.replace(/\s+/g, '').includes(queryTarget.replace(/\s+/g, '')))
+        );
+        if (fallback) user = fallback as any;
+      }
+
+      if (!user) {
+        return NextResponse.json(
+          { error: 'Invalid email/phone or password.' },
+          { status: 401 }
+        );
+      }
+
+      if (authMode === 'PASSWORD_SESSION') {
+        const isDemoPassword =
+          demoEnabled &&
+          ['demo123', 'demo1234', 'admin123'].includes(rawPassword.trim()) &&
+          (!user.password_hash ||
+            ['demo123', 'demo1234', 'admin123'].includes(user.password_hash) ||
+            verifyPassword(rawPassword.trim(), user.password_hash));
+
+        const isVerifiedHash = verifyPassword(rawPassword.trim(), user.password_hash, {
+          allowLegacyPlaintext: demoEnabled,
+        });
+
+        if (!isDemoPassword && !isVerifiedHash) {
+          return NextResponse.json(
+            {
+              error: demoEnabled
+                ? 'Invalid password. (Demo mode hint: demo123 or your account password)'
+                : 'Invalid email or password.',
+            },
+            { status: 401 }
+          );
+        }
       }
     }
 
     if (!user) {
       return NextResponse.json(
-        { error: 'Account not found. Please verify your Email, Mobile Number, or select a demo role.' },
-        { status: 404 }
-      );
-    }
-
-    if (
-      password &&
-      password.trim() !== 'demo123' &&
-      password.trim() !== 'demo1234' &&
-      password.trim() !== 'admin123' &&
-      user.password_hash !== password.trim()
-    ) {
-      return NextResponse.json(
-        { error: 'Invalid password. (Hint: demo password for all accounts is demo123 or demo1234)' },
+        { error: 'Authentication credentials are required.' },
         { status: 401 }
       );
     }
@@ -98,7 +178,8 @@ export async function POST(req: NextRequest) {
       success: true,
       user: sessionData,
       redirectUrl,
-      authMode: 'DEMO_SIGNED_SESSION',
+      authMode,
+      demoMode: demoEnabled,
     });
 
     setAuthCookies(response, sessionData);

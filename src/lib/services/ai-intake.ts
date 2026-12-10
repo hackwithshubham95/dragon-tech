@@ -1,8 +1,182 @@
 // JanSahayak AI - Intake Agent & Adapters
 // Extracts structured grievance data from text, voice transcript, language, and photo metadata.
-// Supports both a real AI provider (via environment variables) and a deterministic mock AI provider for local development.
+// Supports both a real AI provider (Google Gemini REST API) and deterministic MockAiProvider fallback.
 
 import { classifyCivicGrievance } from '@/lib/marathi-nlu';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+
+/**
+ * Official Google Gemini API supported models (verified against ai.google.dev/gemini-api/docs/models).
+ * Configurable via GEMINI_MODEL environment variable.
+ */
+export const OFFICIAL_GEMINI_MODELS: ReadonlySet<string> = new Set([
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.6-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash',
+  'gemini-3-pro',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+]);
+
+/**
+ * Retired / deprecated Gemini models that must fail visibly rather than silently.
+ */
+export const RETIRED_GEMINI_MODELS: ReadonlySet<string> = new Set([
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+]);
+
+export interface GeminiModelValidationResult {
+  valid: boolean;
+  status: 'VALID' | 'RETIRED' | 'INVALID';
+  model: string;
+  reason?: string;
+}
+
+export function validateGeminiModelConfig(rawModel?: string): GeminiModelValidationResult {
+  const envVal = rawModel !== undefined ? rawModel : process.env.GEMINI_MODEL;
+  const model = (envVal || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+
+  if (RETIRED_GEMINI_MODELS.has(model) || /^gemini-(1\.|2\.0|2\.5-flash)/i.test(model)) {
+    return {
+      valid: false,
+      status: 'RETIRED',
+      model,
+      reason: `Configured GEMINI_MODEL '${model}' is deprecated/retired on Google Gemini API. Switch to an active official model such as '${DEFAULT_GEMINI_MODEL}', 'gemini-3.8-flash', or 'gemini-4-hydrogen'.`,
+    };
+  }
+
+  if (!OFFICIAL_GEMINI_MODELS.has(model)) {
+    return {
+      valid: false,
+      status: 'INVALID',
+      model,
+      reason: `Configured GEMINI_MODEL '${model}' is not in Google's official supported Gemini model list (${Array.from(OFFICIAL_GEMINI_MODELS).slice(0, 5).join(', ')}, ...).`,
+    };
+  }
+
+  return {
+    valid: true,
+    status: 'VALID',
+    model,
+  };
+}
+
+const MODELS_LIST_CACHE_TTL_MS = 5 * 60_000;
+const globalForModelsCache = globalThis as unknown as {
+  __jansahayakGeminiModelsCache?: { models: string[]; expiresAt: number };
+};
+
+export async function verifyGeminiModelWithGoogleApi(
+  apiKey: string,
+  model: string
+): Promise<{ verified: boolean; source: 'GOOGLE_MODELS_API' | 'LOCAL_REGISTRY'; officialModels?: string[]; reason?: string }> {
+  const staticCheck = validateGeminiModelConfig(model);
+  if (!staticCheck.valid) {
+    return { verified: false, source: 'LOCAL_REGISTRY', reason: staticCheck.reason };
+  }
+
+  if (!apiKey || !apiKey.startsWith('AIza')) {
+    return { verified: true, source: 'LOCAL_REGISTRY' };
+  }
+
+  const now = Date.now();
+  const cached = globalForModelsCache.__jansahayakGeminiModelsCache;
+  if (cached && cached.expiresAt > now) {
+    const found = cached.models.includes(model) || cached.models.includes(`models/${model}`);
+    return found
+      ? { verified: true, source: 'GOOGLE_MODELS_API', officialModels: cached.models }
+      : {
+          verified: false,
+          source: 'GOOGLE_MODELS_API',
+          officialModels: cached.models,
+          reason: `Model '${model}' was not returned by Google's /v1beta/models endpoint.`,
+        };
+  }
+
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return {
+          verified: false,
+          source: 'GOOGLE_MODELS_API',
+          reason: `Google Models API returned HTTP ${res.status} while verifying '${model}'.`,
+        };
+      }
+      const data = await res.json();
+      const models: string[] = Array.isArray(data?.models)
+        ? data.models.map((m: any) => String(m?.name || '').replace(/^models\//, '')).filter(Boolean)
+        : [];
+      globalForModelsCache.__jansahayakGeminiModelsCache = {
+        models,
+        expiresAt: now + MODELS_LIST_CACHE_TTL_MS,
+      };
+      const found = models.includes(model);
+      return found
+        ? { verified: true, source: 'GOOGLE_MODELS_API', officialModels: models }
+        : {
+            verified: false,
+            source: 'GOOGLE_MODELS_API',
+            officialModels: models,
+            reason: `Configured GEMINI_MODEL '${model}' is missing from Google's live /v1beta/models list.`,
+          };
+    } finally {
+      clearTimeout(tid);
+    }
+  } catch (err: any) {
+    return {
+      verified: staticCheck.valid,
+      source: 'LOCAL_REGISTRY',
+      reason: `Could not reach Google Models API (${err?.message || 'network unavailable'}); verified against official static registry.`,
+    };
+  }
+}
+
+export function getAiProviderStatus() {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_PROVIDER_KEY || '').trim();
+  const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);
+  const hasKey = Boolean(apiKey && apiKey !== 'mock');
+  const keyValidFormat = hasKey && apiKey.startsWith('AIza');
+  const activeMode: 'GEMINI_LIVE' | 'MOCK_FALLBACK' =
+    keyValidFormat && modelValidation.valid ? 'GEMINI_LIVE' : 'MOCK_FALLBACK';
+
+  let statusReason: string | null = null;
+  if (!modelValidation.valid) {
+    statusReason = modelValidation.reason || 'Invalid GEMINI_MODEL configured.';
+  } else if (hasKey && !keyValidFormat) {
+    statusReason = 'Configured GEMINI_API_KEY does not match Google Gemini key format (AIza...).';
+  } else if (!hasKey) {
+    statusReason = 'Mock mode active (no live GEMINI_API_KEY configured).';
+  }
+
+  return {
+    provider_mode: activeMode,
+    is_mock: activeMode === 'MOCK_FALLBACK',
+    configured_model: modelValidation.model,
+    model_valid: modelValidation.valid,
+    model_status: modelValidation.status,
+    key_configured: hasKey,
+    key_valid_format: keyValidFormat,
+    active_provider: activeMode === 'GEMINI_LIVE' ? 'RealAiProvider (Google Gemini)' : 'MockAiProvider (Deterministic Fallback)',
+    status_reason: statusReason,
+    supported_models: Array.from(OFFICIAL_GEMINI_MODELS),
+  };
+}
 
 export interface IntakeInput {
   text: string;
@@ -36,11 +210,22 @@ export interface AiIntakeResult {
   is_mock: boolean;
   model_used: string;
   ai_failed: boolean;
+  model_invalid?: boolean;
   fallback_reason?: string;
 }
 
 export interface AiIntakeAdapter {
   extractGrievance(input: IntakeInput): Promise<AiIntakeResult>;
+}
+
+function logAiProviderOutcome(result: AiIntakeResult) {
+  const prefix = result.ai_failed || result.model_invalid ? '[AI_PROVIDER_WARN]' : '[AI_PROVIDER]';
+  const msg = `${prefix} provider=${result.provider_mode} is_mock=${result.is_mock} model=${result.model_used} confidence=${result.confidence} ai_failed=${result.ai_failed}${result.model_invalid ? ' model_invalid=true' : ''}${result.fallback_reason ? ` reason="${result.fallback_reason}"` : ''}`;
+  if (result.ai_failed || result.model_invalid) {
+    console.warn(msg);
+  } else {
+    console.info(msg);
+  }
 }
 
 /**
@@ -73,7 +258,6 @@ export class MockAiProvider implements AiIntakeAdapter {
         ? input.language
         : detectedLang;
 
-    // Missing Details Detection (Never invent missing information)
     const missingDetails: string[] = [];
     const clarificationQuestions: string[] = [];
 
@@ -128,17 +312,15 @@ export class MockAiProvider implements AiIntakeAdapter {
       );
     }
 
-    // Confidence Scoring (explicitly lowered if no recognizable civic symptom was matched)
     let confidence = matchedCivicKeyword ? 0.92 : 0.62;
     if (raw.length < 25) confidence -= 0.25;
     if (missingDetails.length > 1) confidence -= 0.12;
     if (/illegal|bribe|encroachment|अतिक्रमण|लाच/i.test(raw)) confidence -= 0.05;
     confidence = Math.max(0.45, Math.min(0.98, parseFloat(confidence.toFixed(2))));
 
-    // Clean description
     const description = raw.length > 0 ? raw : `Grievance regarding ${category} at ${locationText}`;
 
-    return {
+    const result: AiIntakeResult = {
       category,
       subcategory,
       description,
@@ -157,7 +339,9 @@ export class MockAiProvider implements AiIntakeAdapter {
       is_mock: true,
       model_used: 'mock-deterministic-v1',
       ai_failed: false,
+      model_invalid: false,
     };
+    return result;
   }
 }
 
@@ -208,8 +392,8 @@ function normalizeDeptCode(rawCode: unknown): AiIntakeResult['suggested_departme
 }
 
 /**
- * Real AI Provider using Gemini or OpenAI format when API key is provided in environment variables.
- * Gracefully falls back to MockAiProvider if unavailable or error occurs.
+ * Real AI Provider using Google Gemini API when valid API key & official model ID are configured.
+ * Fails visibly (never silently) on invalid model or API failure and routes to HUMAN_REVIEW_REQUIRED.
  */
 export class RealAiProvider implements AiIntakeAdapter {
   private apiKey: string;
@@ -223,15 +407,38 @@ export class RealAiProvider implements AiIntakeAdapter {
   async extractGrievance(input: IntakeInput): Promise<AiIntakeResult> {
     const raw = (input.voiceTranscript || input.text || '').trim();
     if (!raw) {
-      return await this.mockFallback.extractGrievance(input);
+      const emptyRes = await this.mockFallback.extractGrievance(input);
+      logAiProviderOutcome(emptyRes);
+      return emptyRes;
     }
 
-    const model = (process.env.GEMINI_MODEL || 'gemini-3.6-flash').trim() || 'gemini-3.6-flash';
-    const explicitLang = input.language === 'en' || input.language === 'mr' || input.language === 'hi' ? input.language : null;
+    const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);
+    const model = modelValidation.model;
+
+    if (!modelValidation.valid) {
+      console.error(`[AI PROVIDER ERROR] ${modelValidation.reason}`);
+      const fallback = await this.mockFallback.extractGrievance(input);
+      const invalidModelRes: AiIntakeResult = {
+        ...fallback,
+        provider_mode: 'MOCK_FALLBACK',
+        is_mock: true,
+        model_used: `mock-deterministic-v1 (invalid GEMINI_MODEL: ${model})`,
+        ai_failed: true,
+        model_invalid: true,
+        fallback_reason: modelValidation.reason,
+      };
+      logAiProviderOutcome(invalidModelRes);
+      return invalidModelRes;
+    }
+
+    const explicitLang =
+      input.language === 'en' || input.language === 'mr' || input.language === 'hi' ? input.language : null;
     const cacheKey = `${model}::${raw.toLowerCase()}::${(input.location || '').trim().toLowerCase()}::${explicitLang || 'auto'}::${input.strictLanguage ? 'strict' : 'flex'}::${input.photoMetadata?.hasPhoto ? '1' : '0'}`;
     const cached = intakeLiveCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { ...cached.result };
+      const hit = { ...cached.result };
+      logAiProviderOutcome(hit);
+      return hit;
     }
 
     const targetLangLabel =
@@ -270,8 +477,9 @@ Preferred Response Language: "${explicitLang || 'auto'}"${input.strictLanguage ?
 Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
       let fallbackReason = 'Gemini response was empty or invalid.';
+      let modelInvalidFromApi = false;
 
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${this.apiKey}`;
       try {
@@ -321,44 +529,53 @@ Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
               is_mock: false,
               model_used: model,
               ai_failed: false,
+              model_invalid: false,
             };
             if (intakeLiveCache.size >= INTAKE_CACHE_MAX_SIZE) {
               const firstKey = intakeLiveCache.keys().next().value;
               if (firstKey) intakeLiveCache.delete(firstKey);
             }
             intakeLiveCache.set(cacheKey, { result: liveResult, expiresAt: Date.now() + INTAKE_CACHE_TTL_MS });
+            logAiProviderOutcome(liveResult);
             return { ...liveResult };
           }
           fallbackReason = `Gemini model '${model}' returned an empty candidate payload.`;
         } else {
-          fallbackReason = `Gemini API (${model}) returned HTTP ${response.status}.`;
+          modelInvalidFromApi = response.status === 404 || response.status === 400;
+          fallbackReason = `Gemini API (${model}) returned HTTP ${response.status}${modelInvalidFromApi ? ' — verify configured GEMINI_MODEL against official Google models.' : '.'}`;
         }
-        console.warn(`${fallbackReason} Using deterministic fallback.`);
+        console.error(`[AI PROVIDER ERROR] ${fallbackReason} Using deterministic MockAiProvider fallback.`);
       } finally {
         clearTimeout(timeoutId);
       }
 
       const fallback = await this.mockFallback.extractGrievance(input);
-      return {
+      const errRes: AiIntakeResult = {
         ...fallback,
         provider_mode: 'MOCK_FALLBACK',
         is_mock: true,
         model_used: `mock-deterministic-v1 (fallback from ${model})`,
         ai_failed: true,
+        model_invalid: modelInvalidFromApi,
         fallback_reason: fallbackReason,
       };
+      logAiProviderOutcome(errRes);
+      return errRes;
     } catch (err: any) {
       const reason = `Live Gemini call failed or timed out: ${err?.message || 'unknown error'}`;
-      console.warn(reason, 'Using deterministic fallback.');
+      console.error(`[AI PROVIDER ERROR] ${reason} Using deterministic MockAiProvider fallback.`);
       const fallback = await this.mockFallback.extractGrievance(input);
-      return {
+      const catchRes: AiIntakeResult = {
         ...fallback,
         provider_mode: 'MOCK_FALLBACK',
         is_mock: true,
         model_used: 'mock-deterministic-v1 (error fallback)',
         ai_failed: true,
+        model_invalid: false,
         fallback_reason: reason,
       };
+      logAiProviderOutcome(catchRes);
+      return catchRes;
     }
   }
 }
@@ -367,11 +584,31 @@ let warnedIncompatibleKey = false;
 
 /**
  * Factory to retrieve the active AI Intake Adapter based on environment configuration.
- * Validates Google Gemini key format ('AIza...') before instantiating RealAiProvider
- * so incompatible keys (e.g. Groq 'gsk_...') fail fast to MockAiProvider cleanly
- * and flag the case for human review.
+ * Validates configured GEMINI_MODEL and Google Gemini key format ('AIza...') visibly.
  */
 export function getAiIntakeAdapter(): AiIntakeAdapter {
+  const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);
+  if (!modelValidation.valid) {
+    console.error(`[AI PROVIDER ERROR] ${modelValidation.reason}`);
+    const fallbackMock = new MockAiProvider();
+    return {
+      async extractGrievance(input: IntakeInput): Promise<AiIntakeResult> {
+        const res = await fallbackMock.extractGrievance(input);
+        const invalidRes: AiIntakeResult = {
+          ...res,
+          provider_mode: 'MOCK_FALLBACK',
+          is_mock: true,
+          model_used: `mock-deterministic-v1 (invalid GEMINI_MODEL: ${modelValidation.model})`,
+          ai_failed: true,
+          model_invalid: true,
+          fallback_reason: modelValidation.reason,
+        };
+        logAiProviderOutcome(invalidRes);
+        return invalidRes;
+      },
+    };
+  }
+
   const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_PROVIDER_KEY || '').trim();
   if (apiKey && apiKey !== 'mock') {
     if (apiKey.startsWith('AIza')) {
@@ -387,16 +624,28 @@ export function getAiIntakeAdapter(): AiIntakeAdapter {
     return {
       async extractGrievance(input: IntakeInput): Promise<AiIntakeResult> {
         const res = await fallbackMock.extractGrievance(input);
-        return {
+        const incompatRes: AiIntakeResult = {
           ...res,
           provider_mode: 'MOCK_FALLBACK',
           is_mock: true,
           model_used: 'mock-deterministic-v1',
           ai_failed: true,
-          fallback_reason: 'Configured GEMINI_API_KEY is incompatible with Google Gemini API; routed via Mock AI & flagged for human review.',
+          model_invalid: false,
+          fallback_reason:
+            'Configured GEMINI_API_KEY is incompatible with Google Gemini API; routed via Mock AI & flagged for human review.',
         };
+        logAiProviderOutcome(incompatRes);
+        return incompatRes;
       },
     };
   }
-  return new MockAiProvider();
+
+  const offlineMock = new MockAiProvider();
+  return {
+    async extractGrievance(input: IntakeInput): Promise<AiIntakeResult> {
+      const res = await offlineMock.extractGrievance(input);
+      logAiProviderOutcome(res);
+      return res;
+    },
+  };
 }

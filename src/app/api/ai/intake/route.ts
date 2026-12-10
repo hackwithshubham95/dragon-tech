@@ -1,10 +1,33 @@
 // JanSahayak AI - AI Intake Endpoint
-// Accepts text, voice transcript, language, location, photo metadata.
-// Returns structured JSON extraction, missing details, policy evaluation,
-// RAG historical precedents, and duplicate analysis for citizen confirmation.
+// GET: Exposes non-secret provider & configured Gemini model status (and optional live /v1beta/models verification).
+// POST: Accepts text, voice transcript, language, location, photo metadata.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
+import { getAiProviderStatus, verifyGeminiModelWithGoogleApi } from '@/lib/services/ai-intake';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(req: NextRequest) {
+  try {
+    const status = getAiProviderStatus();
+    const verifyLive = new URL(req.url).searchParams.get('verifyLive') === 'true';
+    let liveVerification: any = null;
+
+    if (verifyLive && status.key_valid_format) {
+      const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_PROVIDER_KEY || '').trim();
+      liveVerification = await verifyGeminiModelWithGoogleApi(apiKey, status.configured_model);
+    }
+
+    return NextResponse.json({
+      success: true,
+      ...status,
+      ...(liveVerification ? { live_model_verification: liveVerification } : {}),
+    });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message || 'Failed to read AI status' }, { status: 500 });
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {

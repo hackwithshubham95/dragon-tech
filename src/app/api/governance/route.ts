@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = requireStaff(req);
+  if ('response' in auth) return auth.response;
+
   const store = readGovStore();
   return NextResponse.json({
     settings: store.ai_settings,
@@ -14,6 +18,9 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'CONFIG_MANAGE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
 
@@ -53,6 +60,9 @@ export async function PUT(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'CONFIG_MANAGE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
 
@@ -91,6 +101,9 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'CONFIG_MANAGE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
     if (b.kind === 'keyword') {

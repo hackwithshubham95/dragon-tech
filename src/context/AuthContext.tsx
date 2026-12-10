@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { UserSession, DEMO_ACCOUNTS } from '@/lib/auth';
+import { UserSession } from '@/lib/auth';
 import { mapRoleToDesignation } from '@/lib/roles';
 import type { Profile } from '@/lib/ui-api';
 
@@ -9,6 +9,7 @@ interface AuthContextType {
   user: UserSession | null;
   profile: Profile | null;
   loading: boolean;
+  demoMode: boolean;
   isAdmin: boolean;
   designation: string;
   login: (credentials: {
@@ -32,6 +33,7 @@ const AuthContext = createContext<AuthContextType>({
   user: null,
   profile: null,
   loading: true,
+  demoMode: false,
   isAdmin: false,
   designation: 'citizen',
   login: async () => ({ success: false, error: 'Not initialized' }),
@@ -63,6 +65,7 @@ function toProfile(u: UserSession | null): Profile | null {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserSession | null>(null);
   const [loading, setLoading] = useState(true);
+  const [demoMode, setDemoMode] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
   const fetchSession = useCallback(async () => {
@@ -70,12 +73,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch('/api/auth/me');
       if (res.ok) {
         const data = await res.json();
-        setUser(data.user);
+        setDemoMode(Boolean(data.demoMode));
+        setUser(data.user || null);
       } else {
-        setUser(DEMO_ACCOUNTS[0]);
+        setDemoMode(false);
+        setUser(null);
       }
     } catch {
-      setUser(DEMO_ACCOUNTS[0]);
+      setDemoMode(false);
+      setUser(null);
     } finally {
       setLoading(false);
     }
@@ -134,6 +140,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const switchRole = async (targetRole: string) => {
+    if (!demoMode) return;
     setLoading(true);
     try {
       const res = await fetch('/api/auth/login', {
@@ -153,7 +160,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
-    await switchRole('CITIZEN');
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {}
+    setUser(null);
     if (typeof window !== 'undefined') {
       window.location.href = '/login';
     }
@@ -171,6 +181,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         loading,
+        demoMode,
         isAdmin: profile?.role === 'admin',
         designation: profile?.designation || 'citizen',
         login,

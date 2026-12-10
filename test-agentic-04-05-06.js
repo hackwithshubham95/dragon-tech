@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const Module = require('module');
 const { execFileSync, spawn } = require('child_process');
 const http = require('http');
@@ -715,18 +716,30 @@ async function run() {
 
     // Boot server briefly to verify HTTP APIs (Duplicate API, SLA Monitor API, Agentic Tools API, Human Approval/Resolution/Closure)
     console.log('\n--- PART E: LIVE HTTP API & WORKFLOW VERIFICATION ---');
-    const isWindows = process.platform === 'win32';
+    const seniorPass = crypto.randomBytes(16).toString('hex');
+    const fieldPass = crypto.randomBytes(16).toString('hex');
     serverChild = spawn(
       process.execPath,
       [path.join(__dirname, 'node_modules/next/dist/bin/next'), 'dev', '-p', '3099'],
-      { env: { ...process.env, PORT: '3099' }, stdio: 'pipe' }
+      {
+        env: {
+          ...process.env,
+          PORT: '3099',
+          DEMO_MODE: 'false',
+          JUDGE_SENIOR_EMAIL: 'senior@jansahayak.gov.in',
+          JUDGE_SENIOR_PASSWORD: seniorPass,
+          JUDGE_FIELD_EMAIL: 'field.swm@jansahayak.gov.in',
+          JUDGE_FIELD_PASSWORD: fieldPass,
+        },
+        stdio: 'pipe',
+      }
     );
 
     let ready = false;
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 1200));
       try {
-        const ping = await httpRequest('http://127.0.0.1:3099/api/admin/metrics');
+        const ping = await httpRequest('http://127.0.0.1:3099/api/departments');
         if (ping.statusCode === 200) {
           ready = true;
           break;
@@ -736,11 +749,11 @@ async function run() {
     assert(ready, 'HTTP-0: Next.js dev server ready on port 3099');
 
     if (ready) {
-      // Login as Senior Officer to get signed session cookie
+      // Login as Senior Officer via configured credentials to get signed session cookie
       const loginRes = await httpRequest(
         'http://127.0.0.1:3099/api/auth/login',
         { method: 'POST', headers: { 'Content-Type': 'application/json' } },
-        { role: 'SENIOR_OFFICER' }
+        { email: 'senior@jansahayak.gov.in', password: seniorPass }
       );
       const cookies = (loginRes.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
       assert(loginRes.statusCode === 200 && cookies.includes('jansahayak_session='), 'HTTP-1: Signed HttpOnly session issued for SENIOR_OFFICER');
@@ -763,7 +776,7 @@ async function run() {
       const fieldLogin = await httpRequest(
         'http://127.0.0.1:3099/api/auth/login',
         { method: 'POST', headers: { 'Content-Type': 'application/json' } },
-        { role: 'FIELD_OFFICER' }
+        { email: 'field.swm@jansahayak.gov.in', password: fieldPass }
       );
       const fieldCookies = (fieldLogin.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
 
@@ -796,13 +809,14 @@ async function run() {
       );
       assert(seniorClose.statusCode === 200 && seniorClose.json?.complaint?.status === 'CLOSED', 'HTTP-5: Authorized closure reached CLOSED');
 
-      // Check Duplicate, SLA Risks & Agentic Tools GET endpoints
-      const [dupGet, slaGet, toolsGet] = await Promise.all([
+      // Check Duplicate, SLA Risks & Agentic Tools GET endpoints (unauthenticated denied 401; authenticated staff returns 200)
+      const [unauthDup, dupGet, slaGet, toolsGet] = await Promise.all([
         httpRequest('http://127.0.0.1:3099/api/duplicates'),
-        httpRequest('http://127.0.0.1:3099/api/sla-risks'),
-        httpRequest('http://127.0.0.1:3099/api/agent/tools/logs'),
+        httpRequest('http://127.0.0.1:3099/api/duplicates', { headers: { Cookie: cookies } }),
+        httpRequest('http://127.0.0.1:3099/api/sla-risks', { headers: { Cookie: cookies } }),
+        httpRequest('http://127.0.0.1:3099/api/agent/tools/logs', { headers: { Cookie: cookies } }),
       ]);
-      assert(dupGet.statusCode === 200 && dupGet.json?.summary?.total_root_incidents >= 1, 'HTTP-6: /api/duplicates returns real root incidents');
+      assert(unauthDup.statusCode === 401 && dupGet.statusCode === 200 && dupGet.json?.summary?.total_root_incidents >= 1, 'HTTP-6: /api/duplicates blocks unauth (401) and returns real root incidents for staff');
       assert(slaGet.statusCode === 200 && slaGet.json?.historical_sla?.total_records === 800, 'HTTP-7: /api/sla-risks returns bottlenecks & 800-record history');
       assert(toolsGet.statusCode === 200 && toolsGet.json?.logs?.length >= 1, 'HTTP-8: /api/agent/tools/logs returns persistent SQLite logs');
     }

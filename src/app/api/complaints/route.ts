@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
 import {
   resolveValidCitizenId,
   resolveValidDepartment,
@@ -43,11 +43,20 @@ export async function GET(req: NextRequest) {
 
     // Citizens can strictly only see their own complaints; unauthenticated public callers cannot read sensitive cases
     if (sessionUser?.role === 'CITIZEN') {
+      if (citizen_id && citizen_id !== sessionUser.id) {
+        return NextResponse.json(
+          { error: 'Forbidden: Citizens can view only their own complaints.' },
+          { status: 403 }
+        );
+      }
       where.citizen_id = sessionUser.id;
     } else if (!sessionUser) {
       where.sensitive_flag = false;
       if (citizen_id) {
-        where.citizen_id = citizen_id;
+        return NextResponse.json(
+          { error: 'Authentication required to filter by citizen_id.' },
+          { status: 401 }
+        );
       }
     } else if (citizen_id) {
       where.citizen_id = citizen_id;
@@ -92,7 +101,27 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
-    return NextResponse.json({ complaints, total: complaints.length });
+    const sanitizedComplaints = !sessionUser
+      ? complaints.map((c) => {
+          if (!c.citizen) return c;
+          const pii = SecurityGuard.maskPii({
+            name: c.citizen.name,
+            phone: c.citizen.phone,
+            email: c.citizen.email,
+          });
+          return {
+            ...c,
+            citizen: {
+              ...c.citizen,
+              name: pii.maskedName,
+              phone: pii.maskedPhone,
+              email: pii.maskedEmail,
+            },
+          };
+        })
+      : complaints;
+
+    return NextResponse.json({ complaints: sanitizedComplaints, total: sanitizedComplaints.length });
   } catch (error: any) {
     console.error('Error fetching complaints:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -101,6 +130,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireAuth(req);
+    if ('response' in auth) return auth.response;
+
     const body = await req.json();
     const {
       citizen_id,
@@ -121,6 +153,13 @@ export async function POST(req: NextRequest) {
       is_draft = false,
       evidence_url,
     } = body;
+
+    if (auth.user.role === 'CITIZEN' && citizen_id && citizen_id !== auth.user.id) {
+      return NextResponse.json(
+        { error: 'Forbidden: Citizens cannot create complaints under another user ID.' },
+        { status: 403 }
+      );
+    }
 
     if (!original_text || !category || !description || !location || !department_id) {
       return NextResponse.json(
@@ -143,7 +182,10 @@ export async function POST(req: NextRequest) {
     }
 
     // Validate all foreign keys against existing DB records
-    const citizenResolved = await resolveValidCitizenId(citizen_id, getAuthenticatedUser(req));
+    const citizenResolved = await resolveValidCitizenId(
+      isStaffRole(auth.user.role) ? citizen_id : auth.user.id,
+      auth.user
+    );
     if ('error' in citizenResolved) {
       return NextResponse.json({ error: citizenResolved.error }, { status: 400 });
     }

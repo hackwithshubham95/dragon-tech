@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { apiGet } from '@/lib/ui-api';
+import { useAuth } from '@/context/AuthContext';
 
 export interface SlaRule {
   id: string;
@@ -84,6 +85,7 @@ interface Ctx {
 const GovContext = createContext<Ctx>({} as Ctx);
 
 export function GovProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   const [maskPII, setMaskState] = useState<boolean>(false);
   const [slaRules, setSlaRules] = useState<SlaRule[]>([]);
   const [tiers, setTiers] = useState<EscalationTier[]>([]);
@@ -119,6 +121,10 @@ export function GovProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!user || user.role === 'CITIZEN') {
+      setLoading(false);
+      return;
+    }
     let active = true;
     Promise.all([reloadCharter(), reloadGovernance()])
       .catch(() => undefined)
@@ -126,7 +132,7 @@ export function GovProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [reloadCharter, reloadGovernance]);
+  }, [user, reloadCharter, reloadGovernance]);
 
   const value = useMemo<Ctx>(
     () => ({ maskPII, setMaskPII, slaRules, tiers, holidays, ai, docs, keywords, loading, reloadCharter, reloadGovernance }),

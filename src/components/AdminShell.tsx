@@ -54,14 +54,15 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
 };
 
 export default function AdminShell({ children }: { children: ReactNode }) {
-  const { profile, designation, signOut } = useAuth();
+  const { user, loading: authLoading, profile, designation, signOut } = useAuth();
   const { maskPII, setMaskPII } = useGov();
-  const { lang } = useI18n();
+  const { t, lang } = useI18n();
   const pathname = usePathname() || '/admin';
   const [open, setOpen] = useState(false);
   const [newAccount, setNewAccount] = useState(false);
 
-  const effectiveDesignation = designation === 'citizen' ? 'admin' : designation;
+  const isAuthorizedOfficial = Boolean(user && user.role !== 'CITIZEN');
+  const effectiveDesignation = designation === 'citizen' ? 'clerk' : designation;
   const role = canonicalRole(effectiveDesignation);
   const readOnly = isReadOnly(effectiveDesignation);
   const canProvision = !readOnly && allowedModules(effectiveDesignation).includes('staff');
@@ -236,7 +237,23 @@ export default function AdminShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-6 py-5 sm:py-6">{children}</main>
+        <main className="flex-1 px-4 sm:px-6 py-5 sm:py-6">
+          {!authLoading && !isAuthorizedOfficial ? (
+            <div className="max-w-lg mx-auto mt-12 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+              <ShieldCheck className="w-10 h-10 text-orange-600 mx-auto mb-3" />
+              <h2 className="text-lg font-bold text-slate-900">{t('adminPortal')}</h2>
+              <p className="text-sm text-slate-600 mt-1.5">{user?.role === 'CITIZEN' ? t('notOfficial') : t('adminPortalDesc')}</p>
+              <Link
+                href="/login"
+                className="inline-flex items-center justify-center mt-5 px-5 py-2.5 rounded-xl bg-[#0F172A] text-white text-sm font-semibold hover:bg-slate-800 transition"
+              >
+                {t('login')}
+              </Link>
+            </div>
+          ) : (
+            children
+          )}
+        </main>
       </div>
 
       <AdminAccountForm

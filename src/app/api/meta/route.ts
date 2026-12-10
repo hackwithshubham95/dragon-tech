@@ -1,7 +1,8 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { readGovStore } from '@/lib/gov-store';
 import { mapRoleToDesignation } from '@/lib/roles';
+import { getAuthenticatedUser, isStaffRole } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,8 +23,10 @@ const DEPT_MR: Record<string, { mr: string; hi: string; sla: number; tone: strin
   ELE: { mr: 'विद्युत व पथदिवे विभाग', hi: 'विद्युत एवं स्ट्रीटलाइट विभाग', sla: 12, tone: 'amber' },
 };
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const sessionUser = getAuthenticatedUser(req);
+    const staffAuthorized = isStaffRole(sessionUser?.role);
     const [zones, departments, users, activeCounts] = await Promise.all([
       prisma.departmentZone.findMany({ orderBy: { zone_code: 'asc' } }),
       prisma.department.findMany({ where: { is_active: true }, orderBy: { code: 'asc' } }),
@@ -63,18 +66,20 @@ export async function GET() {
       tone: DEPT_MR[d.code]?.tone || 'slate',
     }));
 
-    const staff = users.map((u) => ({
-      id: u.id,
-      name_en: u.name,
-      name_mr: u.name,
-      designation: mapRoleToDesignation(u.role),
-      department_id: u.department_id || null,
-      ward_id: wards[0]?.id || null,
-      phone: u.phone || '',
-      email: u.email,
-      active_cases: u.officer?.id ? countByOfficer.get(u.officer.id) || 0 : 0,
-      officer_id: u.officer?.id || null,
-    }));
+    const staff = staffAuthorized
+      ? users.map((u) => ({
+          id: u.id,
+          name_en: u.name,
+          name_mr: u.name,
+          designation: mapRoleToDesignation(u.role),
+          department_id: u.department_id || null,
+          ward_id: wards[0]?.id || null,
+          phone: u.phone || '',
+          email: u.email,
+          active_cases: u.officer?.id ? countByOfficer.get(u.officer.id) || 0 : 0,
+          officer_id: u.officer?.id || null,
+        }))
+      : [];
 
     return NextResponse.json({
       wards,

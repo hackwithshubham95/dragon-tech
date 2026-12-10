@@ -682,12 +682,23 @@ export async function POST(req: NextRequest) {
     }
 
     if (intake.is_mock) {
+      const failNote =
+        intake.ai_failed && intake.fallback_reason
+          ? ` (${intake.fallback_reason})`
+          : '';
       botReply +=
         effectiveLanguage === 'en'
-          ? `\n\n🤖 *AI Engine Notice:* Answered via deterministic Mock AI fallback (\`${intake.model_used}\`).${policy.mandatory_human_review ? ' Queued for mandatory desk human review.' : ''}`
+          ? `\n\n🤖 *AI Engine Notice:* Answered via deterministic MockAiProvider (\`${intake.model_used}\`).${failNote}${policy.mandatory_human_review ? ' Queued for mandatory desk human review.' : ''}`
           : effectiveLanguage === 'hi'
-          ? `\n\n🤖 *AI इंजन सूचना:* यह विश्लेषण Mock AI फ़ॉलबैक (\`${intake.model_used}\`) द्वारा किया गया है।${policy.mandatory_human_review ? ' मानव समीक्षा कतार (Human Review) में भेजा जाएगा।' : ''}`
-          : `\n\n🤖 *AI इंजिन सूचना:* हे विश्लेषण Master Marathi Mock AI (\`${intake.model_used}\`) द्वारे केले गेले आहे.${policy.mandatory_human_review ? ' मानवी पुनरावलोकनासाठी (Human Review) पाठवले जाईल.' : ''}`;
+          ? `\n\n🤖 *AI इंजन सूचना:* यह विश्लेषण MockAiProvider (\`${intake.model_used}\`) द्वारा किया गया है।${failNote}${policy.mandatory_human_review ? ' मानव समीक्षा कतार (Human Review) में भेजा जाएगा।' : ''}`
+          : `\n\n🤖 *AI इंजिन सूचना:* हे विश्लेषण MockAiProvider (\`${intake.model_used}\`) द्वारे केले गेले आहे.${failNote}${policy.mandatory_human_review ? ' मानवी पुनरावलोकनासाठी (Human Review) पाठवले जाईल.' : ''}`;
+    } else {
+      botReply +=
+        effectiveLanguage === 'en'
+          ? `\n\n✨ *AI Engine Notice:* Answered via Live Gemini (\`${intake.model_used}\`).`
+          : effectiveLanguage === 'hi'
+          ? `\n\n✨ *AI इंजन सूचना:* यह विश्लेषण लाइव Gemini (\`${intake.model_used}\`) द्वारा किया गया है।`
+          : `\n\n✨ *AI इंजिन सूचना:* हे विश्लेषण थेट Live Gemini (\`${intake.model_used}\`) द्वारे केले गेले आहे.`;
     }
 
     const structuredDraft = {
@@ -711,6 +722,7 @@ export async function POST(req: NextRequest) {
       is_mock: intake.is_mock,
       model_used: intake.model_used,
       ai_failed: intake.ai_failed,
+      model_invalid: Boolean(intake.model_invalid),
       fallback_reason: intake.fallback_reason,
       missing_details: intake.missing_details,
       similarHistoricalCount: similarHistoricalCases.length,
@@ -727,6 +739,7 @@ export async function POST(req: NextRequest) {
         is_mock: intake.is_mock,
         model_used: intake.model_used,
         ai_failed: intake.ai_failed,
+        model_invalid: Boolean(intake.model_invalid),
         fallback_reason: intake.fallback_reason,
       },
       structuredDraft,

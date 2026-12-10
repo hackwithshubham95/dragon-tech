@@ -5,11 +5,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DuplicateService } from '@/lib/services/duplicate-service';
+import { requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const department_id = searchParams.get('department_id');
     const id = searchParams.get('id');
@@ -91,6 +94,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
+
     const body = await req.json();
     const { action } = body;
 

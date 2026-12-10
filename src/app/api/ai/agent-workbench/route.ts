@@ -126,6 +126,7 @@ export async function POST(req: NextRequest) {
           is_mock: intakeResult.is_mock,
           model_used: intakeResult.model_used,
           ai_failed: intakeResult.ai_failed,
+          model_invalid: Boolean(intakeResult.model_invalid),
           fallback_reason: intakeResult.fallback_reason || null,
           detected_language: intakeResult.language,
           confidence_score: intakeResult.confidence,

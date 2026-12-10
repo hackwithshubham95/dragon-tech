@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
-import { mapCategoryToUiKey, mapDesignationToRole } from '@/lib/prisma-mappers';
+import { mapCategoryToUiKey } from '@/lib/prisma-mappers';
+import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const categories = await prisma.complaintCategory.findMany({
       include: { department: true },
       orderBy: { name: 'asc' },
@@ -34,6 +37,9 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'CONFIG_MANAGE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
 
@@ -62,6 +68,9 @@ export async function PUT(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'CONFIG_MANAGE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
 

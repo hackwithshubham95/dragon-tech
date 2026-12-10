@@ -3,8 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from '@/lib/motion';
-import { Building2, CheckCircle2, Eye, EyeOff, Shield, Sparkles, UserPlus, UserRound } from 'lucide-react';
-import AdminAccountForm from '@/components/AdminAccountForm';
+import { Building2, CheckCircle2, Eye, EyeOff, Shield, Sparkles, UserRound } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import { Mark } from '@/components/Brand';
@@ -29,7 +28,7 @@ const DEMO_OFFICIALS = [
 
 export default function LoginView() {
   const { t } = useI18n();
-  const { login } = useAuth();
+  const { login, demoMode } = useAuth();
   const router = useRouter();
   const [portal, setPortal] = useState<Portal>('citizen');
   const [mode, setMode] = useState<'in' | 'up'>('in');
@@ -40,7 +39,6 @@ export default function LoginView() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
-  const [signup, setSignup] = useState(false);
 
   useEffect(() => {
     setErr('');
@@ -235,59 +233,47 @@ export default function LoginView() {
                   )}
 
                   {portal === 'admin' && (
-                    <>
-                      <div className="flex items-center gap-3 my-5">
-                        <span className="h-px flex-1 bg-line" />
-                        <span className="text-[12px] text-muted font-semibold">{t('or')}</span>
-                        <span className="h-px flex-1 bg-line" />
-                      </div>
-                      <Button type="button" variant="outline" size="lg" className="w-full" onClick={() => setSignup(true)}>
-                        <UserPlus className="w-4 h-4" /> Create official account
-                      </Button>
-                      <p className="text-[12px] text-muted mt-4 flex items-start gap-2 bg-paper rounded-xl p-3 border border-line">
-                        <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-brand" />
-                        Provisioning an account records the officer’s post in the RBAC register and writes a hash-chained entry to the audit ledger.
-                      </p>
-                    </>
+                    <p className="text-[12px] text-muted mt-4 flex items-start gap-2 bg-paper rounded-xl p-3 border border-line">
+                      <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-brand" />
+                      {t('adminPortalDesc')}
+                    </p>
                   )}
                 </motion.div>
               </AnimatePresence>
             </Card>
 
-            <Card className="mt-4 p-4">
-              <p className="text-[11px] uppercase tracking-wider text-muted font-bold flex items-center gap-1.5 mb-2.5">
-                <Sparkles className="w-3.5 h-3.5 text-accent" /> {t('demoAccounts')}
-              </p>
-              <div className="grid gap-1.5 max-h-56 overflow-y-auto pr-1">
-                {demos.map((d) => (
-                  <button
-                    key={d.email}
-                    type="button"
-                    onClick={() => {
-                      setEmail(d.email);
-                      setPassword(d.password);
-                      setMode('in');
-                    }}
-                    className="flex items-center justify-between gap-3 text-left px-3 py-2 rounded-xl border border-line bg-white hover:border-brand-400 hover:bg-brand-50/50 transition group"
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-[12.5px] font-semibold truncate">{d.name}</span>
-                      <span className="block text-[11px] text-muted font-mono truncate">{d.email}</span>
-                    </span>
-                    <span className="text-[11px] font-bold text-brand opacity-0 group-hover:opacity-100 transition shrink-0">
-                      {t('useThis')}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <p className="text-[11px] text-muted mt-2.5">
-                Password for every demo account: <span className="font-mono font-bold">demo123</span>
-              </p>
-            </Card>
-
-            <div className="admin-scope">
-              <AdminAccountForm open={signup} onClose={() => setSignup(false)} />
-            </div>
+            {demoMode && (
+              <Card className="mt-4 p-4">
+                <p className="text-[11px] uppercase tracking-wider text-muted font-bold flex items-center gap-1.5 mb-2.5">
+                  <Sparkles className="w-3.5 h-3.5 text-accent" /> {t('demoAccounts')}
+                </p>
+                <div className="grid gap-1.5 max-h-56 overflow-y-auto pr-1">
+                  {demos.map((d) => (
+                    <button
+                      key={d.email}
+                      type="button"
+                      onClick={() => {
+                        setEmail(d.email);
+                        setPassword(d.password);
+                        setMode('in');
+                      }}
+                      className="flex items-center justify-between gap-3 text-left px-3 py-2 rounded-xl border border-line bg-white hover:border-brand-400 hover:bg-brand-50/50 transition group"
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-[12.5px] font-semibold truncate">{d.name}</span>
+                        <span className="block text-[11px] text-muted font-mono truncate">{d.email}</span>
+                      </span>
+                      <span className="text-[11px] font-bold text-brand opacity-0 group-hover:opacity-100 transition shrink-0">
+                        {t('useThis')}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted mt-2.5">
+                  Password for every demo account: <span className="font-mono font-bold">demo123</span>
+                </p>
+              </Card>
+            )}
           </div>
         </div>
       </div>

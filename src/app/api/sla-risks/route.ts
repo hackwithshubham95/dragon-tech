@@ -6,12 +6,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SlaRiskService } from '@/lib/services/sla-risk-service';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
+
     SlaRiskService.ensurePeriodicMonitoringStarted();
 
     const { searchParams } = new URL(req.url);
@@ -35,17 +38,14 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
+
     const body = await req.json().catch(() => ({}));
     const { action = 'PREEMPTIVE_ESCALATION', department_id, alertId } = body;
 
     if (action === 'ACKNOWLEDGE_ALERT') {
-      const sessionUser = getAuthenticatedUser(req);
-      if (!sessionUser || sessionUser.role === 'CITIZEN') {
-        return NextResponse.json(
-          { error: 'Authorization required: Only municipal staff can acknowledge SLA alerts.' },
-          { status: sessionUser ? 403 : 401 }
-        );
-      }
+      const sessionUser = auth.user;
       if (!alertId) {
         return NextResponse.json({ error: 'alertId is required' }, { status: 400 });
       }

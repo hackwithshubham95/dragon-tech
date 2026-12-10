@@ -446,6 +446,24 @@ export default function AgentsHubPage() {
                 <p className="font-bold text-slate-700">Structured Draft Output (Confirmation Gate Ready):</p>
                 {intakeResult?.analysis?.intake ? (
                   <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold text-[10.5px] border ${
+                          !intakeResult.analysis.intake.is_mock && !intakeResult.analysis.intake.ai_failed
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : intakeResult.analysis.intake.ai_failed || intakeResult.analysis.intake.model_invalid
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                      >
+                        {!intakeResult.analysis.intake.is_mock ? 'Live Gemini' : 'MockAiProvider'} · {intakeResult.analysis.intake.model_used}
+                      </span>
+                      {intakeResult.analysis.intake.ai_failed && (
+                        <span className="text-[10.5px] font-semibold text-rose-700">
+                          {intakeResult.analysis.intake.fallback_reason || 'Fallback active -> Human Review'}
+                        </span>
+                      )}
+                    </div>
                     <div className="grid grid-cols-2 gap-1.5 bg-white border border-slate-200 rounded-lg p-2.5">
                       <div>Language: <strong>{intakeResult.analysis.intake.language}</strong></div>
                       <div>Urgency: <strong>{intakeResult.analysis.intake.urgency}</strong></div>

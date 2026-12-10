@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const grievanceId = searchParams.get('grievance_id');
 
@@ -52,17 +55,16 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'COMPLAINT_APPROVE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id: String(b.grievance_id) }, { complaint_id: String(b.grievance_id) }] },
     });
     if (!complaint) return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
 
-    const approverUser = await prisma.user.findFirst({
-      where: {
-        OR: [{ name: { contains: b.approver_name || '' } }, { role: 'SENIOR_OFFICER' }, { role: 'ADMIN' }],
-      },
-    });
+    const approverUser = await prisma.user.findUnique({ where: { id: auth.user.id } });
     if (!approverUser) return NextResponse.json({ error: 'Approver user not found' }, { status: 400 });
 
     const decisionMap: Record<string, string> = {

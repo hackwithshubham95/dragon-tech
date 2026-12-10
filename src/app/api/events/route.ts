@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { mapPrismaStatusToStage } from '@/lib/prisma-mappers';
+import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,6 +13,16 @@ export async function GET(req: NextRequest) {
       where: { OR: [{ id: grievanceId }, { complaint_id: grievanceId }] },
     });
     if (!complaint) return NextResponse.json([]);
+
+    const sessionUser = getAuthenticatedUser(req);
+    const staff = isStaffRole(sessionUser?.role);
+    const owner = Boolean(sessionUser && sessionUser.id === complaint.citizen_id);
+    if (complaint.sensitive_flag && !staff && !owner) {
+      return NextResponse.json(
+        { error: 'Unauthorized: sensitive case events require owner or staff authentication.' },
+        { status: sessionUser ? 403 : 401 }
+      );
+    }
 
     const events = await prisma.complaintEvent.findMany({
       where: { complaint_id: complaint.id },
@@ -47,20 +58,28 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireAuth(req);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id: String(b.grievance_id) }, { complaint_id: String(b.grievance_id) }] },
     });
     if (!complaint) return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
 
+    if (!isStaffRole(auth.user.role) && complaint.citizen_id !== auth.user.id) {
+      return NextResponse.json({ error: 'Forbidden: cannot add events to another citizen grievance.' }, { status: 403 });
+    }
+
     const created = await prisma.complaintEvent.create({
       data: {
         complaint_id: complaint.id,
         event_type: String(b.action || 'NOTE').toUpperCase(),
-        actor_role: String(b.actor_role || 'ADMIN').toUpperCase(),
+        actor_id: auth.user.id,
+        actor_role: auth.user.role,
         description: b.remarks || '',
         payload_json: JSON.stringify({
-          actor_name: b.actor_name || 'Official',
+          actor_name: auth.user.name,
           remarks_mr: b.remarks_mr || '',
           attachment_url: b.attachment_url || null,
         }),

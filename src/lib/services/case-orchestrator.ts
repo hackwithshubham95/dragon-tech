@@ -152,8 +152,13 @@ export class CaseOrchestrator {
       is_mock: typeof aiExtractedJson?.is_mock === 'boolean' ? aiExtractedJson.is_mock : true,
       model_used: aiExtractedJson?.model_used || 'mock-deterministic-v1',
       ai_failed: Boolean(aiExtractedJson?.ai_failed),
+      model_invalid: Boolean(aiExtractedJson?.model_invalid),
       fallback_reason: aiExtractedJson?.fallback_reason,
     };
+
+    console.info(
+      `[CASE_ORCHESTRATOR] confirmAndRegister provider=${aiResultMock.provider_mode} is_mock=${aiResultMock.is_mock} model=${aiResultMock.model_used} ai_failed=${aiResultMock.ai_failed} confidence=${aiResultMock.confidence}`
+    );
 
     const policyEval = await PolicyService.evaluateFromMaster(aiResultMock);
     const effectiveDeptResult =

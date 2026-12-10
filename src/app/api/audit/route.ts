@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireStaff } from '@/lib/server-auth';
 
 function computeHash(prev: string, payload: string): string {
   return crypto.createHash('sha256').update(`${prev}|${payload}`).digest('hex');
@@ -8,6 +9,8 @@ function computeHash(prev: string, payload: string): string {
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const limit = parseInt(searchParams.get('limit') || '300', 10);
 
@@ -54,22 +57,20 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
-    const user = await prisma.user.findFirst({
-      where: {
-        OR: [{ name: { contains: b.actor_name || '' } }, { role: 'ADMIN' }],
-      },
-    });
 
     const created = await prisma.auditLog.create({
       data: {
-        user_id: user?.id || null,
+        user_id: auth.user.id,
         action: b.action || 'CONSOLE_ACTION',
         entity_type: b.entity || 'grievance',
         entity_id: String(b.entity_id || ''),
         new_values: JSON.stringify({
-          actor_name: b.actor_name || 'Administrator',
-          actor_role: b.actor_role || 'admin',
+          actor_name: auth.user.name,
+          actor_role: auth.user.role,
           details: b.details || '',
         }),
         ip_address: '10.24.0.14',

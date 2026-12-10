@@ -4,10 +4,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DuplicateService } from '@/lib/services/duplicate-service';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { getAuthenticatedUser, requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const department_id = searchParams.get('department_id');
     const complaintId = searchParams.get('complaint_id');

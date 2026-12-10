@@ -5,7 +5,8 @@ import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
 import { PolicyService } from '@/lib/services/policy-service';
 import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
 import {
   UI_CATEGORY_MAP,
   resolveValidActorId,
@@ -57,15 +58,49 @@ export async function GET(req: NextRequest) {
     const isPublic = searchParams.get('is_public');
     const limit = parseInt(searchParams.get('limit') || '400', 10);
 
+    const sessionUser = getAuthenticatedUser(req);
+    const staffAuthorized = isStaffRole(sessionUser?.role);
+
+    if (!sessionUser) {
+      if (citizenUserId || (isPublic !== 'true' && !token && !id)) {
+        return NextResponse.json(
+          { error: 'Authentication required to list private grievances.' },
+          { status: 401 }
+        );
+      }
+    } else if (!staffAuthorized) {
+      if (citizenUserId && citizenUserId !== sessionUser.id) {
+        return NextResponse.json(
+          { error: 'Forbidden: cannot inspect another citizen grievance list.' },
+          { status: 403 }
+        );
+      }
+    }
+
     const where: any = {};
+    const andClauses: any[] = [];
     if (id) {
-      where.OR = [{ id }, { complaint_id: id }];
+      andClauses.push({ OR: [{ id }, { complaint_id: id }] });
     }
     if (token) {
       where.complaint_id = { contains: token.toUpperCase() };
     }
-    if (citizenUserId) {
+    if (!sessionUser) {
+      where.sensitive_flag = false;
+    } else if (!staffAuthorized) {
+      if (citizenUserId) {
+        where.citizen_id = sessionUser.id;
+      } else if (isPublic === 'true' || token || id) {
+        // Citizens tracking a token or public feed still cannot view other citizens' sensitive cases
+        andClauses.push({ OR: [{ citizen_id: sessionUser.id }, { sensitive_flag: false }] });
+      } else {
+        where.citizen_id = sessionUser.id;
+      }
+    } else if (citizenUserId) {
       where.citizen_id = citizenUserId;
+    }
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
     if (departmentId) {
       where.department_id = departmentId;
@@ -93,7 +128,16 @@ export async function GET(req: NextRequest) {
     });
 
     const store = readGovStore();
-    const mapped = complaints.map((c) => mapComplaintToUiGrievance(c, store.upvotes));
+    const mapped = complaints.map((c) => {
+      const ui = mapComplaintToUiGrievance(c, store.upvotes);
+      const isOwner = Boolean(sessionUser && c.citizen_id === sessionUser.id);
+      if (!staffAuthorized && !isOwner) {
+        const pii = SecurityGuard.maskPii({ name: ui.citizen_name });
+        ui.citizen_name = pii.maskedName;
+        ui.citizen_phone = '';
+      }
+      return ui;
+    });
     return NextResponse.json(mapped);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -102,11 +146,24 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireAuth(req);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
-    const sessionUser = getAuthenticatedUser(req);
+    const sessionUser = auth.user;
+
+    if (sessionUser.role === 'CITIZEN' && b.citizen_user_id && b.citizen_user_id !== sessionUser.id) {
+      return NextResponse.json(
+        { error: 'Forbidden: Citizens cannot lodge complaints under another citizen user ID.' },
+        { status: 403 }
+      );
+    }
 
     // 1. Validate citizen_id against real Prisma users table
-    const citizenResolved = await resolveValidCitizenId(b.citizen_user_id, sessionUser);
+    const citizenResolved = await resolveValidCitizenId(
+      isStaffRole(sessionUser.role) ? b.citizen_user_id : sessionUser.id,
+      sessionUser
+    );
     if ('error' in citizenResolved) {
       return NextResponse.json({ error: citizenResolved.error }, { status: 400 });
     }
@@ -315,8 +372,30 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
+    const auth = requireAuth(req);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     if (!b.id) return NextResponse.json({ error: 'id required' }, { status: 400 });
+
+    const staffAuthorized = isStaffRole(auth.user.role);
+    const mutatingWorkflowFields = Boolean(
+      b.department_id ||
+        b.ward_id ||
+        b.due_at ||
+        b.priority ||
+        b.assigned_to ||
+        b.stage ||
+        b.status ||
+        b.approval_status ||
+        b.event
+    );
+    if (!staffAuthorized && mutatingWorkflowFields) {
+      return NextResponse.json(
+        { error: 'Forbidden: Only authorised municipal staff can route, assign, or alter grievance status.' },
+        { status: 403 }
+      );
+    }
 
     const existing = await prisma.complaint.findFirst({
       where: { OR: [{ id: String(b.id) }, { complaint_id: String(b.id) }] },

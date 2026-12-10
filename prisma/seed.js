@@ -1,9 +1,16 @@
 // JanSahayak AI - Comprehensive Maharashtra Municipal Grievance Redressal Seed Script
 // Contains realistic synthetic demo data clearly labelled for testing and evaluation.
 
+const crypto = require('crypto');
 const { PrismaClient } = require('@prisma/client');
 const { importSyntheticDataset } = require('./import-synthetic-dataset');
 const prisma = new PrismaClient();
+
+function hashPasswordScrypt(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
 
 async function main() {
   console.log('🌱 Starting JanSahayak AI Database Seeding (Simulated Maharashtra Nagarpalika)...');
@@ -124,34 +131,35 @@ async function main() {
   console.log(`✅ Seeded ${createdZones.length} Department Administrative Zones.`);
 
   // 5. Users (Demo accounts for every role)
+  const demoPasswordHash = hashPasswordScrypt('demo123');
   const usersData = [
     {
       name: 'Ramesh Patil (Citizen Demo)',
       email: 'citizen@jansahayak.gov.in',
       phone: '+91 98220 11001',
       role: 'CITIZEN',
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Sunita Deshmukh (Citizen Demo 2)',
       email: 'sunita.citizen@jansahayak.gov.in',
       phone: '+91 98220 11002',
       role: 'CITIZEN',
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Vijay Shinde (CFC Clerk)',
       email: 'cfc@jansahayak.gov.in',
       phone: '+91 98220 22001',
       role: 'CFC_CLERK',
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Pooja Kulkarni (Grievance Desk)',
       email: 'grievance@jansahayak.gov.in',
       phone: '+91 98220 33001',
       role: 'GRIEVANCE_DESK_OPERATOR',
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Er. Anand Gaikwad (SWM Supervisor)',
@@ -159,7 +167,7 @@ async function main() {
       phone: '+91 98220 44001',
       role: 'DEPARTMENT_SUPERVISOR',
       department_id: createdDepts['SWM'].id,
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Er. Nitin Jadhav (Water Supervisor)',
@@ -167,7 +175,7 @@ async function main() {
       phone: '+91 98220 44002',
       role: 'DEPARTMENT_SUPERVISOR',
       department_id: createdDepts['WTR'].id,
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Sanjay More (Sanitary Inspector)',
@@ -175,7 +183,7 @@ async function main() {
       phone: '+91 98220 55001',
       role: 'FIELD_OFFICER',
       department_id: createdDepts['SWM'].id,
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Rajesh Chavan (Junior Water Engineer)',
@@ -183,7 +191,7 @@ async function main() {
       phone: '+91 98220 55002',
       role: 'FIELD_OFFICER',
       department_id: createdDepts['WTR'].id,
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Mahesh Jagtap (PWD Site Engineer)',
@@ -191,21 +199,21 @@ async function main() {
       phone: '+91 98220 55003',
       role: 'FIELD_OFFICER',
       department_id: createdDepts['PWD'].id,
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Dr. Pravin Salunkhe (Additional Commissioner)',
       email: 'senior@jansahayak.gov.in',
       phone: '+91 98220 66001',
       role: 'SENIOR_OFFICER',
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
     {
       name: 'Sachin Thorat (Municipal IT Admin)',
       email: 'admin@jansahayak.gov.in',
       phone: '+91 98220 77001',
       role: 'ADMIN',
-      password_hash: 'demo123',
+      password_hash: demoPasswordHash,
     },
   ];
 

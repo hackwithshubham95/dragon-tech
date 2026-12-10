@@ -508,12 +508,33 @@ export default function AgentsWorkbenchPage() {
           </div>
 
           {results && (
-            <div className="text-xs text-slate-400 flex items-center gap-2">
-              <Clock className="w-3.5 h-3.5 text-indigo-400" />
-              Total Execution Time: <span className="font-bold text-slate-200">{results.execution_time_ms} ms</span>
+            <div className="flex flex-wrap items-center gap-3">
+              {results.agent_1_intake && (
+                <span
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
+                    !results.agent_1_intake.is_mock && !results.agent_1_intake.ai_failed
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                      : results.agent_1_intake.ai_failed || results.agent_1_intake.model_invalid
+                      ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                  }`}
+                >
+                  {!results.agent_1_intake.is_mock ? 'Live Gemini' : 'MockAiProvider'} · {results.agent_1_intake.model_used}
+                </span>
+              )}
+              <div className="text-xs text-slate-400 flex items-center gap-2">
+                <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                Total Execution Time: <span className="font-bold text-slate-200">{results.execution_time_ms} ms</span>
+              </div>
             </div>
           )}
         </div>
+
+        {results?.agent_1_intake?.ai_failed && results.agent_1_intake.fallback_reason && (
+          <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200">
+            <strong>AI Provider Warning (Routed to Human Review):</strong> {results.agent_1_intake.fallback_reason}
+          </div>
+        )}
 
         {/* TAB 1: SIDE-BY-SIDE AGENTS VIEW */}
         {activeTab === 'agents' && (

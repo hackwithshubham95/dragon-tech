@@ -18,11 +18,15 @@
 *.pem
 
 # Local env files
+.env
 .env*.local
 
-# SQLite database
+# Backups & databases
+backups/
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
 
 # TypeScript
 *.tsbuildinfo

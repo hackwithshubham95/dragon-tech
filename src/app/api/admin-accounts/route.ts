@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { mapDesignationToRole } from '@/lib/prisma-mappers';
+import { hashPassword, requireRoles } from '@/lib/server-auth';
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireRoles(req, ['ADMIN']);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const email = String(b.email || '').trim().toLowerCase();
+    const rawPassword = typeof b.password === 'string' ? b.password.trim() : '';
     if (!email || !b.full_name) {
       return NextResponse.json({ error: 'Name and official email are required' }, { status: 400 });
+    }
+    if (rawPassword.length < 8) {
+      return NextResponse.json({ error: 'Password must be at least 8 characters' }, { status: 400 });
     }
 
     const existing = await prisma.user.findUnique({ where: { email } });
@@ -23,7 +31,7 @@ export async function POST(req: NextRequest) {
         phone: b.phone ? String(b.phone).trim() : null,
         role: roleName,
         department_id: b.department_id ? String(b.department_id) : null,
-        password_hash: b.password || 'demo123',
+        password_hash: hashPassword(rawPassword),
       },
     });
 

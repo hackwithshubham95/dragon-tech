@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
     const totalComplaints = await prisma.complaint.count();
     const closedCount = await prisma.complaint.count({ where: { status: 'CLOSED' } });
     const activeCount = totalComplaints - closedCount;

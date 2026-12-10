@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import { requireRoles, requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = requireStaff(req);
+  if ('response' in auth) return auth.response;
+
   const store = readGovStore();
   return NextResponse.json({ beats: store.beats, handovers: store.handovers });
 }
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = requireRoles(req, ['DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER', 'ADMIN']);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
 
@@ -53,6 +60,9 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
+    const auth = requireRoles(req, ['DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER', 'ADMIN']);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
     const idx = store.handovers.findIndex((h) => String(h.id) === String(b.id));
@@ -69,6 +79,9 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = requireRoles(req, ['DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER', 'ADMIN']);
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
     const store = readGovStore();
     if (b.kind === 'handover') {

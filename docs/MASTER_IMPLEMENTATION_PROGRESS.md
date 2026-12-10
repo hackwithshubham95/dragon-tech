@@ -1,0 +1,58 @@
+# JanSahayak AI — Master Implementation Progress (T2–T15)
+
+**Branch:** `feature/t3-t15`  
+**Database Backup:** `backups/dev.db.pre-t3-t15.bak` (git-ignored)  
+**Environment AI Key Status:** `GEMINI_API_KEY` has `NON_AIZA_PREFIX` (`live call NOT RUN`; explicit `mock` mode and mocked-HTTP Gemini tests verified).
+
+---
+
+## Regression Baseline (Recorded Before T3)
+
+| Check / Suite | Result | Details |
+|---|---|---|
+| TypeScript (`tsc --noEmit`) | PASS | Exit `0` |
+| Next.js Production Build (`next build`) | PASS | `71/71` routes, Exit `0` |
+| `test-task1-real-ai.js` | PASS | `31 Passed, 0 Failed` |
+| `test-security-t1.js` | PASS | `24 Passed, 0 Failed` |
+| `test-e2e.js` | PASS | `25 Passed, 0 Failed` |
+| `test-ai-workflow.js` | PASS | `28 Passed, 0 Failed` |
+| `test-production-mvp.js` | PASS | `75 Passed, 0 Failed` |
+| `test-agentic-04-05-06.js` | PASS | `48 Passed, 0 Failed` |
+| `test-marathi-chat.js` | PASS | `12 Passed, 0 Failed` |
+| `test-server.js` | PASS | `ALL 17 ENDPOINTS & AUTH GATES PROBED SUCCESSFULLY!` |
+| **Total Test Assertions Baseline** | **243 Passed, 0 Failed** | **+ 17 live endpoint/auth probes** |
+
+*Rule:* Counts may only go up across T3–T15.
+
+---
+
+## Task Status Matrix (T2–T15)
+
+| Task | Initial Status | Current Status | File Evidence & Notes |
+|---|---|---|---|
+| **T2** Real AI Provider | `ALREADY IMPLEMENTED` | **PASS** (live call NOT RUN) | `src/lib/services/ai-intake.ts` (`validateGeminiModelConfig`, `OFFICIAL_GEMINI_MODELS`, `RETIRED_GEMINI_MODELS`, `getAiProviderStatus`, `RealAiProvider`, `MockAiProvider`), `src/app/api/ai/intake/route.ts`, `src/app/api/ai/chat/route.ts`, `src/app/api/ai/agent-workbench/route.ts`, `src/components/AiChatbot.tsx`, `src/app/agents/page.tsx`, `src/app/staff/agents-hub/page.tsx`. Verified via `test-task1-real-ai.js` (31/31) and `test-security-t1.js` (24/24). Explicit `mock` mode (`ai_failed=false`) runs without forcing `HUMAN_REVIEW_REQUIRED`; genuine failures (`ai_failed=true`) route to `HUMAN_REVIEW_REQUIRED`. No `AIza...` key in `.env`, so live Google Gemini API call marked `NOT RUN`. |
+| **T3** AI_SYSTEM Audit | `MISSING` | **PENDING** | `AuditLog` exists in `prisma/schema.prisma`, used ad-hoc in `tool-actions.ts` / `agent-tool-executor.ts`. Missing unified `AI_SYSTEM` helper (`model`, `confidence`, `timestamp`, `reasoning`, `complaintId`, deterministic model labels, PII-clean reasoning), calls from all pipeline stages, `GET /api/audit-logs?actor=AI_SYSTEM`, and UI filter in `AuditRTIView.tsx`. |
+| **T4** Dense Vector RAG | `PARTIAL` (sparse only) | **PENDING** | `src/lib/services/rag-service.ts` uses in-memory sparse trigrams + concept regexes (`buildNormalizedSparseVector`) and `HISTORICAL_PRECEDENTS` fallback. `src/lib/services/duplicate-service.ts:239` still references retired `text-embedding-004`. Missing `EMBEDDING_MODEL` config/validation, SQLite embeddings table + `VectorStore` interface, idempotent 800-row masked backfill, match rationale, and explicit `SPARSE_FALLBACK` labelling. |
+| **T5** Data-Driven Policy | `PARTIAL` | **PENDING** | `src/lib/services/policy-service.ts` reads `GrievanceCategoryMaster`, but retains fixed `sensitiveOrder = ['C010','C017','C018','C026','C030']` (L186) and prioritizes `STATUTORY_CATEGORY_KEYWORDS` over master category/subcategory matching. `/admin/ai` settings (`data/gov-store.json`) not wired into `PolicyService`. `prisma/import-synthetic-dataset.js` lacks dry-run/validation/admin API. |
+| **T6** Citizen Confirm or Dispute | `PARTIAL` | **PENDING** | `src/app/api/feedback/route.ts` directly sets `CLOSED` or `REOPENED` without `validateStateTransition`, `ComplaintStatusHistory`, `Notification`, `AuditLog`, reopen counter, or sensitive-reopen-to-human-review. `GrievanceDetailView.tsx` has basic confirm/reopen card lacking reason requirement & reopen counter/labels. |
+| **T7** Safe Auto-Resolve | `MISSING` | **PENDING** | No automated safe auto-resolve path enforcing all eligibility checks, stored proof (`AUTO_RESOLVE_V1`), unverified resolution record, non-`CLOSED` resolved state, and per-case condition verdicts in T3 audit log. |
+| **T8** Workflow Webhooks | `PARTIAL` | **PENDING** | `AgentToolExecutor.toolDispatchWebhook` exists in `agent-tool-executor.ts`, called on registration/pipeline. Missing dispatch on `PUT /api/grievances`, `POST /api/complaints/[id]/assign`, `resolve`, `close`, SLA escalation, reopen (T6), and auto-resolve (T7). SLA tests lack positive recurring pattern & alert test cases. |
+| **T10** Explainability (before T9) | `PARTIAL` | **PENDING** | `decision-trace.ts`, `/api/complaints/[id]/trace`, `/trace`, `/citizen/complaints/[id]/trace` exist with PII masking (`PUBLIC_MASKED`). Missing confidence+threshold comparison, policy rule ID+reason, flags, retrieved case IDs+scores, auto-resolve condition breakdown, provider mode, and `CaseFileView.tsx` explainability section. |
+| **T9** Officer Queue | `PARTIAL` | **PENDING** | `GrievanceDeskView.tsx`, `SupervisionView.tsx`, `MasterGridView.tsx`, `CaseFileView.tsx` omit AI summary, sentiment, confidence, policy-gate reason, duplicate group badge, SLA alert indicator, Priority = `100*(0.40*sev + 0.35*urg + 0.25*pop)` with inputs, and `"AI-generated, not verified"` labels. `NewGrievanceView.tsx:357` wrongly claims upvotes raise priority. |
+| **T11** Accuracy Test | `MISSING` | **PENDING** | No 30+ trilingual/Romanised Marathi synthetic evaluation set or `docs/ACCURACY_REPORT.md`. |
+| **T12** Routing Coverage | `MISSING` | **PENDING** | No automated test iterating every `GrievanceCategoryMaster` row to verify valid department or safe human queue fallback without inventing officers. |
+| **T13** Voice and Language | `PARTIAL` | **PENDING** | `AiChatbot.tsx:508` silently inserts `fallbackVoiceSample` on unsupported/failed `SpeechRecognition` instead of showing a 3-language error message. Missing translation key parity check script across EN/MR/HI. |
+| **T14** Deployment Preparation | `PARTIAL` | **PENDING** | `prisma/schema.postgresql.prisma` exists. `POST /api/sla-risks` lacks `CRON_SECRET` scheduler auth. Deployment guide needs consolidation (without running DB migration or moving `gov-store.json` / base64 photos). |
+| **T15** Documentation | `PARTIAL` | **PENDING** | Existing `README.md` & `CURRENT_PROJECT_STATUS_REPORT.md` have stale model/RAG/test counts and Agent 04 weights. Missing `docs/PS_COMPLIANCE_MATRIX.md`, `docs/DEMO_SCRIPT.md`, `docs/OBSERVABILITY_HOOKS.md`, `docs/FINAL_REPORT.md`. |
+
+---
+
+## Task Execution Log
+
+- **Section 0 Completed:** Prompt archived to `docs/MASTER_PROMPT.md`, branch `feature/t3-t15` created, `.gitignore` updated for `.env` & `backups/`, `prisma/dev.db` backed up to `backups/dev.db.pre-t3-t15.bak`, read-only T1 & T2 verification executed (`243 Passed, 0 Failed` + `17` probes, `tsc` Exit `0`, `next build` `71/71` Exit `0`). Live Gemini call: `NOT RUN` (no `AIza...` key in `.env`).
+
+---
+
+## New Marathi & Hindi UI Strings (For Human Review)
+
+*(Populated as tasks T3–T15 add new visible i18n strings)*
