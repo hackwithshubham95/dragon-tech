@@ -33,6 +33,7 @@ import { Badge, Button, Card, ErrorNote, Spinner, Textarea, cx } from '@/compone
 import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/components/cases';
 import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import AdminShell from '@/components/AdminShell';
+import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 
 export default function CaseFileView({ id }: { id: string }) {
   const { t, pick, tCategory, tDesignation } = useI18n();
@@ -45,6 +46,7 @@ export default function CaseFileView({ id }: { id: string }) {
   const [inspections, setInspections] = useState<Inspection[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [fb, setFb] = useState<Feedback[]>([]);
+  const [tracePkg, setTracePkg] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
@@ -54,18 +56,22 @@ export default function CaseFileView({ id }: { id: string }) {
     setLoading(true);
     setErr('');
     try {
-      const [rows, ev, ins, ap, f] = await Promise.all([
+      const [rows, ev, ins, ap, f, traceRes] = await Promise.all([
         apiGet<Grievance[]>('grievances', { id }),
         apiGet<GEvent[]>('events', { grievance_id: id }),
         apiGet<Inspection[]>('inspections', { grievance_id: id }),
         apiGet<Approval[]>('approvals', { grievance_id: id }),
         apiGet<Feedback[]>('feedback', { grievance_id: id }),
+        fetch(`/api/complaints/${encodeURIComponent(id)}/trace?view=OFFICER`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
       setG(rows[0] || null);
       setEvents(ev);
       setInspections(ins);
       setApprovals(ap);
       setFb(f);
+      setTracePkg(traceRes?.audit || null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : t('error'));
     } finally {
@@ -170,6 +176,24 @@ export default function CaseFileView({ id }: { id: string }) {
             <StageTrack stage={g.stage} />
           </div>
         </Card>
+
+        {tracePkg?.explainability && (
+          <div className="space-y-2">
+            <ExplainabilityPanel
+              explainability={tracePkg.explainability}
+              viewMode={tracePkg.view_mode || 'OFFICER'}
+              variant="light"
+            />
+            <div className="flex justify-end">
+              <Link
+                href={`/citizen/complaints/${encodeURIComponent(g.token || g.id)}/trace`}
+                className="text-xs font-bold text-brand hover:underline"
+              >
+                {t('viewFullTraceLabel')} &rarr;
+              </Link>
+            </div>
+          </div>
+        )}
 
         <div className="grid lg:grid-cols-[1.35fr_1fr] gap-5">
           <Card className="p-5 sm:p-6 bg-paper-2">

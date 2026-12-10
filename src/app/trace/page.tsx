@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AdminShell from '@/components/AdminShell';
+import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import {
   Layers,
   Search,
@@ -333,6 +334,13 @@ export default function GlobalTraceHubPage() {
                       Intake ➔ RAG Precedents ➔ Policy Gate ➔ Decision ➔ Action
                     </span>
                   </div>
+
+                  {/* T10 Explainability Panel */}
+                  <ExplainabilityPanel
+                    explainability={activeTracePackage.explainability}
+                    viewMode={activeTracePackage.view_mode || viewMode}
+                    variant="dark"
+                  />
 
                   {/* Step Timeline */}
                   <div className="space-y-4">

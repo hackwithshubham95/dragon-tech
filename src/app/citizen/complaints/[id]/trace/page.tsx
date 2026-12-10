@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import CitizenShell from '@/components/CitizenShell';
 import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
+import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import { useAuth } from '@/context/AuthContext';
 import {
   Shield,
@@ -77,6 +78,7 @@ interface AuditPackage {
   model_version: string;
   policy_version: string;
   decision_trace: TraceStep[];
+  explainability?: any;
   view_mode: 'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED';
 }
 
@@ -431,6 +433,13 @@ export default function ComplaintTracePage() {
           </div>
         </div>
       </div>
+
+      {/* T10 Explainability Decision Panel */}
+      <ExplainabilityPanel
+        explainability={auditPkg.explainability}
+        viewMode={auditPkg.view_mode || viewMode}
+        variant="light"
+      />
 
       {/* Main Linear Decision Trace Timeline */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">

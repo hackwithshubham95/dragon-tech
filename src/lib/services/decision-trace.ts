@@ -4,6 +4,45 @@
 
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
+import { readRuntimeGovernanceConfig } from './policy-service';
+import type { AutoResolveVerdict } from './auto-resolve';
+
+export interface ExplainabilityRetrievedCase {
+  case_id: string;
+  similarity_score: number | null;
+  retrieval_mode: string;
+  match_rationale?: string;
+}
+
+export interface DecisionExplainability {
+  confidence: number | null;
+  confidence_threshold: number;
+  confidence_threshold_source: string;
+  policy_rule_id: string;
+  policy_reasons: string[];
+  flags: {
+    sensitive: boolean;
+    identity_hiding: boolean;
+    public_safety: boolean;
+    legal_or_enforcement: boolean;
+    human_review_required: boolean;
+    auto_resolve_approved: boolean;
+  };
+  provider_mode: string;
+  model_used: string;
+  retrieved_cases: ExplainabilityRetrievedCase[];
+  auto_resolve_verdict: AutoResolveVerdict | null;
+  ai_audit_records: Array<{
+    id: string;
+    action: string;
+    agent_name: string;
+    model_name: string;
+    confidence: number | null;
+    reasoning: string;
+    created_at: string;
+  }>;
+  unverified_label: string;
+}
 
 export interface DecisionTraceStep {
   case_id: string;
@@ -72,6 +111,7 @@ export interface ComplaintAuditPackage {
   model_version: string;
   policy_version: string;
   decision_trace: DecisionTraceStep[];
+  explainability: DecisionExplainability;
   view_mode: 'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED';
 }
 
@@ -125,9 +165,20 @@ export class DecisionTraceService {
 
     if (!complaint) return null;
 
-    // Fetch active model & policy version descriptors
-    const modelVer = await prisma.modelVersion.findFirst({ where: { status: 'ACTIVE' } });
-    const policyVer = await prisma.policyVersion.findFirst({ where: { is_current: true } });
+    // Fetch active model, policy version & T3 AI_SYSTEM audit records
+    const [modelVer, policyVer, aiAuditLogs] = await Promise.all([
+      prisma.modelVersion.findFirst({ where: { status: 'ACTIVE' } }),
+      prisma.policyVersion.findFirst({ where: { is_current: true } }),
+      prisma.auditLog.findMany({
+        where: { complaint_id: complaint.id, actor_type: 'AI_SYSTEM' },
+        orderBy: { created_at: 'asc' },
+      }),
+    ]);
+
+    const redactIfPublic = (text?: string | null): string => {
+      if (!text) return '';
+      return viewMode === 'PUBLIC_MASKED' ? SecurityGuard.redactPiiText(text) : text;
+    };
 
     const modelVersionStr = modelVer ? `${modelVer.model_name} (v${modelVer.version})` : 'JanSahayak-IndicTriage-v1.0.4';
     const policyVersionStr = policyVer ? `${policyVer.policy_name} (${policyVer.version_number})` : 'Maharashtra Citizen Charter 2026.1';
@@ -329,9 +380,174 @@ export class DecisionTraceService {
       });
     }
 
+    // Parse T10 Explainability Metadata (from T3 AI_SYSTEM AuditLog, RAG event & T7 Auto-Resolve Verdict)
+    const runtimeGov = readRuntimeGovernanceConfig();
+    const parseJsonSafe = (raw?: string | null): any => {
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+
+    const intakeAudit = aiAuditLogs.find((a) => a.action === 'AI_INTAKE_REGISTERED');
+    const policyAudit = aiAuditLogs.find((a) => a.action === 'AI_POLICY_EVALUATE');
+    const ragAudit = aiAuditLogs.find((a) => a.action === 'AI_RAG_RETRIEVAL');
+    const autoResolveAudit = aiAuditLogs.find((a) => a.action === 'AUTO_RESOLVE_EVALUATION');
+
+    const intakeMeta = parseJsonSafe(intakeAudit?.new_values) || {};
+    const policyMeta = parseJsonSafe(policyAudit?.new_values) || {};
+    const ragAuditMeta = parseJsonSafe(ragAudit?.new_values) || {};
+    const autoAuditMeta = parseJsonSafe(autoResolveAudit?.new_values) || {};
+
+    let autoResolveVerdict: AutoResolveVerdict | null = null;
+    if (complaint.auto_resolve_verdict_json) {
+      autoResolveVerdict = parseJsonSafe(complaint.auto_resolve_verdict_json);
+    } else if (autoAuditMeta?.conditions) {
+      autoResolveVerdict = {
+        ruleId: autoAuditMeta.ruleId || 'AUTO_RESOLVE_V1',
+        approved: Boolean(autoAuditMeta.approved),
+        actor: 'AI_SYSTEM',
+        evaluatedAt: autoResolveAudit?.created_at?.toISOString() || complaint.created_at.toISOString(),
+        targetStatus: autoAuditMeta.targetStatus || null,
+        resolutionSource: autoAuditMeta.resolutionSource,
+        resolutionText: autoAuditMeta.resolutionText,
+        unverifiedLabel: 'AI-generated, not verified',
+        conditions: autoAuditMeta.conditions,
+      };
+    }
+
+    if (autoResolveVerdict && viewMode === 'PUBLIC_MASKED') {
+      autoResolveVerdict = {
+        ...autoResolveVerdict,
+        resolutionText: autoResolveVerdict.resolutionText
+          ? SecurityGuard.redactPiiText(autoResolveVerdict.resolutionText)
+          : undefined,
+        conditions: autoResolveVerdict.conditions.map((c) => ({
+          ...c,
+          detail: SecurityGuard.redactPiiText(c.detail),
+        })),
+      };
+    }
+
+    let ragEventPayload: any = {};
+    if (ragEvent?.payload_json) {
+      ragEventPayload = parseJsonSafe(ragEvent.payload_json) || {};
+    }
+    const rawRetrievedList: any[] =
+      ragAuditMeta?.historical_cases ||
+      ragEventPayload?.historical_cases ||
+      (Array.isArray(ragEventPayload?.historical_case_ids)
+        ? ragEventPayload.historical_case_ids.map((cid: string) => ({
+            case_id: cid,
+            similarity_score: null,
+            match_rationale: 'Precedent linked in trace',
+          }))
+        : []);
+
+    const ragModeLabel =
+      ragAuditMeta?.retrieval_mode ||
+      ragEventPayload?.retrieval_mode ||
+      aiExtracted?.rag_retrieval_mode ||
+      'SPARSE_FALLBACK';
+
+    const retrievedCases: ExplainabilityRetrievedCase[] = rawRetrievedList.map((item: any) => ({
+      case_id: String(item.case_id || item),
+      similarity_score: typeof item.similarity_score === 'number' ? item.similarity_score : null,
+      retrieval_mode: ragModeLabel,
+      match_rationale: item.match_rationale ? redactIfPublic(item.match_rationale) : undefined,
+    }));
+
+    const confidenceThreshold =
+      typeof policyMeta?.confidence_threshold === 'number'
+        ? policyMeta.confidence_threshold
+        : runtimeGov.confidenceThreshold;
+    const confidenceThresholdSource =
+      policyMeta?.confidence_threshold_source || runtimeGov.confidenceThresholdSource;
+
+    const policyRuleId =
+      policyMeta?.primary_rule_id ||
+      (isSensitive
+        ? 'POLICY_SENSITIVE_HOLD'
+        : complaint.identity_protection_flag
+        ? 'POLICY_IDENTITY_PROTECTION'
+        : autoResolveVerdict?.approved
+        ? 'POLICY_AUTO_RESOLVE_ELIGIBLE'
+        : 'RULE-CIVIC-ROUTINE-SOP');
+
+    const rawPolicyReasons: string[] = [];
+    if (Array.isArray(policyMeta?.policy_reasons)) {
+      rawPolicyReasons.push(...policyMeta.policy_reasons);
+    } else if (Array.isArray(policyMeta?.reasons) && policyMeta.reasons.length > 0) {
+      rawPolicyReasons.push(...policyMeta.reasons);
+    } else {
+      rawPolicyReasons.push(
+        isSensitive
+          ? 'Sensitive case oversight active: Senior Officer review required and automated closure disabled.'
+          : complaint.identity_protection_flag
+          ? 'Identity protection active: reporter identity masked across public traces.'
+          : 'Evaluated against GrievanceCategoryMaster runtime policy rules and SLA charter.'
+      );
+    }
+    if (typeof complaint.confidence_score === 'number' && complaint.confidence_score < confidenceThreshold) {
+      rawPolicyReasons.push(
+        `AI extraction confidence (${Math.round(complaint.confidence_score * 100)}%) is below threshold (${Math.round(confidenceThreshold * 100)}%).`
+      );
+    }
+
+    const providerMode =
+      intakeMeta?.provider_mode ||
+      aiExtracted?.provider_mode ||
+      (aiExtracted?.is_mock ? 'MOCK_EXPLICIT' : 'SEEDED_RECORD');
+
+    const modelUsed =
+      intakeAudit?.model_name ||
+      aiExtracted?.model_used ||
+      modelVersionStr;
+
+    const explainability: DecisionExplainability = {
+      confidence: complaint.confidence_score ?? (typeof aiExtracted?.confidence === 'number' ? aiExtracted.confidence : null),
+      confidence_threshold: confidenceThreshold,
+      confidence_threshold_source: confidenceThresholdSource,
+      policy_rule_id: policyRuleId,
+      policy_reasons: Array.from(new Set(rawPolicyReasons)).map((r) => redactIfPublic(r)),
+      flags: {
+        sensitive: Boolean(complaint.sensitive_flag),
+        identity_hiding: Boolean(complaint.identity_protection_flag),
+        public_safety: Boolean(aiExtracted?.public_safety_flag),
+        legal_or_enforcement: Boolean(aiExtracted?.legal_or_enforcement_flag),
+        human_review_required: isHumanReviewReq || complaint.human_reviews.length > 0,
+        auto_resolve_approved: Boolean(autoResolveVerdict?.approved),
+      },
+      provider_mode: providerMode,
+      model_used: modelUsed,
+      retrieved_cases: retrievedCases,
+      auto_resolve_verdict: autoResolveVerdict,
+      ai_audit_records: aiAuditLogs.map((a) => ({
+        id: a.id,
+        action: a.action,
+        agent_name: a.agent_name || 'AI_AGENT',
+        model_name: a.model_name || modelUsed,
+        confidence: typeof a.confidence === 'number' ? a.confidence : null,
+        reasoning: redactIfPublic(a.reasoning),
+        created_at: a.created_at.toISOString(),
+      })),
+      unverified_label: 'AI-generated, not verified',
+    };
+
+    const sanitizedTrace =
+      viewMode === 'PUBLIC_MASKED'
+        ? decisionTrace.map((step) => ({
+            ...step,
+            input_summary: SecurityGuard.redactPiiText(step.input_summary),
+            result: SecurityGuard.redactPiiText(step.result),
+          }))
+        : decisionTrace;
+
     return {
       case_id: complaint.complaint_id,
-      original_complaint: complaint.original_text,
+      original_complaint: redactIfPublic(complaint.original_text),
       extracted_fields: aiExtracted,
       language: complaint.language,
       confidence_score: complaint.confidence_score,
@@ -342,55 +558,54 @@ export class DecisionTraceService {
       },
       zone_selected: complaint.zone ? { id: complaint.zone.id, name: complaint.zone.name } : null,
       citizen_profile: citizenProfile,
-      similar_historical_cases: [],
+      similar_historical_cases: retrievedCases,
       duplicate_group_result: {
         is_grouped: Boolean(complaint.root_incident),
         root_incident_code: complaint.root_incident?.incident_code || null,
         linked_complaints_count: complaint.root_incident?.complaints.length || 0,
       },
-      applied_policy_rules: isSensitive
-        ? ['RULE-SENSITIVE-ENFORCEMENT: Senior Officer audit mandatory; auto-close prohibited.']
-        : ['RULE-CIVIC-CHARTER: Standard departmental resolution SLA applied.'],
+      applied_policy_rules: Array.from(new Set([policyRuleId, ...explainability.policy_reasons])),
       tool_actions: complaint.events.map((e) => ({
         id: e.id,
         type: e.event_type,
-        description: e.description,
+        description: redactIfPublic(e.description),
         timestamp: e.created_at,
       })),
       status_changes: complaint.status_history.map((sh) => ({
         from: sh.from_status,
         to: sh.to_status,
         changed_by: viewMode === 'PUBLIC_MASKED' ? 'Municipal Staff' : sh.changed_by?.name,
-        remarks: sh.remarks,
+        remarks: redactIfPublic(sh.remarks),
         timestamp: sh.created_at,
       })),
       human_approvals: complaint.approvals.map((a) => ({
         type: a.approval_type,
         status: a.status,
         approver: viewMode === 'PUBLIC_MASKED' ? 'Senior Executive' : a.approver.name,
-        comments: a.comments,
+        comments: redactIfPublic(a.comments),
         timestamp: a.approved_at || a.created_at,
       })),
       human_overrides: complaint.human_reviews.map((hr) => ({
-        reason: hr.review_reason,
+        reason: redactIfPublic(hr.review_reason),
         status: hr.status,
-        findings: hr.findings,
-        recommendation: hr.recommendation,
+        findings: redactIfPublic(hr.findings),
+        recommendation: redactIfPublic(hr.recommendation),
         reviewer: viewMode === 'PUBLIC_MASKED' ? 'Desk Officer' : hr.reviewer?.name,
         timestamp: hr.reviewed_at || hr.created_at,
       })),
       notifications: complaint.notifications.map((n) => ({
         id: n.id,
         channel: n.channel,
-        title: n.title,
-        message: n.message,
+        title: redactIfPublic(n.title),
+        message: redactIfPublic(n.message),
         delivery_status: n.delivery_status,
         timestamp: n.created_at,
       })),
       errors: [],
       model_version: modelVersionStr,
       policy_version: policyVersionStr,
-      decision_trace: decisionTrace,
+      decision_trace: sanitizedTrace,
+      explainability,
       view_mode: viewMode,
     };
   }

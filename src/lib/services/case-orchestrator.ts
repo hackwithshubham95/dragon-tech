@@ -132,6 +132,11 @@ export class CaseOrchestrator {
         retrieval_mode?: string;
         embedding_model?: string;
         fallback_reason?: string | null;
+        historical_cases?: Array<{
+          case_id: string;
+          similarity_score?: number | null;
+          match_rationale?: string;
+        }>;
       };
       estimatedCost?: number | null;
       requiresFieldWork?: boolean;
@@ -293,11 +298,24 @@ export class CaseOrchestrator {
       confidence: aiResultMock.confidence,
       complaintId: complaint.id,
       complaintToken: complaint.complaint_id,
-      reasoning: `Policy gate assigned initial_status='${initialStatus}', priority='${policyEval.priority}', sensitive=${policyEval.sensitive_case}, identity_protection=${policyEval.identity_protection_required}. Rules: ${policyEval.applicable_rules.join('; ') || 'standard-charter'}.`,
+      reasoning: `Policy gate (${policyEval.primary_rule_id}) assigned initial_status='${initialStatus}', priority='${policyEval.priority}', sensitive=${policyEval.sensitive_case}, identity_protection=${policyEval.identity_protection_required}. Rules: ${policyEval.applicable_rules.join('; ') || 'standard-charter'}.`,
       metadata: {
         category_id: policyEval.category_id || null,
+        primary_rule_id: policyEval.primary_rule_id,
         department_code: policyEval.department_code,
         mandatory_human_review: policyEval.mandatory_human_review,
+        confidence_threshold: policyEval.confidence_threshold_used,
+        confidence_threshold_source: policyEval.confidence_threshold_source,
+        policy_reasons:
+          policyEval.mandatory_human_review_reasons.length > 0
+            ? policyEval.mandatory_human_review_reasons
+            : policyEval.applicable_rules,
+        flags: {
+          sensitive: policyEval.sensitive_case,
+          identity_hiding: policyEval.identity_protection_required,
+          auto_resolution_allowed: policyEval.auto_resolution_allowed,
+          requires_senior_approval: policyEval.requires_senior_approval,
+        },
         reasons: policyEval.mandatory_human_review_reasons,
       },
     });
@@ -325,11 +343,42 @@ export class CaseOrchestrator {
       },
     });
 
-    // 4. Log RAG historical retrieval in complaint audit trail
-    if (retrievedHistoricalCaseIds.length > 0) {
-      const ragMode = ragRetrievalMeta?.retrieval_mode || aiExtractedJson?.rag_retrieval_mode || 'SPARSE_FALLBACK';
+    // 4. Query top-3 RAG precedents with scores & log RAG historical retrieval in complaint audit trail
+    const precedentsForAuto = await RagCaseMemoryService.searchSimilarCases({
+      text: confirmedDescription,
+      category: confirmedCategory,
+      categoryId: policyEval.category_id,
+      location: confirmedLocation,
+      limit: 3,
+      skipAudit: true,
+    }).catch(() => [] as RetrievedHistoricalCase[]);
+
+    const effectiveHistoricalCases =
+      ragRetrievalMeta?.historical_cases && ragRetrievalMeta.historical_cases.length > 0
+        ? ragRetrievalMeta.historical_cases
+        : precedentsForAuto.length > 0
+        ? precedentsForAuto.map((p) => ({
+            case_id: p.case_id,
+            similarity_score: p.similarity_score,
+            match_rationale: p.relevance_reason,
+          }))
+        : retrievedHistoricalCaseIds.map((id) => ({ case_id: id, similarity_score: null, match_rationale: 'Precedent linked during intake' }));
+
+    const effectiveCaseIds =
+      retrievedHistoricalCaseIds.length > 0
+        ? retrievedHistoricalCaseIds
+        : effectiveHistoricalCases.map((c) => c.case_id);
+
+    if (effectiveCaseIds.length > 0) {
+      const ragMode =
+        ragRetrievalMeta?.retrieval_mode ||
+        precedentsForAuto[0]?.retrieval_mode ||
+        aiExtractedJson?.rag_retrieval_mode ||
+        'SPARSE_FALLBACK';
       const ragModel = ragRetrievalMeta?.embedding_model || (ragMode === 'DENSE_SQLITE_COSINE' ? 'gemini-embedding-2' : DETERMINISTIC_RULES_MODEL);
       const vectorStoreBackend = ragMode === 'DENSE_SQLITE_COSINE' ? 'SQLITE_IN_PROCESS_COSINE' : 'IN_MEMORY_SPARSE_FALLBACK';
+      const topScore =
+        effectiveHistoricalCases[0]?.similarity_score ?? aiExtractedJson?.rag_top_score ?? null;
 
       await prisma.complaintEvent.create({
         data: {
@@ -338,13 +387,14 @@ export class CaseOrchestrator {
           actor_id: context.actorId,
           actor_role: context.actorRole,
           payload_json: JSON.stringify({
-            historical_case_ids: retrievedHistoricalCaseIds,
+            historical_case_ids: effectiveCaseIds,
+            historical_cases: effectiveHistoricalCases,
             retrieval_mode: ragMode,
             vector_store_backend: vectorStoreBackend,
             embedding_model: ragModel,
             fallback_reason: ragRetrievalMeta?.fallback_reason || null,
           }),
-          description: `Retrieved ${retrievedHistoricalCaseIds.length} historical precedents (${retrievedHistoricalCaseIds.join(
+          description: `Retrieved ${effectiveCaseIds.length} historical precedents (${effectiveCaseIds.join(
             ', '
           )}) via ${ragMode} as supporting decision evidence.`,
         },
@@ -354,12 +404,13 @@ export class CaseOrchestrator {
         agent: 'RAG_AGENT',
         model: ragMode === 'DENSE_SQLITE_COSINE' ? ragModel : DETERMINISTIC_RULES_MODEL,
         deterministic: ragMode !== 'DENSE_SQLITE_COSINE',
-        confidence: aiExtractedJson?.rag_top_score ?? null,
+        confidence: topScore,
         complaintId: complaint.id,
         complaintToken: complaint.complaint_id,
-        reasoning: `Linked ${retrievedHistoricalCaseIds.length} historical precedents (${retrievedHistoricalCaseIds.join(', ')}) via ${ragMode} as supporting evidence only.`,
+        reasoning: `Linked ${effectiveCaseIds.length} historical precedents (${effectiveCaseIds.join(', ')}) via ${ragMode} as supporting evidence only.`,
         metadata: {
-          historical_case_ids: retrievedHistoricalCaseIds,
+          historical_case_ids: effectiveCaseIds,
+          historical_cases: effectiveHistoricalCases,
           retrieval_mode: ragMode,
           vector_store_backend: vectorStoreBackend,
           embedding_model: ragModel,
@@ -420,19 +471,9 @@ export class CaseOrchestrator {
     }
 
     // 6b. T7 Safe Auto-Resolve Evaluation (logs AUTO_RESOLVE_V1 verdict for EVERY case; transitions ONLY if all 7 pass)
-    const [masterForAuto, precedentsForAuto] = await Promise.all([
-      policyEval.category_id
-        ? prisma.grievanceCategoryMaster.findUnique({ where: { category_id: policyEval.category_id } }).catch(() => null)
-        : Promise.resolve(null),
-      RagCaseMemoryService.searchSimilarCases({
-        text: confirmedDescription,
-        category: confirmedCategory,
-        categoryId: policyEval.category_id,
-        location: confirmedLocation,
-        limit: 1,
-        skipAudit: true,
-      }).catch(() => [] as RetrievedHistoricalCase[]),
-    ]);
+    const masterForAuto = policyEval.category_id
+      ? await prisma.grievanceCategoryMaster.findUnique({ where: { category_id: policyEval.category_id } }).catch(() => null)
+      : null;
 
     const autoResolveVerdict = await recordAndApplySafeAutoResolve({
       complaintId: complaint.id,

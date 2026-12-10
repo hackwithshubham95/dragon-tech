@@ -181,6 +181,18 @@ const D: Record<string, Tri> = {
   post: ['Post', 'जोडा', 'जोड़ें'],
   signedInAs: ['Signed in as', 'यांच्या नावाने', 'इस रूप में'],
   noAccess: ['You do not have access to this section.', 'या विभागात तुम्हाला प्रवेश नाही.', 'आपको इस अनुभाग तक पहुँच नहीं है।'],
+  explainabilityTitle: ['AI Decision Explainability', 'AI निर्णय स्पष्टीकरण', 'AI निर्णय स्पष्टीकरण'],
+  confidenceVsThreshold: ['Confidence vs Threshold', 'विश्वास पातळी व मर्यादा', 'विश्वास स्तर बनाम सीमा'],
+  policyRuleLabel: ['Policy Rule & Reason', 'धोरण नियम व कारण', 'नीति नियम एवं कारण'],
+  flagsLabel: ['Safety & Policy Flags', 'सुरक्षा व धोरण ध्वज', 'सुरक्षा एवं नीति संकेत'],
+  retrievedPrecedentsLabel: ['Retrieved Historical Precedents', 'मागील संदर्भ प्रकरणे', 'पिछले संदर्भ मामले'],
+  autoResolveVerdictLabel: ['Auto-Resolve Eligibility Verdict', 'स्वयं-निराकरण पात्रता निर्णय', 'स्वतः समाधान पात्रता निर्णय'],
+  providerModeLabel: ['AI Provider Mode', 'AI प्रदाता पद्धत', 'AI प्रदाता मोड'],
+  aiAuditRecordsLabel: ['AI_SYSTEM Audit Records', 'AI_SYSTEM लेखापरीक्षण नोंदी', 'AI_SYSTEM ऑडिट रिकॉर्ड'],
+  conditionPassedLabel: ['Passed', 'पात्र', 'उत्तीर्ण'],
+  conditionBlockedLabel: ['Blocked', 'प्रतिबंधित', 'अवरुद्ध'],
+  viewFullTraceLabel: ['Open Decision Trace', 'संपूर्ण निर्णय ट्रेस पहा', 'पूर्ण निर्णय ट्रेस देखें'],
+  publicMaskedNotice: ['Public Masked View: citizen & officer PII redacted.', 'सार्वजनिक गोपनीय दृश्य: वैयक्तिक माहिती झाकलेली आहे.', 'सार्वजनिक गोपनीय दृश्य: व्यक्तिगत जानकारी छिपाई गई है।'],
 };
 
 const STATUS: Record<string, Tri> = {
