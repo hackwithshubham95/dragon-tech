@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DuplicateService } from '@/lib/services/duplicate-service';
+import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export const dynamic = 'force-dynamic';
 
@@ -95,33 +96,59 @@ export async function POST(req: NextRequest) {
     const { action } = body;
 
     if (action === 'DETECT_CLUSTER') {
-      const result = await DuplicateService.detectDuplicates({
-        department_id: body.department_id || 'ALL',
-        category: body.category || 'Water Supply',
-        location: body.location || '',
-        description: body.description || '',
-        timeWindowDays: Number(body.timeWindowDays) || 14,
-      });
-      return NextResponse.json({ success: true, result });
+      const correlationId = createCorrelationId('DUP');
+      const result = await traceAgentStep(
+        {
+          traceName: 'Agent04_DetectCluster',
+          runType: 'tool',
+          fromAgent: 'AGENTS_HUB',
+          toAgent: 'AGENT_04',
+          correlationId,
+        },
+        { category: body.category, location: body.location },
+        () =>
+          DuplicateService.detectDuplicates({
+            department_id: body.department_id || 'ALL',
+            category: body.category || 'Water Supply',
+            location: body.location || '',
+            description: body.description || '',
+            timeWindowDays: Number(body.timeWindowDays) || 14,
+          })
+      );
+      return NextResponse.json({ success: true, trace_id: correlationId, result });
     }
 
     if (action === 'CASCADE_UPDATE') {
+      const correlationId = createCorrelationId('CASCADE');
       const { rootIncidentId, incidentStatus, updateMessage, actorId } = body;
       if (!rootIncidentId || !updateMessage) {
         return NextResponse.json({ error: 'rootIncidentId and updateMessage are required' }, { status: 400 });
       }
-      const res = await DuplicateService.cascadeUpdateRootIncident({
-        rootIncidentId,
-        incidentStatus,
-        updateMessage,
-        actorId,
-      });
-      return NextResponse.json({ success: true, ...res });
+      const res = await traceAgentStep(
+        {
+          traceName: 'Agent04_CascadeNoSilentDrops',
+          runType: 'tool',
+          fromAgent: 'AGENT_04',
+          toAgent: 'CITIZEN_NOTIFICATIONS',
+          correlationId,
+        },
+        { rootIncidentId, incidentStatus },
+        () =>
+          DuplicateService.cascadeUpdateRootIncident({
+            rootIncidentId,
+            incidentStatus,
+            updateMessage,
+            actorId,
+          })
+      );
+      return NextResponse.json({ success: true, trace_id: correlationId, ...res });
     }
 
     return NextResponse.json({ error: 'Unsupported action. Use DETECT_CLUSTER or CASCADE_UPDATE.' }, { status: 400 });
   } catch (error: any) {
     console.error('Root incidents POST error:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
+  } finally {
+    await flushAgentTraces();
   }
 }

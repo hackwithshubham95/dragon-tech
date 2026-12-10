@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SlaRiskService } from '@/lib/services/sla-risk-service';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,14 +71,38 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'RUN_MONITORING') {
-      const result = await SlaRiskService.runMonitoringCycle('MANUAL', department_id);
-      return NextResponse.json({ success: true, ...result });
+      const correlationId = createCorrelationId('SLA');
+      const result = await traceAgentStep(
+        {
+          traceName: 'Agent05_RunMonitoringCycle',
+          runType: 'chain',
+          fromAgent: 'SUPERVISOR_RADAR',
+          toAgent: 'AGENT_05',
+          correlationId,
+        },
+        { department_id },
+        () => SlaRiskService.runMonitoringCycle('MANUAL', department_id)
+      );
+      return NextResponse.json({ success: true, trace_id: correlationId, ...result });
     }
 
-    const result = await SlaRiskService.triggerPreemptiveEscalations(department_id);
-    return NextResponse.json({ success: true, ...result });
+    const correlationId = createCorrelationId('SLA');
+    const result = await traceAgentStep(
+      {
+        traceName: 'Agent05_PreemptiveEscalation',
+        runType: 'chain',
+        fromAgent: 'AGENT_05',
+        toAgent: 'SUPERVISOR_ESCALATION',
+        correlationId,
+      },
+      { department_id },
+      () => SlaRiskService.triggerPreemptiveEscalations(department_id)
+    );
+    return NextResponse.json({ success: true, trace_id: correlationId, ...result });
   } catch (error: any) {
     console.error('SLA monitoring execution error:', error);
     return NextResponse.json({ error: error.message || 'Monitoring execution failed' }, { status: 500 });
+  } finally {
+    await flushAgentTraces();
   }
 }

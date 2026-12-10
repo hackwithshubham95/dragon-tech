@@ -6,6 +6,7 @@ import { getAiIntakeAdapter, IntakeInput } from '@/lib/services/ai-intake';
 import { PolicyService } from '@/lib/services/policy-service';
 import { RagCaseMemoryService } from '@/lib/services/rag-service';
 import { prisma } from '@/lib/prisma';
+import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export async function POST(req: NextRequest) {
   const startTime = Date.now();
@@ -30,12 +31,24 @@ export async function POST(req: NextRequest) {
       location: location || 'Nanded Ward Area',
     };
 
+    const correlationId = createCorrelationId('WB');
+
     // -------------------------------------------------------------
     // STAGE 1: AGENT 1 - CONVERSATIONAL INTAKE & PARSER
     // -------------------------------------------------------------
     const t1Start = Date.now();
     const intakeAdapter = getAiIntakeAdapter();
-    const intakeResult = await intakeAdapter.extractGrievance(intakeInput);
+    const intakeResult = await traceAgentStep(
+      {
+        traceName: 'Agent01_WorkbenchIntake',
+        runType: 'llm',
+        fromAgent: 'WORKBENCH_UI',
+        toAgent: 'AGENT_01',
+        correlationId,
+      },
+      intakeInput,
+      () => intakeAdapter.extractGrievance(intakeInput)
+    );
     const t1Duration = Date.now() - t1Start;
 
     // -------------------------------------------------------------
@@ -43,7 +56,18 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     const t2Start = Date.now();
     const targetCatId = category && /^C0\d{2}$/i.test(category) ? category.toUpperCase() : undefined;
-    const policyResult = await PolicyService.evaluateFromMaster(intakeResult, targetCatId);
+    const policyResult = await traceAgentStep(
+      {
+        traceName: 'Agent02_WorkbenchPolicyGate',
+        runType: 'chain',
+        fromAgent: 'AGENT_01',
+        toAgent: 'AGENT_02',
+        correlationId,
+        isSensitive: intakeResult.sensitive,
+      },
+      intakeResult,
+      () => PolicyService.evaluateFromMaster(intakeResult, targetCatId)
+    );
 
     // Apply Dynamic Confidence Threshold Slider
     const parsedThreshold = typeof confidenceThreshold === 'number' ? confidenceThreshold : 0.85;
@@ -83,13 +107,25 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     const t3Start = Date.now();
     const resolvedCategoryId = policyResult.category_id || targetCatId || matchedCategoryMaster?.category_id;
-    const retrievedPrecedents = await RagCaseMemoryService.searchSimilarCases({
-      text: intakeResult.description || trimmed,
-      category: matchedCategoryMaster?.category || category || intakeResult.category,
-      categoryId: resolvedCategoryId,
-      location: location || intakeResult.location_text,
-      limit: 3,
-    });
+    const retrievedPrecedents = await traceAgentStep(
+      {
+        traceName: 'Agent03_WorkbenchRagMemory',
+        runType: 'retriever',
+        fromAgent: 'AGENT_02',
+        toAgent: 'AGENT_03',
+        correlationId,
+        isSensitive: policyResult.sensitive_case,
+      },
+      { text: intakeResult.description || trimmed, resolvedCategoryId },
+      () =>
+        RagCaseMemoryService.searchSimilarCases({
+          text: intakeResult.description || trimmed,
+          category: matchedCategoryMaster?.category || category || intakeResult.category,
+          categoryId: resolvedCategoryId,
+          location: location || intakeResult.location_text,
+          limit: 3,
+        })
+    );
     const t3Duration = Date.now() - t3Start;
 
     // Average precedent resolution time
@@ -179,6 +215,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      trace_id: correlationId,
       execution_time_ms: totalDuration,
       input: {
         raw_text: trimmed,
@@ -215,6 +252,8 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error('Agent Workbench API error:', error);
     return NextResponse.json({ error: error.message || 'Internal error' }, { status: 500 });
+  } finally {
+    await flushAgentTraces();
   }
 }
 

@@ -8,6 +8,7 @@ import { useI18n } from '@/lib/i18n';
 import { useMeta } from '@/context/MetaContext';
 import { Button, Card, EmptyState, ErrorNote, Input } from '@/components/ui';
 import { PriorityBadge, SlaBar, StageTrack, StatusBadge } from '@/components/cases';
+import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
 import { fmtDate } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
 
@@ -96,6 +97,15 @@ export default function TrackTokenView() {
             </div>
             <div className="mt-5 pt-4 border-t border-line">
               <StageTrack stage={g.stage} />
+            </div>
+            <div className="mt-5">
+              <ComplaintRoadmapChart
+                token={g.token}
+                status={g.status}
+                stage={g.stage}
+                assignedTo={g.assigned_to}
+                departmentName={meta.deptName(g.department_id, pick)}
+              />
             </div>
             <Link href={`/g/${g.id}`} className="inline-block mt-4">
               <Button variant="outline">

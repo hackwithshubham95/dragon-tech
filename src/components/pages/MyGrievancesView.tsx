@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import { Button, Card, EmptyState, ErrorNote, Input, SkeletonRows, Tabs } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
+import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
 import CitizenShell from '@/components/CitizenShell';
 
 type Filter = 'all' | 'active' | 'resolved' | 'closed';
@@ -20,6 +21,7 @@ export default function MyGrievancesView() {
   const [err, setErr] = useState('');
   const [tab, setTab] = useState<Filter>('all');
   const [q, setQ] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -62,6 +64,11 @@ export default function MyGrievancesView() {
     }
     return out;
   }, [rows, tab, q]);
+
+  const selectedGrievance = useMemo(
+    () => filtered.find((g) => g.id === selectedId) || filtered[0] || null,
+    [filtered, selectedId]
+  );
 
   return (
     <CitizenShell>
@@ -122,10 +129,47 @@ export default function MyGrievancesView() {
             />
           </Card>
         ) : (
-          <div className="space-y-3">
-            {filtered.map((g, i) => (
-              <CaseRow key={g.id} g={g} to={`/g/${g.id}`} index={i} />
-            ))}
+          <div className="space-y-5">
+            {selectedGrievance && (
+              <div className="space-y-2.5">
+                {filtered.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-muted mr-1">
+                      Preview Chart:
+                    </span>
+                    {filtered.slice(0, 6).map((item) => {
+                      const isSel = item.id === selectedGrievance.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSelectedId(item.id)}
+                          className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold border transition ${
+                            isSel
+                              ? 'bg-brand text-white border-brand'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-brand-400'
+                          }`}
+                        >
+                          {item.token}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <ComplaintRoadmapChart
+                  token={selectedGrievance.token}
+                  status={selectedGrievance.status}
+                  stage={selectedGrievance.stage}
+                  assignedTo={selectedGrievance.assigned_to}
+                />
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {filtered.map((g, i) => (
+                <CaseRow key={g.id} g={g} to={`/g/${g.id}`} index={i} />
+              ))}
+            </div>
           </div>
         )}
       </div>

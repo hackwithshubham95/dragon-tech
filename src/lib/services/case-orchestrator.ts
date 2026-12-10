@@ -13,6 +13,7 @@ import { NotificationService } from './notification-service';
 import { AgentToolExecutor } from './agent-tool-executor';
 import { SlaRiskService, SlaRiskAnalysis } from './sla-risk-service';
 import { resolveValidDepartment, resolveValidZoneId } from './fk-resolver';
+import { createCorrelationId, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -20,6 +21,7 @@ export interface IntakeAnalysisPackage {
   similarHistoricalCases: RetrievedHistoricalCase[];
   duplicateAnalysis: DuplicateDetectionResult;
   requiresCitizenConfirmation: boolean;
+  correlationId?: string;
 }
 
 export interface ConfirmedRegistrationResult {
@@ -43,34 +45,103 @@ export class CaseOrchestrator {
    * NOTE: Never registers complaint in database until citizen confirms.
    */
   static async analyzeIntake(input: IntakeInput): Promise<IntakeAnalysisPackage> {
-    const intakeAdapter = getAiIntakeAdapter();
-    const intakeResult = await intakeAdapter.extractGrievance(input);
+    const correlationId = createCorrelationId('INTAKE');
 
-    const policyResult = await PolicyService.evaluateFromMaster(intakeResult);
+    return traceAgentStep(
+      {
+        traceName: 'CaseOrchestrator_IntakePipeline',
+        runType: 'agent',
+        fromAgent: 'CITIZEN_CHANNEL',
+        toAgent: 'AGENT_01_INTAKE',
+        correlationId,
+      },
+      input,
+      async () => {
+        const intakeAdapter = getAiIntakeAdapter();
+        const intakeResult = await traceAgentStep(
+          {
+            traceName: 'Agent01_ConversationalIntake',
+            runType: 'llm',
+            fromAgent: 'ORCHESTRATOR',
+            toAgent: 'AGENT_01',
+            correlationId,
+          },
+          input,
+          () => intakeAdapter.extractGrievance(input)
+        );
 
-    const [historicalCases, duplicateAnalysis] = await Promise.all([
-      RagCaseMemoryService.searchSimilarCases({
-        text: intakeResult.description,
-        category: intakeResult.category,
-        categoryId: policyResult.category_id,
-        location: intakeResult.location_text,
-        limit: 3,
-      }),
-      DuplicateService.detectDuplicates({
-        department_id: policyResult.department_id,
-        category: intakeResult.category,
-        location: intakeResult.location_text,
-        description: intakeResult.description,
-      }),
-    ]);
+        const policyResult = await traceAgentStep(
+          {
+            traceName: 'Agent02_PolicyGatekeeper',
+            runType: 'chain',
+            fromAgent: 'AGENT_01',
+            toAgent: 'AGENT_02',
+            correlationId,
+            isSensitive: intakeResult.sensitive,
+          },
+          intakeResult,
+          () => PolicyService.evaluateFromMaster(intakeResult)
+        );
 
-    return {
-      intake: intakeResult,
-      policy: policyResult,
-      similarHistoricalCases: historicalCases,
-      duplicateAnalysis,
-      requiresCitizenConfirmation: true,
-    };
+        const [historicalCases, duplicateAnalysis] = await Promise.all([
+          traceAgentStep(
+            {
+              traceName: 'Agent03_CaseMemoryRAG',
+              runType: 'retriever',
+              fromAgent: 'AGENT_02',
+              toAgent: 'AGENT_03',
+              correlationId,
+              isSensitive: policyResult.sensitive_case || policyResult.identity_protection_required,
+            },
+            {
+              text: intakeResult.description,
+              category: intakeResult.category,
+              categoryId: policyResult.category_id,
+              location: intakeResult.location_text,
+            },
+            () =>
+              RagCaseMemoryService.searchSimilarCases({
+                text: intakeResult.description,
+                category: intakeResult.category,
+                categoryId: policyResult.category_id,
+                location: intakeResult.location_text,
+                limit: 3,
+              })
+          ),
+          traceAgentStep(
+            {
+              traceName: 'Agent04_DuplicateClustering',
+              runType: 'tool',
+              fromAgent: 'AGENT_02',
+              toAgent: 'AGENT_04',
+              correlationId,
+              isSensitive: policyResult.sensitive_case || policyResult.identity_protection_required,
+            },
+            {
+              department_id: policyResult.department_id,
+              category: intakeResult.category,
+              location: intakeResult.location_text,
+            },
+            () =>
+              DuplicateService.detectDuplicates({
+                department_id: policyResult.department_id,
+                category: intakeResult.category,
+                location: intakeResult.location_text,
+                description: intakeResult.description,
+              })
+          ),
+        ]);
+
+        return {
+          intake: intakeResult,
+          policy: policyResult,
+          similarHistoricalCases: historicalCases,
+          duplicateAnalysis,
+          requiresCitizenConfirmation: true,
+          correlationId,
+        };
+      }
+    );
   }
 
   /**
@@ -155,7 +226,19 @@ export class CaseOrchestrator {
       fallback_reason: aiExtractedJson?.fallback_reason,
     };
 
-    const policyEval = await PolicyService.evaluateFromMaster(aiResultMock);
+    const correlationId = createCorrelationId('REG');
+    const policyEval = await traceAgentStep(
+      {
+        traceName: 'Agent02_PolicyReEvaluation',
+        runType: 'chain',
+        fromAgent: 'CITIZEN_CONFIRMATION',
+        toAgent: 'AGENT_02',
+        correlationId,
+        isSensitive: aiResultMock.sensitive,
+      },
+      aiResultMock,
+      () => PolicyService.evaluateFromMaster(aiResultMock)
+    );
     const effectiveDeptResult =
       confirmedDeptResolved && !('error' in confirmedDeptResolved)
         ? confirmedDeptResolved
@@ -170,14 +253,26 @@ export class CaseOrchestrator {
     const initialStatus = policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED';
 
     // 2. Agent 04: Run server-side Multi-Factor Duplicate Detection BEFORE registering
-    const duplicateAnalysis = await DuplicateService.detectDuplicates({
-      department_id: effectiveDepartmentId,
-      category: confirmedCategory,
-      location: confirmedLocation,
-      description: confirmedDescription,
-      latitude,
-      longitude,
-    });
+    const duplicateAnalysis = await traceAgentStep(
+      {
+        traceName: 'Agent04_RegistrationDuplicateCheck',
+        runType: 'tool',
+        fromAgent: 'AGENT_02',
+        toAgent: 'AGENT_04',
+        correlationId,
+        isSensitive: policyEval.sensitive_case,
+      },
+      { category: confirmedCategory, location: confirmedLocation },
+      () =>
+        DuplicateService.detectDuplicates({
+          department_id: effectiveDepartmentId,
+          category: confirmedCategory,
+          location: confirmedLocation,
+          description: confirmedDescription,
+          latitude,
+          longitude,
+        })
+    );
 
     // 3. Controlled Tool Action: createComplaint (ALWAYS preserves individual citizen token & record)
     const creationResult = await ControlledToolActions.createComplaint(
@@ -287,7 +382,19 @@ export class CaseOrchestrator {
     // 7. Agent 06: Autonomous Backend Execution (DB triage + officer assignment + webhook + multichannel alert)
     let agent06Execution: any = null;
     try {
-      agent06Execution = await AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id);
+      agent06Execution = await traceAgentStep(
+        {
+          traceName: 'Agent06_AutonomousToolPipeline',
+          runType: 'tool',
+          fromAgent: 'AGENT_04',
+          toAgent: 'AGENT_06',
+          correlationId,
+          complaintToken: complaint.complaint_id,
+          isSensitive: policyEval.sensitive_case,
+        },
+        { complaintId: complaint.id, complaintToken: complaint.complaint_id },
+        () => AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id)
+      );
     } catch (toolErr) {
       console.warn('Agent 06 execution notice:', toolErr);
     }
@@ -307,7 +414,19 @@ export class CaseOrchestrator {
     const catKey = (complaint.subcategory || complaint.category || '').toLowerCase().trim();
     const hist = benchmarks.byCategory.get(catKey) || benchmarks.byCategory.get(complaint.category.toLowerCase()) || null;
     const slaRisk = latestComplaint
-      ? SlaRiskService.analyzeComplaintSla(latestComplaint, { historicalStats: hist })
+      ? await traceAgentStep(
+          {
+            traceName: 'Agent05_PredictiveSlaEval',
+            runType: 'chain',
+            fromAgent: 'AGENT_06',
+            toAgent: 'AGENT_05',
+            correlationId,
+            complaintToken: complaint.complaint_id,
+            isSensitive: policyEval.sensitive_case,
+          },
+          { complaintId: latestComplaint.complaint_id },
+          async () => SlaRiskService.analyzeComplaintSla(latestComplaint, { historicalStats: hist })
+        )
       : undefined;
 
     if (slaRisk?.predicted_breach) {

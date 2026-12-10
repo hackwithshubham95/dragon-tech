@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
+import { flushAgentTraces } from '@/lib/observability/agent-tracer';
 
 export async function POST(req: NextRequest) {
   try {
@@ -35,5 +36,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error('AI Intake error:', error);
     return NextResponse.json({ error: error.message || 'AI Intake analysis failed' }, { status: 500 });
+  } finally {
+    await flushAgentTraces();
   }
 }

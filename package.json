@@ -13,6 +13,11 @@
     "prisma:studio": "prisma studio"
   },
   "dependencies": {
+    "@langfuse/otel": "^6.2.0",
+    "@langfuse/tracing": "^6.2.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.208.0",
+    "@opentelemetry/otlp-exporter-base": "^0.208.0",
+    "@opentelemetry/sdk-trace-node": "^2.12.1",
     "@prisma/client": "^5.22.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.460.0",
@@ -32,4 +37,3 @@
     "typescript": "^5.6.3"
   }
 }
-
