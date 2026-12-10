@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ControlledToolActions } from '@/lib/services/tool-actions';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -163,6 +164,17 @@ export async function POST(
         reviewed_at: new Date(),
       },
     });
+
+    if (targetStatus !== complaint.status) {
+      await EmailService.sendStatusUpdate({
+        complaintId: complaint.id,
+        previousStatus: complaint.status,
+        updatedStatus: targetStatus,
+        explanation:
+          recommendation || rejection_reason || citizen_question || `Human review decision: ${action}.`,
+        eventSuffix: `hr-${updatedReview.id}`,
+      }).catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

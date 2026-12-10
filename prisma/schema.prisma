@@ -30,6 +30,7 @@ model User {
   resolution_reports  ResolutionReport[]
   approvals           Approval[]
   human_reviews       HumanReview[]
+  email_logs          EmailNotificationLog[]
 
   @@map("users")
 }
@@ -216,6 +217,7 @@ model Complaint {
   sla_risk_alerts            SlaRiskAlert[]
   duplicate_source_reviews   DuplicateCandidateReview[] @relation("DuplicateSource")
   duplicate_target_reviews   DuplicateCandidateReview[] @relation("DuplicateCandidate")
+  email_logs                 EmailNotificationLog[]
 
   @@index([department_id, status, created_at])
   @@index([root_incident_id])
@@ -671,5 +673,34 @@ model TextEmbedding {
   @@unique([source_type, source_id, model_name])
   @@index([source_type, model_name])
   @@map("text_embeddings")
+}
+
+model EmailNotificationLog {
+  id                  String    @id @default(uuid())
+  complaint_id        String?
+  complaint_token     String?
+  recipient_user_id   String?
+  recipient_email     String
+  recipient_role      String?
+  notification_type   String    // REGISTRATION_CONFIRMATION | STATUS_UPDATE | OFFICER_ASSIGNMENT | RESOLUTION_NOTIFICATION
+  subject             String
+  html_preview        String?
+  provider            String    // resend | simulated
+  provider_message_id String?
+  status              String    @default("PENDING") // PENDING | SENT | FAILED | SIMULATED
+  idempotency_key     String    @unique
+  attempt_count       Int       @default(1)
+  error_message       String?
+  sent_at             DateTime?
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @updatedAt
+
+  complaint Complaint? @relation(fields: [complaint_id], references: [id], onDelete: SetNull)
+  recipient User?      @relation(fields: [recipient_user_id], references: [id], onDelete: SetNull)
+
+  @@index([status, created_at])
+  @@index([complaint_id, created_at])
+  @@index([recipient_user_id, created_at])
+  @@map("email_notification_logs")
 }
 

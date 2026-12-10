@@ -4,6 +4,7 @@ import { readGovStore, writeGovStore } from '@/lib/gov-store';
 import { validateStateTransition } from '@/lib/state-machine';
 import { isStaffRole, requireAuth } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { EmailService } from '@/lib/services/email-service';
 
 /** SLA extension assumed for reopened cases: 48 hours expedited re-remediation window from reopen timestamp. */
 const REOPENED_CASE_SLA_HOURS = 48;
@@ -305,6 +306,18 @@ export async function POST(req: NextRequest) {
         idempotencyKey: `WH:${complaint.id}:COMPLAINT_CLOSED:mock`,
         customPayload: { confirmed_by_citizen: auth.user.id, rating: entry.rating },
       }).catch((e) => console.warn('[POST /api/feedback] close webhook notice:', e));
+    }
+
+    if (complaint.status !== updatedComplaint.status) {
+      await EmailService.sendStatusUpdate({
+        complaintId: complaint.id,
+        previousStatus: complaint.status,
+        updatedStatus: updatedComplaint.status,
+        explanation: isDispute
+          ? `Citizen disputed resolution and reopened grievance (#${updatedComplaint.reopen_count}).`
+          : 'Citizen confirmed resolution satisfaction and grievance was closed.',
+        eventSuffix: `fb-${updatedComplaint.reopen_count}`,
+      }).catch(() => {});
     }
 
     return NextResponse.json(

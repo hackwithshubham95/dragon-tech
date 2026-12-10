@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { validateStateTransition, getAvailableNextStates, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -133,6 +134,13 @@ export async function POST(
         customPayload: { from_status: complaint.status, to_status },
       }).catch((e) => console.warn('[POST status] webhook notice:', e));
     }
+
+    await EmailService.sendStatusUpdate({
+      complaintId: complaint.id,
+      previousStatus: complaint.status,
+      updatedStatus: to_status,
+      explanation: remarks || `Status updated from ${complaint.status} to ${to_status}`,
+    }).catch(() => {});
 
     return NextResponse.json({
       success: true,

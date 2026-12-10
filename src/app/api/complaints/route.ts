@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { EmailService } from '@/lib/services/email-service';
 import {
   resolveValidCitizenId,
   resolveValidDepartment,
@@ -306,6 +307,10 @@ export async function POST(req: NextRequest) {
         new_values: JSON.stringify({ complaint_id, category, status: initialStatus }),
       },
     });
+
+    if (!is_draft) {
+      await EmailService.sendRegistrationConfirmation(complaint.id).catch(() => {});
+    }
 
     return NextResponse.json({ success: true, complaint }, { status: 201 });
   } catch (error: any) {

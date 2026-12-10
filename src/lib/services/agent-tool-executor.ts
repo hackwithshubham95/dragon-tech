@@ -12,6 +12,7 @@ import { validateStateTransition } from '@/lib/state-machine';
 import { hasPermission, UserRole } from '@/lib/permissions';
 import { SecurityGuard } from '@/lib/security';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
+import { EmailService } from './email-service';
 
 export type AgentToolName =
   | 'tool_update_database_state'
@@ -295,6 +296,15 @@ export class AgentToolExecutor {
         description: summary,
       });
 
+      if (fromStatus !== toStatus) {
+        await EmailService.sendStatusUpdate({
+          complaintId: complaint.id,
+          previousStatus: fromStatus,
+          updatedStatus: toStatus,
+          explanation: remarks || `Autonomous workflow transitioned case to ${toStatus}.`,
+        }).catch(() => {});
+      }
+
       return { success: true, data: updated };
     } catch (err: any) {
       await persistToolLog({
@@ -547,6 +557,11 @@ export class AgentToolExecutor {
         isSimulated: false,
         description: summary,
       });
+
+      await EmailService.sendOfficerAssignment({
+        complaintId: complaint.id,
+        officerId: selectedOfficer.id,
+      }).catch(() => {});
 
       return { success: true, data: updated };
     } catch (err: any) {

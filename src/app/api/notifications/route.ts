@@ -23,17 +23,36 @@ export async function GET(req: NextRequest) {
       where.user_id = requestedUserId;
     }
 
-    const notifications = await prisma.notification.findMany({
-      where,
-      orderBy: { created_at: 'desc' },
-      take: 50,
-    });
+    const [notifications, unreadCount, emailLogs] = await Promise.all([
+      prisma.notification.findMany({
+        where,
+        orderBy: { created_at: 'desc' },
+        take: 50,
+      }),
+      prisma.notification.count({
+        where: { ...where, is_read: false },
+      }),
+      prisma.emailNotificationLog.findMany({
+        where: { recipient_user_id: where.user_id || auth.user.id },
+        orderBy: { created_at: 'desc' },
+        take: 30,
+        select: {
+          id: true,
+          complaint_id: true,
+          complaint_token: true,
+          recipient_email: true,
+          notification_type: true,
+          subject: true,
+          provider: true,
+          status: true,
+          error_message: true,
+          sent_at: true,
+          created_at: true,
+        },
+      }),
+    ]);
 
-    const unreadCount = await prisma.notification.count({
-      where: { ...where, is_read: false },
-    });
-
-    return NextResponse.json({ notifications, unreadCount });
+    return NextResponse.json({ notifications, unreadCount, emailLogs });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -174,6 +175,16 @@ export async function POST(
         }),
       },
     });
+
+    if (targetStatus !== complaint.status) {
+      await EmailService.sendStatusUpdate({
+        complaintId: complaint.id,
+        previousStatus: complaint.status,
+        updatedStatus: targetStatus,
+        explanation: `Executive sanction review completed (${decision}). ${comments || ''}`.trim(),
+        eventSuffix: `approve-${approvalRecord.id}`,
+      }).catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

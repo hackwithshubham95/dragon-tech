@@ -13,7 +13,8 @@ export type ModuleId =
   | 'desk'
   | 'supervisor'
   | 'field'
-  | 'estimation';
+  | 'estimation'
+  | 'emails';
 
 export interface ModuleDef {
   id: ModuleId;
@@ -115,6 +116,15 @@ export const MODULES: ModuleDef[] = [
     icon: 'Users',
     group: 'governance',
     blurb: 'Directory, ward beats, leave handover and account provisioning',
+  },
+  {
+    id: 'emails',
+    path: '/admin/emails',
+    label: 'Email Delivery Logs',
+    label_mr: 'ईमेल वितरण नोंदी',
+    icon: 'Mail',
+    group: 'governance',
+    blurb: 'Resend transactional email tracking, retries and failure audit',
   },
   {
     id: 'clerk',
@@ -233,8 +243,8 @@ export const ROLE_ACCESS: Record<string, ModuleId[]> = {
   field_engineer: ['command', 'grid', 'field'],
   senior_engineer: ['command', 'grid', 'ledger', 'field', 'estimation'],
   senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation', 'agents_hub', 'trace'],
-  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
   auditor: ['command', 'grid', 'audit', 'charter', 'ai', 'agents_hub', 'trace'],
 };
 

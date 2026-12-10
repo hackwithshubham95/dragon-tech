@@ -16,6 +16,7 @@ import { resolveValidDepartment, resolveValidZoneId } from './fk-resolver';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import { AutoResolveVerdict, recordAndApplySafeAutoResolve } from './auto-resolve';
 import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-scoring';
+import { EmailService } from './email-service';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -287,6 +288,9 @@ export class CaseOrchestrator {
     }
 
     const complaint = creationResult.data;
+
+    // 3a. Non-blocking Citizen Registration Confirmation Email
+    await EmailService.sendRegistrationConfirmation(complaint.id).catch(() => {});
 
     // 3b. T3 AI_SYSTEM Audit trail linked directly to registered complaint
     await recordAiSystemAudit({

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -118,6 +119,13 @@ export async function POST(
       idempotencyKey: `WH:${complaint.id}:COMPLAINT_CLOSED:mock`,
       customPayload: { closed_by: user?.id || null, citizen_rating: citizen_feedback_rating ?? null },
     }).catch((e) => console.warn('[POST close] webhook notice:', e));
+
+    await EmailService.sendStatusUpdate({
+      complaintId: complaint.id,
+      previousStatus: complaint.status,
+      updatedStatus: 'CLOSED',
+      explanation: closure_remarks || 'Formal municipal closure verified and completed.',
+    }).catch(() => {});
 
     return NextResponse.json({
       success: true,

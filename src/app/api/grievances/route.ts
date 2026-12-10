@@ -6,6 +6,7 @@ import { PolicyService } from '@/lib/services/policy-service';
 import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
+import { EmailService } from '@/lib/services/email-service';
 import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
 import {
@@ -399,8 +400,9 @@ export async function POST(req: NextRequest) {
       console.warn('Non-blocking auto-resolve verdict audit notice:', arErr);
     }
 
-    // Agent 06: Dispatch mock webhook & real-time status notification
+    // Agent 06 & Email: Dispatch mock webhook & registration confirmation email (non-blocking)
     try {
+      await EmailService.sendRegistrationConfirmation(created.id).catch(() => {});
       await AgentToolExecutor.toolDispatchWebhook({
         complaintId: created.id,
         eventType: 'GRIEVANCE_REGISTERED',
@@ -595,6 +597,32 @@ export async function PUT(req: NextRequest) {
         webhookTarget: 'mock',
         idempotencyKey: evt.idempotencyKey,
       }).catch((e) => console.warn('[PUT /api/grievances] webhook notice:', e));
+    }
+
+    // Real/Simulated Email notifications (non-blocking)
+    if (data.assigned_officer_id && data.assigned_officer_id !== existing.assigned_officer_id) {
+      await EmailService.sendOfficerAssignment({
+        complaintId: existing.id,
+        officerId: data.assigned_officer_id,
+      }).catch(() => {});
+    }
+    if (nextStatus && nextStatus !== existing.status) {
+      if (nextStatus === 'RESOLUTION_REPORTED' || nextStatus === 'CITIZEN_NOTIFIED') {
+        await EmailService.sendResolutionNotification({
+          complaintId: existing.id,
+          resolutionSummary: b.event?.remarks || 'Grievance work reported as resolved.',
+          resolvedAt: new Date(),
+          isVerified: true,
+          reportId: `put-${nextStatus}`,
+        }).catch(() => {});
+      } else {
+        await EmailService.sendStatusUpdate({
+          complaintId: existing.id,
+          previousStatus: existing.status,
+          updatedStatus: nextStatus,
+          explanation: b.event?.remarks || `Status updated to ${nextStatus}`,
+        }).catch(() => {});
+      }
     }
 
     return NextResponse.json(mapComplaintToUiGrievance(updated));
