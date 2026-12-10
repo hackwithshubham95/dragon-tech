@@ -3,11 +3,14 @@
 // 2. Sensitive case held for human review (HUMAN_REVIEW_REQUIRED, never auto-closed, 401/staff trace guard)
 // 3. Duplicate clustering (unique tokens preserved, RootIncident shared, priority invariant) & SLA escalation
 // 4. Citizen dispute reopens case through state machine (status history, event, notification, audit, webhook)
+const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { ROOT_DIR, createIsolatedTestDb, compileLibToTemp, httpRequest } = require('./test-db-helper');
 
 const dbCtx = createIsolatedTestDb('jansahayak-final-db-');
+const GOV_STORE_PATH = path.join(ROOT_DIR, 'data', 'gov-store.json');
+const ORIGINAL_GOV_STORE = fs.existsSync(GOV_STORE_PATH) ? fs.readFileSync(GOV_STORE_PATH, 'utf8') : null;
 
 async function run() {
   console.log('🏁 Starting Final Mandatory End-to-End Scenarios Suite (Isolated Temp DB)...\n');
@@ -299,6 +302,9 @@ async function run() {
       try {
         serverChild.kill();
       } catch {}
+    }
+    if (ORIGINAL_GOV_STORE !== null) {
+      fs.writeFileSync(GOV_STORE_PATH, ORIGINAL_GOV_STORE, 'utf8');
     }
     if (libCtx) libCtx.cleanup();
     dbCtx.cleanup();
