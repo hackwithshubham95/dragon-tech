@@ -2,6 +2,8 @@
 // Verifies all 10 Mandatory Safety Tests, Full Municipal Field Workflow,
 // Approval Gates (Approved, Rejected, Returned for Correction), Security/Privacy & Observability.
 
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
+const isolatedDb = createIsolatedTestDb('jansahayak-mvp-');
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
@@ -503,6 +505,7 @@ async function runProductionMvpTests() {
     process.exit(1);
   } finally {
     await prisma.$disconnect();
+    isolatedDb.cleanup();
   }
 }
 

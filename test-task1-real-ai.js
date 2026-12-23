@@ -7,6 +7,8 @@ const path = require('path');
 const Module = require('module');
 const { execFileSync, spawn } = require('child_process');
 const http = require('http');
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
+const isolatedDb = createIsolatedTestDb('jansahayak-t1real-');
 const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
@@ -307,7 +309,7 @@ async function runTask1Tests() {
     serverChild = spawn(process.execPath, [path.join(__dirname, 'node_modules/next/dist/bin/next'), 'dev', '-p', '3098'], {
       cwd: __dirname,
       stdio: 'pipe',
-      env: { ...process.env },
+      env: { ...process.env, DATABASE_URL: isolatedDb.dbUrl },
     });
 
     let ready = false;
@@ -422,6 +424,7 @@ async function runTask1Tests() {
       fs.rmSync(tempCompileDir, { recursive: true, force: true });
     }
     await prisma.$disconnect();
+    isolatedDb.cleanup();
   }
 }
 

@@ -1,4 +1,6 @@
 // JanSahayak AI - Comprehensive E2E Verification Test Suite
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
+const isolatedDb = createIsolatedTestDb('jansahayak-e2e-');
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
@@ -217,6 +219,7 @@ async function runTests() {
     process.exit(1);
   } finally {
     await prisma.$disconnect();
+    isolatedDb.cleanup();
   }
 }
 

@@ -1,6 +1,8 @@
 // JanSahayak AI - Comprehensive Automated Test Suite for AI Municipal Workflows
 // Verifies Intake, Policy, RAG, Duplicate Grouping, SLA Risk, Controlled Tools, and Human Review.
 
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
+const isolatedDb = createIsolatedTestDb('jansahayak-aiwf-');
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
@@ -174,6 +176,7 @@ async function runAiWorkflowTests() {
     process.exit(1);
   } finally {
     await prisma.$disconnect();
+    isolatedDb.cleanup();
   }
 }
 

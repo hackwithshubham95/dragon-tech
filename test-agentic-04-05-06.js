@@ -8,6 +8,8 @@ const crypto = require('crypto');
 const Module = require('module');
 const { execFileSync, spawn } = require('child_process');
 const http = require('http');
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
+const isolatedDb = createIsolatedTestDb('jansahayak-a0456-');
 const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
@@ -724,6 +726,7 @@ async function run() {
       {
         env: {
           ...process.env,
+          DATABASE_URL: isolatedDb.dbUrl,
           PORT: '3099',
           DEMO_MODE: 'false',
           JUDGE_SENIOR_EMAIL: 'senior@jansahayak.gov.in',
@@ -863,6 +866,7 @@ async function run() {
       fs.rmSync(tempCompileDir, { recursive: true, force: true });
     }
     await prisma.$disconnect();
+    isolatedDb.cleanup();
   }
 }
 
