@@ -444,6 +444,25 @@ async function run() {
         sensitiveTraceUnauth.statusCode === 401 && sensitiveTraceWrongCitizen.statusCode === 403,
         'Sensitive case trace blocks unauthenticated callers (401) and non-owner citizens (403)'
       );
+
+      // F. Signup always enforces CITIZEN role regardless of client-supplied role
+      const citizenPrivescAttemptEmail = `privesc.citizen.${Date.now()}@jansahayak.gov.in`;
+      createdEmails.push(citizenPrivescAttemptEmail);
+      const citizenPrivescRes = await httpRequest(
+        `${base}/api/auth/login`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        {
+          email: citizenPrivescAttemptEmail,
+          password: 'CitizenSecPassword#9',
+          signup: true,
+          role: 'ADMIN',
+          full_name: 'Escalation Test Citizen',
+        }
+      );
+      assert(
+        citizenPrivescRes.statusCode === 200 && citizenPrivescRes.json?.user?.role === 'CITIZEN',
+        'Self-registration attempting role=ADMIN always forces CITIZEN role'
+      );
     }
 
     console.log('\n======================================================');
