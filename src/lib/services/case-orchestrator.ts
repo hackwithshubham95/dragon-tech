@@ -4,7 +4,7 @@
 // Core principle: "AI recommends, coordinates, and records; authorised municipal personnel inspect, approve, perform, verify, and close."
 
 import { prisma } from '@/lib/prisma';
-import { getAiIntakeAdapter, IntakeInput, AiIntakeResult } from './ai-intake';
+import { getAiIntakeAdapter, getAiProviderStatus, IntakeInput, AiIntakeResult } from './ai-intake';
 import { PolicyService, PolicyEvaluationResult } from './policy-service';
 import { RagCaseMemoryService, RetrievedHistoricalCase } from './rag-service';
 import { DuplicateService, DuplicateDetectionResult } from './duplicate-service';
@@ -51,6 +51,7 @@ export class CaseOrchestrator {
    */
   static async analyzeIntake(input: IntakeInput): Promise<IntakeAnalysisPackage> {
     const correlationId = createCorrelationId('INTAKE');
+    const initialProviderStatus = getAiProviderStatus();
 
     return traceAgentStep(
       {
@@ -59,6 +60,10 @@ export class CaseOrchestrator {
         fromAgent: 'CITIZEN_CHANNEL',
         toAgent: 'AGENT_01_INTAKE',
         correlationId,
+        metadata: {
+          provider_mode: initialProviderStatus.provider_mode,
+          configured_model: initialProviderStatus.configured_model,
+        },
       },
       input,
       async () => {
@@ -70,6 +75,7 @@ export class CaseOrchestrator {
             fromAgent: 'ORCHESTRATOR',
             toAgent: 'AGENT_01',
             correlationId,
+            metadata: { provider_mode: initialProviderStatus.provider_mode },
           },
           input,
           () => intakeAdapter.extractGrievance(input)
@@ -97,6 +103,7 @@ export class CaseOrchestrator {
             toAgent: 'AGENT_02',
             correlationId,
             isSensitive: intakeResult.sensitive,
+            metadata: { provider_mode: intakeResult.provider_mode, model_used: intakeResult.model_used },
           },
           intakeResult,
           () => PolicyService.evaluateFromMaster(intakeResult)
@@ -126,6 +133,7 @@ export class CaseOrchestrator {
               toAgent: 'AGENT_03',
               correlationId,
               isSensitive: policyResult.sensitive_case || policyResult.identity_protection_required,
+              metadata: { provider_mode: intakeResult.provider_mode },
             },
             {
               text: intakeResult.description,
@@ -150,6 +158,7 @@ export class CaseOrchestrator {
               toAgent: 'AGENT_04',
               correlationId,
               isSensitive: policyResult.sensitive_case || policyResult.identity_protection_required,
+              metadata: { provider_mode: intakeResult.provider_mode },
             },
             {
               department_id: policyResult.department_id,
@@ -293,6 +302,7 @@ export class CaseOrchestrator {
         toAgent: 'AGENT_02',
         correlationId,
         isSensitive: aiResultMock.sensitive,
+        metadata: { provider_mode: aiResultMock.provider_mode, model_used: aiResultMock.model_used },
       },
       aiResultMock,
       () => PolicyService.evaluateFromMaster(aiResultMock)
@@ -319,6 +329,7 @@ export class CaseOrchestrator {
         toAgent: 'AGENT_04',
         correlationId,
         isSensitive: policyEval.sensitive_case,
+        metadata: { provider_mode: aiResultMock.provider_mode },
       },
       { category: confirmedCategory, location: confirmedLocation },
       () =>
@@ -618,6 +629,7 @@ export class CaseOrchestrator {
           correlationId,
           complaintToken: complaint.complaint_id,
           isSensitive: policyEval.sensitive_case,
+          metadata: { provider_mode: aiResultMock.provider_mode },
         },
         { complaintId: complaint.id, complaintToken: complaint.complaint_id },
         async () => {
@@ -665,6 +677,7 @@ export class CaseOrchestrator {
             correlationId,
             complaintToken: complaint.complaint_id,
             isSensitive: policyEval.sensitive_case,
+            metadata: { provider_mode: aiResultMock.provider_mode },
           },
           { complaintId: latestComplaint.complaint_id },
           async () => SlaRiskService.analyzeComplaintSla(latestComplaint, { historicalStats: hist })
