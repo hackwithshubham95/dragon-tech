@@ -318,6 +318,7 @@ async function run() {
         ['POST', '/api/events', { grievance_id: 'MH-MC-2026-DEMO-01', remarks: 'fake' }],
         ['POST', '/api/complaints', { description: 'unauth complaint' }],
         ['PATCH', '/api/complaints/MH-MC-2026-DEMO-01', { sensitive_flag: false }],
+        ['GET', '/api/observability'],
       ];
 
       let all401 = true;
@@ -369,6 +370,7 @@ async function run() {
         ['GET', '/api/dataset?type=summary'],
         ['GET', '/api/grievances/history'],
         ['PATCH', '/api/complaints/MH-MC-2026-DEMO-01', { sensitive_flag: false }],
+        ['GET', '/api/observability'],
       ];
 
       let all403 = true;

@@ -114,9 +114,12 @@ export default function AgentsHubPage() {
   const [toolLogsCount, setToolLogsCount] = useState(0);
   const [toolLoading, setToolLoading] = useState(false);
 
+  // Langfuse A2A observability state
+  const [observability, setObservability] = useState<any>(null);
+
   const loadBootstrap = useCallback(async () => {
     try {
-      const [sumRes, catRes, deptRes, histRes, slaRes, rootRes, logsRes, auditRes] = await Promise.all([
+      const [sumRes, catRes, deptRes, histRes, slaRes, rootRes, logsRes, auditRes, obsRes] = await Promise.all([
         fetch('/api/dataset?type=summary'),
         fetch('/api/categories'),
         fetch('/api/departments'),
@@ -125,6 +128,7 @@ export default function AgentsHubPage() {
         fetch('/api/root-incidents'),
         fetch('/api/agent/tools/logs'),
         fetch('/api/audit-logs?limit=10'),
+        fetch('/api/observability'),
       ]);
 
       if (sumRes.ok) setSummary(await sumRes.json());
@@ -153,6 +157,9 @@ export default function AgentsHubPage() {
       if (auditRes.ok) {
         const d = await auditRes.json();
         setAuditCount((d.audit_logs?.length || 0) + (d.agent_events?.length || 0));
+      }
+      if (obsRes.ok) {
+        setObservability(await obsRes.json());
       }
     } catch (e) {
       console.error('Failed to bootstrap agents hub', e);
@@ -775,6 +782,47 @@ export default function AgentsHubPage() {
                   Pipeline Executed (4 Autonomous Tools · Assignment + DB State + Webhook + Notification):
                 </p>
                 <pre className="whitespace-pre-wrap text-[11px]">{JSON.stringify(toolResult.result, null, 2)}</pre>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* A2A OBSERVABILITY: LANGFUSE */}
+        {activeTab === 'all' && (
+          <section className="rounded-2xl bg-slate-900 text-white border border-slate-800 p-5 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-bold text-sm text-white">
+                  Agent-to-Agent (A2A) Observability · Langfuse
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Tracks parent/child agent handoffs (`01 → 02 → 03/04 → 06 → 05`) with automatic sensitive-case PII redaction.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                <span
+                  className={`px-2.5 py-1 rounded-lg border ${
+                    observability?.langfuse?.configured
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  Langfuse: {observability?.langfuse?.configured ? 'CONNECTED' : 'STANDBY (Add keys in .env)'}
+                </span>
+              </div>
+            </div>
+            {(observability?.recentHops || []).length > 0 && (
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                {observability.recentHops.slice(0, 6).map((h: any) => (
+                  <div key={h.id} className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 text-[11px]">
+                    <div className="flex justify-between font-bold text-orange-300">
+                      <span>{h.fromAgent} → {h.toAgent}</span>
+                      <span className="text-emerald-400">{h.durationMs}ms</span>
+                    </div>
+                    <p className="text-slate-300 truncate">{h.traceName}</p>
+                    <p className="text-[10px] text-slate-500 font-mono truncate">{h.correlationId}</p>
+                  </div>
+                ))}
               </div>
             )}
           </section>

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export async function POST(req: NextRequest) {
   try {
@@ -40,55 +41,115 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let result = null;
+    const correlationId = createCorrelationId('TOOLS');
+    let result: any = null;
 
     switch (action) {
       case 'RUN_PIPELINE':
-        result = await AgentToolExecutor.executeAutonomousBackendPipeline(targetComplaintId);
+        result = await traceAgentStep(
+          {
+            traceName: 'Agent06_AutonomousBackendPipeline',
+            runType: 'tool',
+            fromAgent: 'AGENTS_HUB',
+            toAgent: 'AGENT_06',
+            correlationId,
+            complaintToken: targetComplaintId,
+          },
+          { targetComplaintId, params },
+          () => AgentToolExecutor.executeAutonomousBackendPipeline(targetComplaintId)
+        );
         break;
 
       case 'UPDATE_DB':
-        result = await AgentToolExecutor.toolUpdateDatabaseState({
-          complaintId: targetComplaintId,
-          toStatus: params.toStatus || 'TRIAGED',
-          remarks: params.remarks,
-          actorId: sessionUser.id,
-          actorRole: sessionUser.role,
-        });
+        result = await traceAgentStep(
+          {
+            traceName: 'Agent06_ToolUpdateDatabaseState',
+            runType: 'tool',
+            fromAgent: 'AGENTS_HUB',
+            toAgent: 'AGENT_06_DB',
+            correlationId,
+            complaintToken: targetComplaintId,
+          },
+          { targetComplaintId, toStatus: params.toStatus || 'TRIAGED' },
+          () =>
+            AgentToolExecutor.toolUpdateDatabaseState({
+              complaintId: targetComplaintId,
+              toStatus: params.toStatus || 'TRIAGED',
+              remarks: params.remarks,
+              actorId: sessionUser.id,
+              actorRole: sessionUser.role,
+            })
+        );
         break;
 
       case 'ASSIGN':
-        result = await AgentToolExecutor.toolAutonomousAssignment({
-          complaintId: targetComplaintId,
-          targetDepartmentId: params.targetDepartmentId,
-          targetOfficerId: params.targetOfficerId,
-          actorId: sessionUser.id,
-          actorRole: sessionUser.role,
-          reassign: Boolean(params.reassign),
-        });
+        result = await traceAgentStep(
+          {
+            traceName: 'Agent06_ToolAutonomousAssignment',
+            runType: 'tool',
+            fromAgent: 'AGENTS_HUB',
+            toAgent: 'AGENT_06_ASSIGN',
+            correlationId,
+            complaintToken: targetComplaintId,
+          },
+          { targetComplaintId, params },
+          () =>
+            AgentToolExecutor.toolAutonomousAssignment({
+              complaintId: targetComplaintId,
+              targetDepartmentId: params.targetDepartmentId,
+              targetOfficerId: params.targetOfficerId,
+              actorId: sessionUser.id,
+              actorRole: sessionUser.role,
+              reassign: Boolean(params.reassign),
+            })
+        );
         break;
 
       case 'WEBHOOK':
-        result = await AgentToolExecutor.toolDispatchWebhook({
-          complaintId: targetComplaintId,
-          eventType: params.eventType,
-          webhookTarget: params.webhookTarget || 'n8n',
-          idempotencyKey: params.idempotencyKey,
-          simulateFailure: Boolean(params.simulateFailure),
-          customPayload: params.customPayload,
-        });
+        result = await traceAgentStep(
+          {
+            traceName: 'Agent06_ToolDispatchWebhook',
+            runType: 'tool',
+            fromAgent: 'AGENTS_HUB',
+            toAgent: 'AGENT_06_WEBHOOK',
+            correlationId,
+            complaintToken: targetComplaintId,
+          },
+          { targetComplaintId, webhookTarget: params.webhookTarget || 'n8n' },
+          () =>
+            AgentToolExecutor.toolDispatchWebhook({
+              complaintId: targetComplaintId,
+              eventType: params.eventType,
+              webhookTarget: params.webhookTarget || 'n8n',
+              idempotencyKey: params.idempotencyKey,
+              simulateFailure: Boolean(params.simulateFailure),
+              customPayload: params.customPayload,
+            })
+        );
         break;
 
       case 'NOTIFICATION':
-        result = await AgentToolExecutor.toolSendMultichannelNotification({
-          complaintId: targetComplaintId,
-          channels: params.channels || ['WHATSAPP', 'EMAIL'],
-          eventType: params.eventType || 'COMPLAINT_REGISTRATION',
-          language: params.language,
-          customMessage: params.customMessage,
-          idempotencyKey: params.idempotencyKey,
-          simulateFailure: Boolean(params.simulateFailure),
-        });
+        result = await traceAgentStep(
+          {
+            traceName: 'Agent06_ToolSendNotification',
+            runType: 'tool',
+            fromAgent: 'AGENTS_HUB',
+            toAgent: 'AGENT_06_NOTIFY',
+            correlationId,
+            complaintToken: targetComplaintId,
+          },
+          { targetComplaintId, channels: params.channels || ['WHATSAPP', 'EMAIL'] },
+          () =>
+            AgentToolExecutor.toolSendMultichannelNotification({
+              complaintId: targetComplaintId,
+              channels: params.channels || ['WHATSAPP', 'EMAIL'],
+              eventType: params.eventType || 'COMPLAINT_REGISTRATION',
+              language: params.language,
+              customMessage: params.customMessage,
+              idempotencyKey: params.idempotencyKey,
+              simulateFailure: Boolean(params.simulateFailure),
+            })
+        );
         break;
 
       default:
@@ -100,6 +161,7 @@ export async function POST(req: NextRequest) {
     const isSuccess = result && 'success' in result ? result.success !== false : true;
     return NextResponse.json({
       success: isSuccess,
+      trace_id: correlationId,
       action,
       complaintId: targetComplaintId,
       result,
@@ -112,5 +174,7 @@ export async function POST(req: NextRequest) {
       { error: error.message || 'Tool execution failed' },
       { status: 500 }
     );
+  } finally {
+    await flushAgentTraces();
   }
 }

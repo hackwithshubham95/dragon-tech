@@ -21,6 +21,7 @@ import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
 import { Button, Card, ErrorNote, Spinner, Textarea, cx } from '@/components/ui';
 import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/components/cases';
+import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
 import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
 
@@ -203,6 +204,15 @@ export default function GrievanceDetailView({ id }: { id: string }) {
             </div>
           )}
         </Card>
+
+        <ComplaintRoadmapChart
+          token={g.token}
+          status={g.status}
+          stage={g.stage}
+          assignedTo={g.assigned_to}
+          departmentName={meta.deptName(g.department_id, pick)}
+          events={events}
+        />
 
         <div className="grid lg:grid-cols-[1.4fr_1fr] gap-5">
           <Card className="p-5 sm:p-6 bg-paper-2">

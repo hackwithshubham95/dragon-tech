@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SlaRiskService } from '@/lib/services/sla-risk-service';
 import { requireStaff } from '@/lib/server-auth';
+import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 function verifyCronSecretHeader(req: NextRequest): { provided: boolean; valid: boolean } {
   const headerVal = req.headers.get('x-cron-secret')?.trim() || '';
@@ -105,14 +106,38 @@ export async function POST(req: NextRequest) {
 
     if (action === 'RUN_MONITORING' || isCronCaller) {
       const triggerType = isCronCaller ? 'SCHEDULED' : 'MANUAL';
-      const result = await SlaRiskService.runMonitoringCycle(triggerType, department_id);
-      return NextResponse.json({ success: true, trigger_type: triggerType, ...result });
+      const correlationId = createCorrelationId('SLA');
+      const result = await traceAgentStep(
+        {
+          traceName: 'Agent05_RunMonitoringCycle',
+          runType: 'chain',
+          fromAgent: isCronCaller ? 'CRON_SCHEDULER' : 'SUPERVISOR_RADAR',
+          toAgent: 'AGENT_05',
+          correlationId,
+        },
+        { trigger_type: triggerType, department_id },
+        () => SlaRiskService.runMonitoringCycle(triggerType, department_id)
+      );
+      return NextResponse.json({ success: true, trigger_type: triggerType, trace_id: correlationId, ...result });
     }
 
-    const result = await SlaRiskService.triggerPreemptiveEscalations(department_id);
-    return NextResponse.json({ success: true, ...result });
+    const correlationId = createCorrelationId('SLA');
+    const result = await traceAgentStep(
+      {
+        traceName: 'Agent05_PreemptiveEscalation',
+        runType: 'chain',
+        fromAgent: 'AGENT_05',
+        toAgent: 'SUPERVISOR_ESCALATION',
+        correlationId,
+      },
+      { department_id },
+      () => SlaRiskService.triggerPreemptiveEscalations(department_id)
+    );
+    return NextResponse.json({ success: true, trace_id: correlationId, ...result });
   } catch (error: any) {
     console.error('SLA monitoring execution error:', error);
     return NextResponse.json({ error: error.message || 'Monitoring execution failed' }, { status: 500 });
+  } finally {
+    await flushAgentTraces();
   }
 }

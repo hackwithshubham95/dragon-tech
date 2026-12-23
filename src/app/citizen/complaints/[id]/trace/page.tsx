@@ -6,6 +6,7 @@ import Link from 'next/link';
 import CitizenShell from '@/components/CitizenShell';
 import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
+import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
 import { useAuth } from '@/context/AuthContext';
 import {
   Shield,
@@ -77,6 +78,7 @@ interface AuditPackage {
   errors: string[];
   model_version: string;
   policy_version: string;
+  current_status?: string;
   decision_trace: TraceStep[];
   explainability?: any;
   view_mode: 'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED';
@@ -320,6 +322,14 @@ export default function ComplaintTracePage() {
           </pre>
         </div>
       )}
+
+      {/* 10-Step Winding Complaint Progress Roadmap Chart */}
+      <ComplaintRoadmapChart
+        token={auditPkg.case_id}
+        status={auditPkg.current_status || auditPkg.status_changes?.[auditPkg.status_changes.length - 1]?.to}
+        departmentName={auditPkg.department_selected?.name}
+        events={auditPkg.decision_trace}
+      />
 
       {/* Supporting Evidence Panels */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">

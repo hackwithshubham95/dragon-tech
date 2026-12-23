@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import { getAiProviderStatus, verifyGeminiModelWithGoogleApi } from '@/lib/services/ai-intake';
 import { validateEmbeddingModelConfig } from '@/lib/services/embedding-service';
+import { flushAgentTraces } from '@/lib/observability/agent-tracer';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,5 +65,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error('AI Intake error:', error);
     return NextResponse.json({ error: error.message || 'AI Intake analysis failed' }, { status: 500 });
+  } finally {
+    await flushAgentTraces();
   }
 }

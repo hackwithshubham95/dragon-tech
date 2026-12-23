@@ -110,6 +110,8 @@ export interface ComplaintAuditPackage {
   errors: string[];
   model_version: string;
   policy_version: string;
+  current_status?: string;
+  sla_deadline?: Date | string | null;
   decision_trace: DecisionTraceStep[];
   explainability: DecisionExplainability;
   view_mode: 'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED';
@@ -604,6 +606,8 @@ export class DecisionTraceService {
       errors: [],
       model_version: modelVersionStr,
       policy_version: policyVersionStr,
+      current_status: complaint.status,
+      sla_deadline: complaint.sla_deadline,
       decision_trace: sanitizedTrace,
       explainability,
       view_mode: viewMode,
