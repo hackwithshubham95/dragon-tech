@@ -14,7 +14,7 @@ import CitizenShell from '@/components/CitizenShell';
 type Filter = 'all' | 'active' | 'resolved' | 'closed';
 
 export default function MyGrievancesView() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { user } = useAuth();
   const [rows, setRows] = useState<Grievance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -135,7 +135,7 @@ export default function MyGrievancesView() {
                 {filtered.length > 1 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-muted mr-1">
-                      Preview Chart:
+                      {lang === 'mr' ? 'प्रगती तक्ता:' : lang === 'hi' ? 'प्रगति चार्ट:' : 'Preview Chart:'}
                     </span>
                     {filtered.slice(0, 6).map((item) => {
                       const isSel = item.id === selectedGrievance.id;

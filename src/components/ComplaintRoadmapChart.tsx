@@ -217,27 +217,42 @@ export function resolveActiveRoadmapStep(
 
   // Check Prisma / upper-case status codes as well
   const statusMap: Record<string, number> = {
+    draft: 1,
     registered: 1,
     triaged: 2,
     open: 2,
     more_info_required: 3,
+    waiting_for_citizen_information: 3,
+    duplicate_related: 3,
     human_review_required: 3,
     assigned: 4,
     inspection_pending: 5,
     inspection_completed: 5,
+    action_planned: 6,
+    waiting_for_external_agency: 6,
     approval_pending: 7,
     approved: 7,
+    work_assigned: 8,
+    verification_pending: 8,
     in_progress: 8,
     escalated: 8,
+    reopened: 8,
+    resolution_reported: 9,
+    citizen_notified: 9,
     work_completed: 9,
     resolved: 9,
     closed: 10,
-    reopened: 8,
+    cancelled_with_reason: 10,
     rejected: 10,
   };
 
   if (statusMap[st] && statusMap[st] > step) {
     step = statusMap[st];
+  }
+
+  // Reopened disputes stay in active remediation (step 8), never pushed to historical 9/10 closure events
+  if (st === 'reopened') {
+    return 8;
   }
 
   // Also scan event trail to never under-report progress if events exist
@@ -292,6 +307,12 @@ export default function ComplaintRoadmapChart({
       completed: 'Completed',
       pending: 'Upcoming',
       progress: 'Overall Progress',
+      escalated: 'Escalated',
+      reopened: 'Reopened',
+      humanReview: 'Human Review Gate',
+      clickHint: 'Click any step circle for stage details',
+      deptLabel: 'Dept',
+      officerLabel: 'Officer',
     },
     mr: {
       title: 'तक्रार प्रगती व अद्यतन तक्ता',
@@ -301,6 +322,12 @@ export default function ComplaintRoadmapChart({
       completed: 'पूर्ण झाले',
       pending: 'पुढील टप्पा',
       progress: 'एकूण प्रगती',
+      escalated: 'वरिष्ठांकडे वर्ग',
+      reopened: 'पुन्हा उघडली',
+      humanReview: 'मानवी तपासणी कक्ष',
+      clickHint: 'तपशीलासाठी कोणत्याही टप्प्यावर क्लिक करा',
+      deptLabel: 'विभाग',
+      officerLabel: 'अधिकारी',
     },
     hi: {
       title: 'शिकायत प्रगति व अपडेट चार्ट',
@@ -310,6 +337,12 @@ export default function ComplaintRoadmapChart({
       completed: 'पूर्ण',
       pending: 'आगामी',
       progress: 'कुल प्रगति',
+      escalated: 'उच्च अधिकारी को अग्रसारित',
+      reopened: 'पुनः खोली गई',
+      humanReview: 'मानव समीक्षा द्वार',
+      clickHint: 'विवरण के लिए किसी भी चरण पर क्लिक करें',
+      deptLabel: 'विभाग',
+      officerLabel: 'अधिकारी',
     },
   }[l];
 
@@ -352,17 +385,17 @@ export default function ComplaintRoadmapChart({
             )}
             {isEscalated && (
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
-                Escalated
+                {headings.escalated}
               </span>
             )}
             {isReopened && (
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                Reopened
+                {headings.reopened}
               </span>
             )}
             {isHumanReview && (
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
-                Human Review Gate
+                {headings.humanReview}
               </span>
             )}
           </div>
@@ -786,7 +819,7 @@ export default function ComplaintRoadmapChart({
               {headings.pending}
             </text>
             <text x="960" y="12" textAnchor="end" fontSize="11" fill="#64748b">
-              Click any step circle for stage details
+              {headings.clickHint}
             </text>
           </g>
         </svg>
@@ -882,12 +915,12 @@ export default function ComplaintRoadmapChart({
           <div className="text-xs text-slate-600 sm:text-right shrink-0 space-y-0.5">
             {departmentName && (
               <p>
-                Dept: <strong className="text-slate-900">{departmentName}</strong>
+                {headings.deptLabel}: <strong className="text-slate-900">{departmentName}</strong>
               </p>
             )}
             {assignedTo && (
               <p>
-                Officer: <strong className="text-slate-900">{assignedTo}</strong>
+                {headings.officerLabel}: <strong className="text-slate-900">{assignedTo}</strong>
               </p>
             )}
           </div>

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, ScanSearch, Search } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
+import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import { useMeta } from '@/context/MetaContext';
 import { Button, Card, EmptyState, ErrorNote, Input } from '@/components/ui';
@@ -14,6 +15,7 @@ import CitizenShell from '@/components/CitizenShell';
 
 export default function TrackTokenView() {
   const { t, pick, lang, tCategory } = useI18n();
+  const { user } = useAuth();
   const meta = useMeta();
   const [token, setToken] = useState('');
   const [result, setResult] = useState<Grievance[] | null>(null);
@@ -65,6 +67,21 @@ export default function TrackTokenView() {
             </Button>
           </form>
         </Card>
+
+        {!user && (
+          <Card className="p-4 border-[#E7D8B6] bg-[#FDF8EC] text-sm text-[#6E4F12] flex flex-wrap items-center justify-between gap-3">
+            <span>
+              {lang === 'mr'
+                ? 'फक्त तुमच्या स्वतःच्या तक्रारी पाहण्यासाठी कृपया साइन इन करा.'
+                : lang === 'hi'
+                  ? 'केवल अपनी शिकायतें देखने के लिए कृपया साइन इन करें।'
+                  : 'Sign in with your citizen account to track your submitted complaint tokens.'}
+            </span>
+            <Link href="/login">
+              <Button size="sm">{t('login')}</Button>
+            </Link>
+          </Card>
+        )}
 
         {err && <ErrorNote message={err} />}
 

@@ -62,11 +62,12 @@ export async function GET(req: NextRequest) {
 
     const sessionUser = getAuthenticatedUser(req);
     const staffAuthorized = isStaffRole(sessionUser?.role);
+    const publicTransparencyBoard = isPublic === 'true' && !token && !id && !citizenUserId;
 
     if (!sessionUser) {
-      if (citizenUserId || (isPublic !== 'true' && !token && !id)) {
+      if (!publicTransparencyBoard) {
         return NextResponse.json(
-          { error: 'Authentication required to list private grievances.' },
+          { error: 'Authentication required to inspect citizen grievances.' },
           { status: 401 }
         );
       }
@@ -85,18 +86,15 @@ export async function GET(req: NextRequest) {
       andClauses.push({ OR: [{ id }, { complaint_id: id }] });
     }
     if (token) {
-      where.complaint_id = { contains: token.toUpperCase() };
+      where.complaint_id = token.trim().toUpperCase();
     }
     if (!sessionUser) {
       where.sensitive_flag = false;
     } else if (!staffAuthorized) {
-      if (citizenUserId) {
+      if (!publicTransparencyBoard) {
         where.citizen_id = sessionUser.id;
-      } else if (isPublic === 'true' || token || id) {
-        // Citizens tracking a token or public feed still cannot view other citizens' sensitive cases
-        andClauses.push({ OR: [{ citizen_id: sessionUser.id }, { sensitive_flag: false }] });
       } else {
-        where.citizen_id = sessionUser.id;
+        where.sensitive_flag = false;
       }
     } else if (citizenUserId) {
       where.citizen_id = citizenUserId;

@@ -450,6 +450,24 @@ async function run() {
         'Sensitive case trace blocks unauthenticated callers (401) and non-owner citizens (403)'
       );
 
+      // Token tracking isolation: unauth blocked (401); second citizen sees 0 rows for another citizen's token or partial prefix
+      const unauthTokenRes = await httpRequest(`${base}/api/grievances?token=MH-MC-2026-DEMO-01`);
+      const otherCitizenTokenRes = await httpRequest(`${base}/api/grievances?token=MH-MC-2026-DEMO-01`, {
+        headers: { Cookie: citizenCookie },
+      });
+      const otherCitizenPartialRes = await httpRequest(`${base}/api/grievances?token=MH-MC`, {
+        headers: { Cookie: citizenCookie },
+      });
+      assert(
+        unauthTokenRes.statusCode === 401 &&
+          otherCitizenTokenRes.statusCode === 200 &&
+          Array.isArray(otherCitizenTokenRes.json) &&
+          otherCitizenTokenRes.json.length === 0 &&
+          Array.isArray(otherCitizenPartialRes.json) &&
+          otherCitizenPartialRes.json.length === 0,
+        'Citizen token tracking (/track & /api/grievances?token=) blocks anonymous (401) and never leaks another citizen token or partial prefix'
+      );
+
       // F. Signup always enforces CITIZEN role regardless of client-supplied role
       const citizenPrivescAttemptEmail = `privesc.citizen.${Date.now()}@jansahayak.gov.in`;
       createdEmails.push(citizenPrivescAttemptEmail);
