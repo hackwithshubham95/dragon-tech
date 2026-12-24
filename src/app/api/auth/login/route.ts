@@ -131,9 +131,20 @@ export async function POST(req: NextRequest) {
       }
 
       if (authMode === 'PASSWORD_SESSION') {
+        const isKnownDemoPassAttempt = ['demo123', 'demo1234', 'admin123'].includes(rawPassword.trim());
+        const isSeededDemoAccount = DEMO_ACCOUNTS.some(
+          (a) => a.email.toLowerCase() === String(user.email || '').toLowerCase()
+        );
+        if (!demoEnabled && isKnownDemoPassAttempt && isSeededDemoAccount) {
+          return NextResponse.json(
+            { error: 'Demo passwords are disabled unless DEMO_MODE=true.' },
+            { status: 401 }
+          );
+        }
+
         const isDemoPassword =
           demoEnabled &&
-          ['demo123', 'demo1234', 'admin123'].includes(rawPassword.trim()) &&
+          isKnownDemoPassAttempt &&
           (!user.password_hash ||
             ['demo123', 'demo1234', 'admin123'].includes(user.password_hash) ||
             verifyPassword(rawPassword.trim(), user.password_hash));

@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const http = require('http');
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
 
 function checkUrl(url, cookie = '', timeoutMs = 8000) {
   return new Promise((resolve) => {
@@ -72,6 +73,7 @@ async function sleep(ms) {
 }
 
 async function run() {
+  const isolatedDb = createIsolatedTestDb('jansahayak-srv-');
   console.log('🌐 Starting JanSahayak Next.js Server on port 3000...');
 
   const ephemeralJudgePass = crypto.randomBytes(16).toString('hex');
@@ -79,6 +81,7 @@ async function run() {
   const child = spawn(isWindows ? 'npx.cmd' : 'npx', ['next', 'dev', '-p', '3000'], {
     env: {
       ...process.env,
+      DATABASE_URL: isolatedDb.dbUrl,
       PORT: '3000',
       DEMO_MODE: 'false',
       JUDGE_EMAIL: 'admin@jansahayak.gov.in',
@@ -118,6 +121,7 @@ async function run() {
   if (!serverReady) {
     console.error('❌ Server failed to respond in time.');
     child.kill('SIGTERM');
+    isolatedDb.cleanup();
     process.exit(1);
   }
 
@@ -190,6 +194,7 @@ async function run() {
   console.log('\n🛑 Shutting down test server...');
   child.kill('SIGTERM');
   await sleep(1000);
+  isolatedDb.cleanup();
 
   if (failed === 0) {
     console.log('\n🎉 ALL 17 ENDPOINTS & AUTH GATES PROBED SUCCESSFULLY!');
