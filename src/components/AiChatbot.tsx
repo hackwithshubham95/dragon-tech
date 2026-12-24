@@ -110,6 +110,8 @@ interface ChatLocaleCopy {
   confirmBtn: string;
   submittingBtn: string;
   editLocationLabel: string;
+  editDepartmentLabel: string;
+  editCategoryLabel: string;
   editDescriptionLabel: string;
   editUrgencyLabel: string;
   urgencyOptions: Record<'LOW' | 'MEDIUM' | 'HIGH' | 'EMERGENCY', string>;
@@ -179,6 +181,8 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     confirmBtn: 'Confirm & Submit',
     submittingBtn: 'Submitting...',
     editLocationLabel: 'Location / Landmark',
+    editDepartmentLabel: 'Responsible Department',
+    editCategoryLabel: 'Category',
     editDescriptionLabel: 'Description',
     editUrgencyLabel: 'Urgency Level',
     urgencyOptions: {
@@ -265,6 +269,8 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     confirmBtn: 'तक्रार दाखल करा',
     submittingBtn: 'नोंदणी सुरू आहे...',
     editLocationLabel: 'स्थळ / खूण',
+    editDepartmentLabel: 'जबाबदार विभाग',
+    editCategoryLabel: 'तक्रार प्रकार',
     editDescriptionLabel: 'वर्णन',
     editUrgencyLabel: 'तातडीची पातळी',
     urgencyOptions: {
@@ -351,6 +357,8 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     confirmBtn: 'शिकायत दर्ज करें',
     submittingBtn: 'पंजीकरण हो रहा है...',
     editLocationLabel: 'स्थान / पहचान',
+    editDepartmentLabel: 'जिम्मेदार विभाग',
+    editCategoryLabel: 'शिकायत श्रेणी',
     editDescriptionLabel: 'विवरण',
     editUrgencyLabel: 'प्राथमिकता स्तर',
     urgencyOptions: {
@@ -434,10 +442,62 @@ export default function AiChatbot({
 
   // Edit draft states
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [editedDepartmentId, setEditedDepartmentId] = useState('');
+  const [editedDepartmentName, setEditedDepartmentName] = useState('');
+  const [editedCategory, setEditedCategory] = useState('');
+  const [editedSubcategory, setEditedSubcategory] = useState('');
   const [editedLocation, setEditedLocation] = useState('');
   const [editedDescription, setEditedDescription] = useState('');
   const [editedUrgency, setEditedUrgency] = useState<string>('MEDIUM');
+  const [deptOptions, setDeptOptions] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [categoryOptions, setCategoryOptions] = useState<
+    Array<{
+      category_id: string;
+      category: string;
+      subcategory: string;
+      responsible_department_id: string;
+      responsible_department: string;
+      sla_days: number;
+    }>
+  >([]);
   const [isSubmittingTicket, setIsSubmittingTicket] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetch('/api/departments').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch('/api/categories').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([deptData, catData]) => {
+      if (!active) return;
+      if (Array.isArray(deptData?.departments)) {
+        setDeptOptions(
+          deptData.departments.map((d: any) => ({
+            id: String(d.id),
+            code: String(d.code || ''),
+            name: String(d.name || ''),
+          }))
+        );
+      }
+      if (Array.isArray(catData?.categories)) {
+        setCategoryOptions(catData.categories);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const resolveMunicipalDeptForMaster = (masterDeptId?: string, categoryId?: string) => {
+    const codeMap: Record<string, string> = {
+      D001: 'PWD', D002: 'WTR', D003: 'SWM', D004: 'SAN', D005: 'ELE',
+      D006: 'PWD', D007: 'PWD', D008: 'PWD', D009: 'SWM', D010: 'SWM',
+      D011: 'PWD', D012: 'PWD', D013: 'WTR', D014: 'SWM', D015: 'SWM',
+      D016: 'ELE', D017: 'SWM', D018: 'SWM', D019: 'PWD', D020: 'SWM',
+    };
+    const catOverride: Record<string, string> = { C006: 'SWM', C007: 'SWM', C008: 'SAN' };
+    const code = (categoryId && catOverride[categoryId]) || (masterDeptId && codeMap[masterDeptId]) || '';
+    return deptOptions.find((d) => d.code.toUpperCase() === code) || null;
+  };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
@@ -610,9 +670,9 @@ export default function AiChatbot({
           citizenId,
           confirmedCategory: draft.category,
           confirmedSubcategory: draft.subcategory,
-          confirmedDescription: editedDescription || draft.description,
-          confirmedLocation: editedLocation || draft.location_text,
-          confirmedUrgency: editedUrgency || draft.urgency,
+          confirmedDescription: draft.description,
+          confirmedLocation: draft.location_text,
+          confirmedUrgency: draft.urgency,
           confirmedDepartmentId: draft.department_id,
           originalText: draft.raw_text,
           language: lang,
@@ -638,7 +698,7 @@ export default function AiChatbot({
                 id: complaint.id,
                 complaint_id: complaint.complaint_id,
                 status: complaint.status || 'SUBMITTED',
-                department: draft.department_name,
+                department: complaint.department?.name || draft.department_name,
                 sla_hours: draft.sla_hours || 48,
               },
             };
@@ -899,6 +959,10 @@ export default function AiChatbot({
                           type="button"
                           onClick={() => {
                             setEditingDraftId(msg.id);
+                            setEditedDepartmentId(msg.structuredDraft?.department_id || '');
+                            setEditedDepartmentName(msg.structuredDraft?.department_name || '');
+                            setEditedCategory(msg.structuredDraft?.category || '');
+                            setEditedSubcategory(msg.structuredDraft?.subcategory || '');
                             setEditedLocation(msg.structuredDraft?.location_text || '');
                             setEditedDescription(msg.structuredDraft?.description || '');
                             setEditedUrgency(msg.structuredDraft?.urgency || 'MEDIUM');
@@ -926,6 +990,81 @@ export default function AiChatbot({
                     </div>
                   ) : (
                     <div className="space-y-2 text-[11px]">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="font-semibold text-ink block mb-0.5">{copy.editDepartmentLabel}</label>
+                          <select
+                            data-testid="edit-department-select"
+                            value={editedDepartmentId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              const matched = deptOptions.find((d) => d.id === nextId);
+                              setEditedDepartmentId(nextId);
+                              if (matched) setEditedDepartmentName(matched.name);
+                            }}
+                            className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
+                          >
+                            {!deptOptions.some((d) => d.id === msg.structuredDraft?.department_id) &&
+                              msg.structuredDraft?.department_id && (
+                                <option value={msg.structuredDraft.department_id}>
+                                  {msg.structuredDraft.department_name}
+                                </option>
+                              )}
+                            {deptOptions.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name} ({d.code})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="font-semibold text-ink block mb-0.5">{copy.editCategoryLabel}</label>
+                          <select
+                            data-testid="edit-category-select"
+                            value={
+                              categoryOptions.find(
+                                (c) =>
+                                  c.category === editedCategory &&
+                                  (!editedSubcategory || c.subcategory === editedSubcategory)
+                              )?.category_id || '__current__'
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__current__') return;
+                              const cat = categoryOptions.find((c) => c.category_id === val);
+                              if (!cat) return;
+                              setEditedCategory(cat.category);
+                              setEditedSubcategory(cat.subcategory);
+                              const mappedDept = resolveMunicipalDeptForMaster(
+                                cat.responsible_department_id,
+                                cat.category_id
+                              );
+                              if (mappedDept) {
+                                setEditedDepartmentId(mappedDept.id);
+                                setEditedDepartmentName(mappedDept.name);
+                              }
+                            }}
+                            className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
+                          >
+                            {!categoryOptions.some(
+                              (c) =>
+                                c.category === editedCategory &&
+                                (!editedSubcategory || c.subcategory === editedSubcategory)
+                            ) && (
+                              <option value="__current__">
+                                {editedCategory || msg.structuredDraft?.category}
+                                {editedSubcategory ? ` — ${editedSubcategory}` : ''}
+                              </option>
+                            )}
+                            {categoryOptions.map((c) => (
+                              <option key={c.category_id} value={c.category_id}>
+                                {c.category_id}: {c.category} — {c.subcategory}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
                       <div>
                         <label className="font-semibold text-ink block mb-0.5">{copy.editLocationLabel}</label>
                         <input
@@ -971,6 +1110,10 @@ export default function AiChatbot({
                           onClick={() =>
                             handleConfirmRegistration(msg.id, {
                               ...msg.structuredDraft!,
+                              department_id: editedDepartmentId || msg.structuredDraft!.department_id,
+                              department_name: editedDepartmentName || msg.structuredDraft!.department_name,
+                              category: editedCategory || msg.structuredDraft!.category,
+                              subcategory: editedSubcategory || msg.structuredDraft!.subcategory,
                               location_text: editedLocation,
                               description: editedDescription,
                               urgency: editedUrgency as any,
