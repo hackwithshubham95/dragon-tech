@@ -8,7 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import { useMeta } from '@/context/MetaContext';
 import { Button, Card, EmptyState, ErrorNote, Input } from '@/components/ui';
-import { PriorityBadge, SlaBar, StageTrack, StatusBadge } from '@/components/cases';
+import { PriorityBadge, SlaBar, StatusBadge } from '@/components/cases';
 import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
 import { fmtDate } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
@@ -112,16 +112,27 @@ export default function TrackTokenView() {
             <div className="mt-5">
               <SlaBar g={g} />
             </div>
-            <div className="mt-5 pt-4 border-t border-line">
-              <StageTrack stage={g.stage} />
-            </div>
             <div className="mt-5">
               <ComplaintRoadmapChart
+                variant="stepper8"
+                grievanceId={g.id}
                 token={g.token}
                 status={g.status}
+                rawStatus={g.raw_status}
                 stage={g.stage}
                 assignedTo={g.assigned_to}
                 departmentName={meta.deptName(g.department_id, pick)}
+                estimatedCost={g.estimated_cost}
+                createdAt={g.created_at}
+                updatedAt={g.updated_at}
+                dueAt={g.due_at}
+                resolvedAt={g.resolved_at}
+                closedAt={g.closed_at}
+                onLiveSync={(updated) =>
+                  setResult((prev) =>
+                    prev ? prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r)) : prev
+                  )
+                }
               />
             </div>
             <Link href={`/g/${g.id}`} className="inline-block mt-4">

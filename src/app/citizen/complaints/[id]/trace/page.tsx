@@ -323,10 +323,12 @@ export default function ComplaintTracePage() {
         </div>
       )}
 
-      {/* 10-Step Winding Complaint Progress Roadmap Chart */}
+      {/* 4-Step Live Complaint Progress Tracking Line */}
       <ComplaintRoadmapChart
+        grievanceId={id}
         token={auditPkg.case_id}
         status={auditPkg.current_status || auditPkg.status_changes?.[auditPkg.status_changes.length - 1]?.to}
+        rawStatus={auditPkg.current_status}
         departmentName={auditPkg.department_selected?.name}
         events={auditPkg.decision_trace}
       />

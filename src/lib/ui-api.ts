@@ -74,6 +74,7 @@ export interface Grievance {
   reopen_count?: number;
   sla_hours: number;
   created_at: string;
+  updated_at?: string;
   due_at: string | null;
   resolved_at: string | null;
   closed_at: string | null;
@@ -84,6 +85,7 @@ export interface Grievance {
   approval_status: string;
   confidence_score?: number | null;
   sensitive_flag?: boolean;
+  needs_officer?: boolean;
   ai_summary?: string;
   ai_sentiment?: string;
   ai_sentiment_source?: string;
@@ -197,8 +199,25 @@ const qs = (params?: Record<string, unknown>) => {
   return s ? `?${s}` : '';
 };
 
+export const GRIEVANCE_LIVE_CHANNEL = 'jansahayak-grievance-live';
+export const GRIEVANCE_LIVE_EVENT = 'jansahayak:grievance-live';
+
+export function emitGrievanceLiveUpdate(detail?: { path?: string }) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(GRIEVANCE_LIVE_EVENT, { detail }));
+  } catch {}
+  try {
+    if ('BroadcastChannel' in window) {
+      const ch = new BroadcastChannel(GRIEVANCE_LIVE_CHANNEL);
+      ch.postMessage({ type: 'UPDATED', at: Date.now(), ...detail });
+      ch.close();
+    }
+  } catch {}
+}
+
 export async function apiGet<T>(path: string, params?: Record<string, unknown>): Promise<T> {
-  const res = await fetch(`/api/${path}${qs(params)}`);
+  const res = await fetch(`/api/${path}${qs(params)}`, { cache: 'no-store' });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Request failed (${res.status})`);
   return res.json();
 }
@@ -210,7 +229,11 @@ export async function apiSend<T>(path: string, method: 'POST' | 'PUT' | 'DELETE'
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Request failed (${res.status})`);
-  return res.json();
+  const data = await res.json();
+  if (/^(grievances|approvals|inspections|feedback|events|complaints|sla)/.test(path)) {
+    emitGrievanceLiveUpdate({ path });
+  }
+  return data;
 }
 
 export async function uploadEvidence(file: File): Promise<string> {

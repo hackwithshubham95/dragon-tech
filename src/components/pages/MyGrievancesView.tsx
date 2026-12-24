@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { FilePlus2, Inbox, RefreshCw, Search } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
 import { useAuth } from '@/context/AuthContext';
+import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
 import { Button, Card, EmptyState, ErrorNote, Input, SkeletonRows, Tabs } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
@@ -14,8 +15,9 @@ import CitizenShell from '@/components/CitizenShell';
 type Filter = 'all' | 'active' | 'resolved' | 'closed';
 
 export default function MyGrievancesView() {
-  const { t, lang } = useI18n();
+  const { t, lang, pick } = useI18n();
   const { user } = useAuth();
+  const meta = useMeta();
   const [rows, setRows] = useState<Grievance[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
@@ -157,10 +159,21 @@ export default function MyGrievancesView() {
                   </div>
                 )}
                 <ComplaintRoadmapChart
+                  grievanceId={selectedGrievance.id}
                   token={selectedGrievance.token}
                   status={selectedGrievance.status}
+                  rawStatus={selectedGrievance.raw_status}
                   stage={selectedGrievance.stage}
                   assignedTo={selectedGrievance.assigned_to}
+                  departmentName={meta.deptName(selectedGrievance.department_id, pick)}
+                  createdAt={selectedGrievance.created_at}
+                  updatedAt={selectedGrievance.updated_at}
+                  dueAt={selectedGrievance.due_at}
+                  resolvedAt={selectedGrievance.resolved_at}
+                  closedAt={selectedGrievance.closed_at}
+                  onLiveSync={(updated) =>
+                    setRows((prev) => prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r)))
+                  }
                 />
               </div>
             )}

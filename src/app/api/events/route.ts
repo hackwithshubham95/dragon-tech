@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+
+export const dynamic = 'force-dynamic';
 import { mapPrismaStatusToStage } from '@/lib/prisma-mappers';
 import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
 

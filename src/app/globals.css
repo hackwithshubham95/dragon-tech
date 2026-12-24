@@ -94,6 +94,24 @@ h1, h2, h3, .font-display {
 }
 .pulse-ring { animation: pulse-ring 2.2s infinite; }
 
+@keyframes track-shine {
+  0% { transform: translateX(-100%); opacity: 0.25; }
+  50% { opacity: 0.95; }
+  100% { transform: translateX(220%); opacity: 0.25; }
+}
+.live-track-shine {
+  animation: track-shine 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes wave-flow {
+  0% { stroke-dashoffset: 36; }
+  100% { stroke-dashoffset: 0; }
+}
+.live-wave-flow {
+  stroke-dasharray: 22 6;
+  animation: wave-flow 1.4s linear infinite;
+}
+
 @keyframes marquee {
   from { transform: translateX(0); }
   to { transform: translateX(-50%); }

@@ -244,6 +244,7 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     reopen_count: c.reopen_count ?? 0,
     sla_hours: slaHours,
     created_at: new Date(c.created_at).toISOString(),
+    updated_at: new Date(c.updated_at).toISOString(),
     due_at: new Date(c.sla_deadline).toISOString(),
     resolved_at:
       c.status === 'RESOLUTION_REPORTED' || c.status === 'CITIZEN_NOTIFIED'
@@ -257,6 +258,7 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     approval_status: approvalStatus,
     confidence_score: c.confidence_score ?? null,
     sensitive_flag: !!c.sensitive_flag,
+    needs_officer: Boolean(c.needs_officer),
     ai_summary: String(aiExtracted?.summary || c.description || c.original_text || '').slice(0, 140),
     ai_sentiment: aiSentiment,
     ai_sentiment_source: aiSentimentSource,

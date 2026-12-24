@@ -206,12 +206,23 @@ export default function GrievanceDetailView({ id }: { id: string }) {
         </Card>
 
         <ComplaintRoadmapChart
+          grievanceId={g.id}
           token={g.token}
           status={g.status}
+          rawStatus={g.raw_status}
           stage={g.stage}
           assignedTo={g.assigned_to}
           departmentName={meta.deptName(g.department_id, pick)}
+          createdAt={g.created_at}
+          updatedAt={g.updated_at}
+          dueAt={g.due_at}
+          resolvedAt={g.resolved_at}
+          closedAt={g.closed_at}
           events={events}
+          onLiveSync={(updated, evs) => {
+            setG((prev) => (prev ? { ...prev, ...updated } : prev));
+            if (evs.length > 0) setEvents(evs);
+          }}
         />
 
         <div className="grid lg:grid-cols-[1.4fr_1fr] gap-5">
