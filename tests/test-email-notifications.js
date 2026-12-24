@@ -441,11 +441,26 @@ async function run() {
       data: { configured_email: officerVerifiedEmail, verified_at: new Date() },
     });
 
-    // Test PUT /api/grievances department assignment + POST /api/complaints/[id]/assign officer assignment via HTTP
+    // Test PUT /api/grievances department assignment & officer assignment + POST /api/complaints/[id]/assign via HTTP
     const rPutDept = await httpRequest(
       `${baseUrl}/api/grievances`,
       { method: 'PUT', headers: { Cookie: adminCookie } },
       { id: regSensitive.complaint.id, department_id: deptWtr.id }
+    );
+    const rPutOfficer = await httpRequest(
+      `${baseUrl}/api/grievances`,
+      { method: 'PUT', headers: { Cookie: adminCookie } },
+      { id: regSensitive.complaint.id, assigned_to: 'Seeded JE (Field JE)' }
+    );
+    const putAssignmentRow = await libPrisma.complaintAssignment.findFirst({
+      where: { complaint_id: regSensitive.complaint.id, assigned_to_user_id: officerUser.id },
+    });
+    const putAuditRow = await libPrisma.auditLog.findFirst({
+      where: { complaint_id: regSensitive.complaint.id, action: 'ASSIGN_OFFICER' },
+    });
+    assert(
+      rPutOfficer.statusCode === 200 && Boolean(putAssignmentRow) && Boolean(putAuditRow),
+      'PUT /api/grievances officer assignment writes ComplaintAssignment and AuditLog records cleanly'
     );
     const rPostAssign = await httpRequest(
       `${baseUrl}/api/complaints/${regRoutine.complaint.id}/assign`,

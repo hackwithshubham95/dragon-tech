@@ -450,6 +450,7 @@ export async function PUT(req: NextRequest) {
         b.due_at ||
         b.priority ||
         b.assigned_to ||
+        b.assigned_officer_id ||
         b.stage ||
         b.status ||
         b.approval_status ||
@@ -490,13 +491,52 @@ export async function PUT(req: NextRequest) {
       data.urgency = uMap[b.priority] || existing.urgency;
     }
 
-    if (b.assigned_to) {
-      const officerUser = await prisma.user.findFirst({
-        where: { name: { contains: String(b.assigned_to) } },
-        include: { officer: true },
+    let resolvedOfficerRecord: { id: string; user_id: string; designation: string; user: { name: string } } | null = null;
+    if (b.assigned_officer_id) {
+      const byId = await prisma.officer.findUnique({
+        where: { id: String(b.assigned_officer_id) },
+        include: { user: { select: { name: true } } },
       });
-      if (officerUser?.officer) {
-        data.assigned_officer_id = officerUser.officer.id;
+      if (!byId) {
+        return NextResponse.json({ error: `Invalid assigned_officer_id '${b.assigned_officer_id}'.` }, { status: 400 });
+      }
+      data.assigned_officer_id = byId.id;
+      resolvedOfficerRecord = byId;
+    } else if (b.assigned_to) {
+      const rawAssignee = String(b.assigned_to).trim();
+      const cleanName = rawAssignee.split('(')[0].trim();
+      const targetDeptId = data.department_id || existing.department_id;
+
+      const byExact = await prisma.officer.findFirst({
+        where: {
+          department_id: targetDeptId,
+          user: { name: { in: Array.from(new Set([rawAssignee, cleanName].filter(Boolean))) } },
+        },
+        include: { user: { select: { name: true } } },
+      });
+      const byExactAnyDept =
+        byExact ||
+        (await prisma.officer.findFirst({
+          where: { user: { name: { in: Array.from(new Set([rawAssignee, cleanName].filter(Boolean))) } } },
+          include: { user: { select: { name: true } } },
+        }));
+      const byContains =
+        byExactAnyDept ||
+        (await prisma.officer.findFirst({
+          where: {
+            department_id: targetDeptId,
+            user: { name: { contains: cleanName || rawAssignee } },
+          },
+          include: { user: { select: { name: true } } },
+        })) ||
+        (await prisma.officer.findFirst({
+          where: { user: { name: { contains: cleanName || rawAssignee } } },
+          include: { user: { select: { name: true } } },
+        }));
+
+      if (byContains) {
+        data.assigned_officer_id = byContains.id;
+        resolvedOfficerRecord = byContains;
       }
     }
 
@@ -555,7 +595,68 @@ export async function PUT(req: NextRequest) {
           complaint_id: existing.id,
           from_status: existing.status,
           to_status: nextStatus,
+          changed_by_id: auth.user.id,
           remarks: b.event?.remarks || `Status updated to ${nextStatus}`,
+        },
+      });
+    }
+
+    let createdAssignmentId: string | null = null;
+    if (
+      data.assigned_officer_id &&
+      data.assigned_officer_id !== existing.assigned_officer_id &&
+      resolvedOfficerRecord
+    ) {
+      const assignmentRow = await prisma.complaintAssignment.create({
+        data: {
+          complaint_id: existing.id,
+          assigned_to_user_id: resolvedOfficerRecord.user_id,
+          assigned_by_user_id: auth.user.id,
+          role: resolvedOfficerRecord.designation,
+          notes: b.event?.remarks || `Assigned to ${resolvedOfficerRecord.user.name} via grievance desk`,
+        },
+      });
+      createdAssignmentId = assignmentRow.id;
+
+      await prisma.auditLog.create({
+        data: {
+          user_id: auth.user.id,
+          actor_type: 'HUMAN',
+          action: 'ASSIGN_OFFICER',
+          entity_type: 'Complaint',
+          entity_id: existing.id,
+          complaint_id: existing.id,
+          old_values: JSON.stringify({ assigned_officer_id: existing.assigned_officer_id || null }),
+          new_values: JSON.stringify({
+            assigned_officer_id: data.assigned_officer_id,
+            assigned_to_name: resolvedOfficerRecord.user.name,
+            assignment_id: assignmentRow.id,
+          }),
+        },
+      });
+    } else if (
+      (data.department_id && data.department_id !== existing.department_id) ||
+      (nextStatus && nextStatus !== existing.status)
+    ) {
+      await prisma.auditLog.create({
+        data: {
+          user_id: auth.user.id,
+          actor_type: 'HUMAN',
+          action:
+            data.department_id && data.department_id !== existing.department_id
+              ? 'ROUTE_DEPARTMENT'
+              : 'UPDATE_STATUS',
+          entity_type: 'Complaint',
+          entity_id: existing.id,
+          complaint_id: existing.id,
+          old_values: JSON.stringify({
+            department_id: existing.department_id,
+            status: existing.status,
+          }),
+          new_values: JSON.stringify({
+            department_id: updated.department_id,
+            status: updated.status,
+          }),
         },
       });
     }
@@ -613,7 +714,7 @@ export async function PUT(req: NextRequest) {
         complaintId: existing.id,
         departmentId: updated.department_id,
         officerId: data.assigned_officer_id,
-        assignmentId: `officer:${data.assigned_officer_id}:${updated.updated_at.getTime()}`,
+        assignmentId: createdAssignmentId || `officer:${data.assigned_officer_id}:${updated.updated_at.getTime()}`,
         mode: 'ASSIGN_OFFICER',
       }).catch(() => {});
     }

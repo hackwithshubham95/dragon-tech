@@ -3,6 +3,8 @@ import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { prisma } from '@/lib/prisma';
 import { requireStaff } from '@/lib/server-auth';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req: NextRequest) {
   try {
     const auth = requireStaff(req);

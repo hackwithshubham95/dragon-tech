@@ -6,6 +6,8 @@ import { prisma } from '@/lib/prisma';
 import { RagCaseMemoryService } from '@/lib/services/rag-service';
 import { requireStaff } from '@/lib/server-auth';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req: NextRequest) {
   try {
     const auth = requireStaff(req);
