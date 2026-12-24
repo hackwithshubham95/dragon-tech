@@ -5,6 +5,7 @@ const path = require('path');
 const Module = require('module');
 const { execFileSync, spawn } = require('child_process');
 const http = require('http');
+const { createIsolatedTestDb } = require('./tests/test-db-helper');
 
 function compileLibToTemp() {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jansahayak-mr-'));
@@ -87,6 +88,7 @@ async function run() {
   let failed = 0;
   let tempDir = null;
   let serverChild = null;
+  const isolatedDb = createIsolatedTestDb('jansahayak-mr-srv-');
 
   function assert(cond, msg) {
     if (cond) {
@@ -139,7 +141,7 @@ async function run() {
     serverChild = spawn(process.execPath, [path.join(__dirname, 'node_modules/next/dist/bin/next'), 'dev', '-p', '3097'], {
       cwd: __dirname,
       stdio: 'pipe',
-      env: { ...process.env },
+      env: { ...process.env, DATABASE_URL: isolatedDb.dbUrl },
     });
 
     let ready = false;
@@ -187,6 +189,7 @@ async function run() {
     process.exitCode = 1;
   } finally {
     if (serverChild) serverChild.kill('SIGTERM');
+    isolatedDb.cleanup();
     if (tempDir && fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }

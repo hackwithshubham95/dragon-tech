@@ -15,7 +15,7 @@
 4. Click **Confirm & Submit**. Point out:
    - `AUTO_RESOLVE_V1` evaluates all 7 safety conditions (`master_allows_auto_resolution`, `not_sensitive`, `not_identity_hiding`, `no_ai_failure`, `confidence >= threshold`, `no_cost_field_contractor_approval`, `no_safety_or_legal_flag`).
    - Because all 7 pass, the case transitions strictly via `AI_SYSTEM` to **`CITIZEN_NOTIFIED`** (never jumping to `CLOSED`), creates an unverified `ResolutionReport`, and records `AUTO_RESOLVED` simulated webhook + T3 `AI_SYSTEM` audit logs.
-   - Open `/trace` or click **View Decision Trace** to show the green `AUTO_RESOLVE_V1` 7-condition breakdown and PII masking in `Public Masked` mode.
+   - Open `/trace` (or `/citizen/complaints/[id]/trace`) to show the 10-step **Live Complaint Update Chart (`ComplaintRoadmapChart`)** highlighting Stage 9/10, the green `AUTO_RESOLVE_V1` 7-condition breakdown in `ExplainabilityPanel`, PII masking in `Public Masked` mode, and A2A Langfuse hop status on `/admin/agents-hub`.
 
 ---
 
