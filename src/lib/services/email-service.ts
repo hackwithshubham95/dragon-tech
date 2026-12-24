@@ -1,25 +1,45 @@
-// JanSahayak AI - Real Email Notification Delivery & Management Service (Phase 3 & 5)
-// Supports Resend HTTPS API (fetch) with honest SIMULATED fallback when disabled/unconfigured,
-// bounded retry logic, idempotency protection, strict email validation, and non-blocking safety.
+// JanSahayak AI - Automatic Admin & Verified-Officer Email Notification Service
+// Hard rules enforced:
+// - EMAIL_MODE defaults to "simulated" (never opens a network connection unless EMAIL_MODE === "real")
+// - Recipients are ONLY: (a) configured ADMIN_NOTIFICATION_EMAIL and (b) admin-configured + VERIFIED officer/department emails
+// - Never emails citizens, dataset directory emails, or unverified seeded officer addresses
+// - Never blocks or fails complaint registration or assignment actions
+// - Safe transactional retry: a SENT notification can never be sent twice even under concurrent requests
 
+import nodemailer from 'nodemailer';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import {
   EmailNotificationType,
-  renderOfficerAssignmentEmail,
-  renderRegistrationConfirmationEmail,
-  renderResolutionNotificationEmail,
-  renderStatusUpdateEmail,
+  renderAssignmentEmail,
+  renderNewComplaintAdminEmail,
+  renderOfficerVerificationEmail,
   stripHtmlToText,
 } from './email-templates';
 
 const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const NON_ROUTABLE_SYNTHETIC_DOMAINS = ['.invalid', '.local', '.test', '.example'];
 
+export interface SmtpSendParams {
+  from: string;
+  to: string;
+  cc?: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+export type SmtpTransportHandler = (
+  params: SmtpSendParams
+) => Promise<{ ok: boolean; messageId?: string; error?: string }>;
+
 export interface EmailProviderStatus {
+  mode: 'real' | 'simulated';
   enabled: boolean;
-  provider: 'resend' | 'simulated';
+  provider: 'smtp' | 'simulated';
   configured: boolean;
+  smtpConfigured: boolean;
+  adminEmailConfigured: boolean;
   fromAddress: string;
   baseUrl: string;
   reason?: string;
@@ -27,7 +47,7 @@ export interface EmailProviderStatus {
 
 export interface EmailSendResult {
   success: boolean;
-  status: 'SENT' | 'FAILED' | 'SIMULATED' | 'PENDING';
+  status: 'SENT' | 'FAILED' | 'SIMULATED' | 'PENDING' | 'SKIPPED_NO_OFFICER';
   deduplicated?: boolean;
   logId?: string;
   provider: string;
@@ -51,138 +71,225 @@ export function isSyntheticNonRoutableEmail(email: string): boolean {
 }
 
 export function sanitizeEmailError(raw: unknown): string {
-  const str = String(raw || 'Unknown email provider error')
+  let str = String(raw || 'Unknown email provider error');
+  const secretsToScrub = [
+    process.env.SMTP_PASS,
+    process.env.RESEND_API_KEY,
+    process.env.SESSION_SECRET,
+  ];
+  for (const secret of secretsToScrub) {
+    const val = (secret || '').trim();
+    if (val && val.length >= 4) {
+      str = str.split(val).join('[REDACTED_SECRET]');
+    }
+  }
+  str = str
     .replace(/\bre_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]');
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/(password|pass|auth|secret|token)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
   return SecurityGuard.redactPiiText(str).slice(0, 400);
 }
 
-export function getEmailProviderStatus(): EmailProviderStatus {
-  const rawEnabled = (process.env.EMAIL_ENABLED || '').trim().toLowerCase();
-  const providerPref = (process.env.EMAIL_PROVIDER || 'resend').trim().toLowerCase();
-  const apiKey = (process.env.RESEND_API_KEY || '').trim();
-  const fromAddress = (process.env.EMAIL_FROM || 'JanSahayak AI <onboarding@resend.dev>').trim();
-  const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || 'http://localhost:3000')
+export function getAdminNotificationEmail(): string {
+  return (process.env.ADMIN_NOTIFICATION_EMAIL || '').trim();
+}
+
+export function getAppBaseUrl(): string {
+  return (
+    process.env.APP_BASE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.APP_URL ||
+    'http://localhost:3000'
+  )
     .trim()
     .replace(/\/$/, '');
+}
 
-  const enabled = rawEnabled === 'true';
-  const configured = enabled && providerPref === 'resend' && Boolean(apiKey) && apiKey !== 'mock';
+export function getEmailProviderStatus(): EmailProviderStatus {
+  const mode =
+    (process.env.EMAIL_MODE || 'simulated').trim().toLowerCase() === 'real' ? 'real' : 'simulated';
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpPort = Number((process.env.SMTP_PORT || '587').trim());
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+  const fromAddress = (process.env.EMAIL_FROM || smtpUser || 'JanSahayak AI <noreply@localhost>').trim();
+  const baseUrl = getAppBaseUrl();
+  const adminEmail = getAdminNotificationEmail();
 
-  if (!enabled) {
+  const smtpConfigured = Boolean(smtpHost && Number.isFinite(smtpPort) && smtpPort > 0 && smtpUser && smtpPass);
+  const adminEmailConfigured = isValidEmailAddress(adminEmail);
+
+  if (mode !== 'real') {
     return {
+      mode: 'simulated',
       enabled: false,
       provider: 'simulated',
       configured: false,
+      smtpConfigured,
+      adminEmailConfigured,
       fromAddress,
       baseUrl,
-      reason: 'EMAIL_ENABLED is not true; recording honest SIMULATED status.',
+      reason: 'EMAIL_MODE is simulated (default); no network connection is opened.',
     };
   }
-  if (!apiKey || apiKey === 'mock') {
+
+  if (!smtpConfigured && !EmailService.hasTransportOverride()) {
     return {
+      mode: 'real',
       enabled: true,
-      provider: 'simulated',
+      provider: 'smtp',
       configured: false,
+      smtpConfigured: false,
+      adminEmailConfigured,
       fromAddress,
       baseUrl,
-      reason: 'RESEND_API_KEY is missing; recording honest SIMULATED status.',
+      reason: 'EMAIL_MODE=real requires SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS.',
     };
   }
+
   return {
+    mode: 'real',
     enabled: true,
-    provider: 'resend',
+    provider: 'smtp',
     configured: true,
+    smtpConfigured,
+    adminEmailConfigured,
     fromAddress,
     baseUrl,
   };
 }
 
+let customTransportOverride: SmtpTransportHandler | null = null;
+
 export class EmailService {
-  private static async deliverViaResend(params: {
-    apiKey: string;
-    from: string;
-    to: string;
-    subject: string;
-    html: string;
-  }): Promise<{ ok: boolean; messageId?: string; retryable: boolean; error?: string }> {
-    const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${params.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          from: params.from,
-          to: [params.to],
-          subject: params.subject,
-          html: params.html,
-          text: stripHtmlToText(params.html),
-        }),
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (res.ok && payload?.id) {
-        return { ok: true, messageId: String(payload.id), retryable: false };
+  /** Injects a fake transport for isolated automated tests (never use real SMTP in tests). */
+  static setSmtpTransportOverride(handler: SmtpTransportHandler | null) {
+    customTransportOverride = handler;
+  }
+
+  static hasTransportOverride(): boolean {
+    return Boolean(customTransportOverride);
+  }
+
+  private static async deliverViaSmtp(params: SmtpSendParams): Promise<{
+    ok: boolean;
+    messageId?: string;
+    error?: string;
+  }> {
+    if (customTransportOverride) {
+      try {
+        return await customTransportOverride(params);
+      } catch (err: any) {
+        return { ok: false, error: sanitizeEmailError(err?.message || err) };
       }
-      const errMsg = payload?.message || payload?.error || `HTTP ${res.status}`;
+    }
+
+    const host = (process.env.SMTP_HOST || '').trim();
+    const port = Number((process.env.SMTP_PORT || '587').trim());
+    const user = (process.env.SMTP_USER || '').trim();
+    const pass = (process.env.SMTP_PASS || '').trim();
+
+    if (!host || !user || !pass || !Number.isFinite(port) || port <= 0) {
       return {
         ok: false,
-        retryable: res.status >= 500 || res.status === 429,
-        error: sanitizeEmailError(errMsg),
+        error: 'SMTP configuration incomplete (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS required).',
+      };
+    }
+
+    try {
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure: port === 465,
+        auth: { user, pass },
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 10000,
+      });
+
+      const info = await transporter.sendMail({
+        from: params.from,
+        to: params.to,
+        ...(params.cc ? { cc: params.cc } : {}),
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+      });
+
+      return {
+        ok: true,
+        messageId: info?.messageId ? String(info.messageId) : `smtp-${Date.now()}`,
       };
     } catch (err: any) {
       return {
         ok: false,
-        retryable: true,
-        error: sanitizeEmailError(err?.name === 'AbortError' ? 'Resend API request timed out (8s)' : err?.message || err),
+        error: sanitizeEmailError(err?.message || err),
       };
-    } finally {
-      clearTimeout(tid);
     }
   }
 
+  private static async isComplaintRestricted(complaint: {
+    sensitive_flag: boolean;
+    identity_protection_flag: boolean;
+    category: string;
+  }): Promise<boolean> {
+    if (complaint.sensitive_flag || complaint.identity_protection_flag) {
+      return true;
+    }
+    const master = await prisma.grievanceCategoryMaster
+      .findFirst({
+        where: { category: complaint.category },
+        select: { sensitive: true, identity_hiding: true },
+      })
+      .catch(() => null);
+    return Boolean(master?.sensitive || master?.identity_hiding);
+  }
+
   /**
-   * Core idempotent email sender with validation, retries, and DB delivery tracking.
-   * Never marks SIMULATED as SENT, never leaks credentials, and never throws to break caller workflows.
+   * Core idempotent email dispatcher with simulation support, secret-safe error storage,
+   * and safe retry/dedup protection. Never throws to caller workflows.
    */
   static async sendTransactionalEmail(params: {
     complaintId?: string | null;
     complaintToken?: string | null;
     recipientUserId?: string | null;
     recipientEmail?: string | null;
+    ccEmail?: string | null;
     recipientRole?: string | null;
     notificationType: EmailNotificationType;
     subject: string;
     html: string;
     idempotencyKey: string;
-    maxAttempts?: number;
+    existingLogId?: string;
   }): Promise<EmailSendResult> {
     const {
       complaintId = null,
       complaintToken = null,
       recipientUserId = null,
       recipientEmail = '',
+      ccEmail = null,
       recipientRole = null,
       notificationType,
       subject,
       html,
       idempotencyKey,
-      maxAttempts = 2,
+      existingLogId,
     } = params;
 
     const cleanEmail = (recipientEmail || '').trim();
+    const cleanCc = ccEmail && isValidEmailAddress(ccEmail) && ccEmail.trim().toLowerCase() !== cleanEmail.toLowerCase()
+      ? ccEmail.trim()
+      : null;
+
     const providerStatus = getEmailProviderStatus();
 
     try {
-      // 1. Idempotency / duplicate email prevention
-      const existing = await prisma.emailNotificationLog.findUnique({
-        where: { idempotency_key: idempotencyKey },
-      });
-      if (existing && (existing.status === 'SENT' || existing.status === 'SIMULATED')) {
+      // 1. Duplicate/idempotency check unless retrying an explicitly claimed row
+      const existing = existingLogId
+        ? await prisma.emailNotificationLog.findUnique({ where: { id: existingLogId } })
+        : await prisma.emailNotificationLog.findUnique({ where: { idempotency_key: idempotencyKey } });
+
+      if (!existingLogId && existing && (existing.status === 'SENT' || existing.status === 'SIMULATED')) {
         return {
           success: true,
           status: existing.status as EmailSendResult['status'],
@@ -193,16 +300,16 @@ export class EmailService {
         };
       }
 
-      // 2. Validate recipient email strictly before attempting delivery
+      // 2. Hard Rule 2 check: never send externally to synthetic/seeded demo domains
       if (!isValidEmailAddress(cleanEmail)) {
-        const errMsg = `Invalid recipient email address`;
+        const errMsg = sanitizeEmailError('Invalid or missing recipient email address.');
         const log = existing
           ? await prisma.emailNotificationLog.update({
               where: { id: existing.id },
               data: {
                 status: 'FAILED',
                 error_message: errMsg,
-                attempt_count: existing.attempt_count + 1,
+                attempt_count: existingLogId ? existing.attempt_count : existing.attempt_count + 1,
               },
             })
           : await prisma.emailNotificationLog.create({
@@ -210,11 +317,12 @@ export class EmailService {
                 complaint_id: complaintId,
                 complaint_token: complaintToken,
                 recipient_user_id: recipientUserId,
-                recipient_email: SecurityGuard.redactPiiText(cleanEmail || '(missing)').slice(0, 120),
+                recipient_email: cleanEmail ? SecurityGuard.redactPiiText(cleanEmail).slice(0, 120) : '(missing)',
+                cc: cleanCc,
                 recipient_role: recipientRole,
                 notification_type: notificationType,
                 subject: subject.slice(0, 200),
-                html_preview: html.slice(0, 2000),
+                html_preview: html.slice(0, 12000),
                 provider: providerStatus.provider,
                 status: 'FAILED',
                 idempotency_key: idempotencyKey,
@@ -231,12 +339,12 @@ export class EmailService {
         };
       }
 
-      // 3. Synthetic non-routable demo address or unconfigured/disabled provider -> SIMULATED (honest)
+      // 3. Enforce Simulated Mode (default) — NEVER open any network connection!
       const isSynthetic = isSyntheticNonRoutableEmail(cleanEmail);
-      if (!providerStatus.configured || isSynthetic) {
+      if (providerStatus.mode !== 'real' || isSynthetic) {
         const simMsg = isSynthetic
-          ? 'Synthetic demo recipient skipped external delivery [SIMULATED].'
-          : providerStatus.reason || 'Email delivery simulated (provider disabled/unconfigured).';
+          ? 'Synthetic demo recipient blocked from external SMTP [SIMULATED].'
+          : providerStatus.reason || 'Simulated email recorded (EMAIL_MODE=simulated).';
 
         const log = existing
           ? await prisma.emailNotificationLog.update({
@@ -244,10 +352,11 @@ export class EmailService {
               data: {
                 provider: 'simulated',
                 status: 'SIMULATED',
-                error_message: null,
-                html_preview: html.slice(0, 2000),
+                cc: cleanCc,
+                error_message: simMsg,
+                html_preview: html.slice(0, 12000),
                 sent_at: new Date(),
-                attempt_count: existing.attempt_count + 1,
+                attempt_count: existingLogId ? existing.attempt_count : existing.attempt_count + 1,
               },
             })
           : await prisma.emailNotificationLog.create({
@@ -256,10 +365,11 @@ export class EmailService {
                 complaint_token: complaintToken,
                 recipient_user_id: recipientUserId,
                 recipient_email: cleanEmail,
+                cc: cleanCc,
                 recipient_role: recipientRole,
                 notification_type: notificationType,
                 subject: subject.slice(0, 200),
-                html_preview: html.slice(0, 2000),
+                html_preview: html.slice(0, 12000),
                 provider: 'simulated',
                 status: 'SIMULATED',
                 idempotency_key: idempotencyKey,
@@ -269,22 +379,6 @@ export class EmailService {
               },
             });
 
-        if (recipientUserId) {
-          await prisma.notification
-            .create({
-              data: {
-                user_id: recipientUserId,
-                complaint_id: complaintId,
-                channel: 'EMAIL',
-                title: `[SIMULATED] ${subject.slice(0, 140)}`,
-                message: stripHtmlToText(html).slice(0, 320),
-                delivery_status: 'SIMULATED',
-                is_read: false,
-              },
-            })
-            .catch(() => {});
-        }
-
         return {
           success: true,
           status: 'SIMULATED',
@@ -293,16 +387,57 @@ export class EmailService {
         };
       }
 
-      // 4. Create or transition log record to PENDING before real provider call
+      // 4. Real mode without valid SMTP configuration fails transparently without calling network
+      if (!providerStatus.configured) {
+        const errMsg = sanitizeEmailError(providerStatus.reason || 'SMTP configuration missing in real mode.');
+        const log = existing
+          ? await prisma.emailNotificationLog.update({
+              where: { id: existing.id },
+              data: {
+                provider: 'smtp',
+                status: 'FAILED',
+                error_message: errMsg,
+                attempt_count: existingLogId ? existing.attempt_count : existing.attempt_count + 1,
+              },
+            })
+          : await prisma.emailNotificationLog.create({
+              data: {
+                complaint_id: complaintId,
+                complaint_token: complaintToken,
+                recipient_user_id: recipientUserId,
+                recipient_email: cleanEmail,
+                cc: cleanCc,
+                recipient_role: recipientRole,
+                notification_type: notificationType,
+                subject: subject.slice(0, 200),
+                html_preview: html.slice(0, 12000),
+                provider: 'smtp',
+                status: 'FAILED',
+                idempotency_key: idempotencyKey,
+                attempt_count: 1,
+                error_message: errMsg,
+              },
+            });
+        return {
+          success: false,
+          status: 'FAILED',
+          logId: log.id,
+          provider: 'smtp',
+          error: errMsg,
+        };
+      }
+
+      // 5. Claim / create PENDING log before real SMTP delivery
       const pendingLog = existing
         ? await prisma.emailNotificationLog.update({
             where: { id: existing.id },
             data: {
               status: 'PENDING',
-              provider: 'resend',
+              provider: 'smtp',
+              cc: cleanCc,
               subject: subject.slice(0, 200),
-              html_preview: html.slice(0, 2000),
-              attempt_count: existing.attempt_count + 1,
+              html_preview: html.slice(0, 12000),
+              attempt_count: existingLogId ? existing.attempt_count : existing.attempt_count + 1,
             },
           })
         : await prisma.emailNotificationLog.create({
@@ -311,108 +446,63 @@ export class EmailService {
               complaint_token: complaintToken,
               recipient_user_id: recipientUserId,
               recipient_email: cleanEmail,
+              cc: cleanCc,
               recipient_role: recipientRole,
               notification_type: notificationType,
               subject: subject.slice(0, 200),
-              html_preview: html.slice(0, 2000),
-              provider: 'resend',
+              html_preview: html.slice(0, 12000),
+              provider: 'smtp',
               status: 'PENDING',
               idempotency_key: idempotencyKey,
               attempt_count: 1,
             },
           });
 
-      const apiKey = (process.env.RESEND_API_KEY || '').trim();
-      let lastErr = 'Delivery failed';
-      let attemptsUsed = pendingLog.attempt_count;
+      const effectiveCc = cleanCc && !isSyntheticNonRoutableEmail(cleanCc) ? cleanCc : undefined;
+      const delivery = await this.deliverViaSmtp({
+        from: providerStatus.fromAddress,
+        to: cleanEmail,
+        cc: effectiveCc,
+        subject,
+        html,
+        text: stripHtmlToText(html),
+      });
 
-      for (let i = 1; i <= maxAttempts; i++) {
-        if (i > 1) {
-          attemptsUsed++;
-          await new Promise((r) => setTimeout(r, 250));
-        }
-
-        const delivery = await this.deliverViaResend({
-          apiKey,
-          from: providerStatus.fromAddress,
-          to: cleanEmail,
-          subject,
-          html,
-        });
-
-        if (delivery.ok && delivery.messageId) {
-          await prisma.emailNotificationLog.update({
-            where: { id: pendingLog.id },
-            data: {
-              status: 'SENT',
-              provider: 'resend',
-              provider_message_id: delivery.messageId,
-              attempt_count: attemptsUsed,
-              error_message: null,
-              sent_at: new Date(),
-            },
-          });
-
-          if (recipientUserId) {
-            await prisma.notification
-              .create({
-                data: {
-                  user_id: recipientUserId,
-                  complaint_id: complaintId,
-                  channel: 'EMAIL',
-                  title: subject.slice(0, 140),
-                  message: stripHtmlToText(html).slice(0, 320),
-                  delivery_status: 'DELIVERED',
-                  is_read: false,
-                },
-              })
-              .catch(() => {});
-          }
-
-          return {
-            success: true,
+      if (delivery.ok && delivery.messageId) {
+        await prisma.emailNotificationLog.update({
+          where: { id: pendingLog.id },
+          data: {
             status: 'SENT',
-            logId: pendingLog.id,
-            provider: 'resend',
-            providerMessageId: delivery.messageId,
-          };
-        }
-
-        lastErr = delivery.error || 'Provider rejected email';
-        if (!delivery.retryable) break;
+            provider: 'smtp',
+            provider_message_id: delivery.messageId,
+            error_message: null,
+            sent_at: new Date(),
+          },
+        });
+        return {
+          success: true,
+          status: 'SENT',
+          logId: pendingLog.id,
+          provider: 'smtp',
+          providerMessageId: delivery.messageId,
+        };
       }
 
+      const safeErr = sanitizeEmailError(delivery.error || 'SMTP delivery failed');
       await prisma.emailNotificationLog.update({
         where: { id: pendingLog.id },
         data: {
           status: 'FAILED',
-          attempt_count: attemptsUsed,
-          error_message: lastErr,
+          provider: 'smtp',
+          error_message: safeErr,
         },
       });
-
-      if (recipientUserId) {
-        await prisma.notification
-          .create({
-            data: {
-              user_id: recipientUserId,
-              complaint_id: complaintId,
-              channel: 'EMAIL',
-              title: `[EMAIL FAILED] ${subject.slice(0, 120)}`,
-              message: `Delivery failed (${lastErr}). Please view updates inside the portal.`,
-              delivery_status: 'FAILED',
-              is_read: false,
-            },
-          })
-          .catch(() => {});
-      }
-
       return {
         success: false,
         status: 'FAILED',
         logId: pendingLog.id,
-        provider: 'resend',
-        error: lastErr,
+        provider: 'smtp',
+        error: safeErr,
       };
     } catch (err: any) {
       const safeErr = sanitizeEmailError(err?.message || err);
@@ -427,220 +517,356 @@ export class EmailService {
   }
 
   /**
-   * Retries a FAILED email log entry using its stored idempotency_key (never creates duplicate rows).
+   * Transactional, race-safe Retry for FAILED email rows only.
+   * Re-uses exact stored idempotency_key so a SENT row can NEVER be sent twice even on concurrent clicks.
    */
   static async retryEmailByLogId(logId: string): Promise<EmailSendResult & { notFound?: boolean }> {
-    const log = await prisma.emailNotificationLog.findUnique({ where: { id: logId } });
-    if (!log) {
-      return { success: false, status: 'FAILED', provider: 'resend', notFound: true, error: 'Email log not found' };
+    let claimedLog: {
+      id: string;
+      complaint_id: string | null;
+      complaint_token: string | null;
+      recipient_user_id: string | null;
+      recipient_email: string;
+      cc: string | null;
+      recipient_role: string | null;
+      notification_type: string;
+      subject: string;
+      html_preview: string | null;
+      idempotency_key: string;
+      status: string;
+      provider: string;
+      provider_message_id: string | null;
+    } | null = null;
+
+    const txOutcome = await prisma.$transaction(async (tx) => {
+      const current = await tx.emailNotificationLog.findUnique({ where: { id: logId } });
+      if (!current) {
+        return { kind: 'NOT_FOUND' as const };
+      }
+      if (current.status !== 'FAILED') {
+        return {
+          kind: 'ALREADY_HANDLED' as const,
+          status: current.status,
+          provider: current.provider,
+          providerMessageId: current.provider_message_id,
+          id: current.id,
+        };
+      }
+
+      const claimed = await tx.emailNotificationLog.updateMany({
+        where: { id: logId, status: 'FAILED' },
+        data: { status: 'PENDING', attempt_count: { increment: 1 } },
+      });
+
+      if (claimed.count === 0) {
+        const refreshed = await tx.emailNotificationLog.findUnique({ where: { id: logId } });
+        return {
+          kind: 'ALREADY_HANDLED' as const,
+          status: refreshed?.status || 'PENDING',
+          provider: refreshed?.provider || current.provider,
+          providerMessageId: refreshed?.provider_message_id || null,
+          id: current.id,
+        };
+      }
+
+      return { kind: 'CLAIMED' as const, row: current };
+    });
+
+    if (txOutcome.kind === 'NOT_FOUND') {
+      return { success: false, status: 'FAILED', provider: 'smtp', notFound: true, error: 'Email log not found' };
     }
-    if (log.status === 'SENT') {
+    if (txOutcome.kind === 'ALREADY_HANDLED') {
       return {
-        success: true,
-        status: 'SENT',
+        success: txOutcome.status === 'SENT' || txOutcome.status === 'SIMULATED',
+        status: txOutcome.status as EmailSendResult['status'],
         deduplicated: true,
-        logId: log.id,
-        provider: log.provider,
-        providerMessageId: log.provider_message_id,
+        logId: txOutcome.id,
+        provider: txOutcome.provider,
+        providerMessageId: txOutcome.providerMessageId,
       };
     }
+
+    claimedLog = txOutcome.row;
     return this.sendTransactionalEmail({
-      complaintId: log.complaint_id,
-      complaintToken: log.complaint_token,
-      recipientUserId: log.recipient_user_id,
-      recipientEmail: log.recipient_email,
-      recipientRole: log.recipient_role,
-      notificationType: (log.notification_type as EmailNotificationType) || 'STATUS_UPDATE',
-      subject: log.subject,
-      html: log.html_preview || `<p>${stripHtmlToText(log.subject)}</p>`,
-      idempotencyKey: log.idempotency_key,
+      complaintId: claimedLog.complaint_id,
+      complaintToken: claimedLog.complaint_token,
+      recipientUserId: claimedLog.recipient_user_id,
+      recipientEmail: claimedLog.recipient_email,
+      ccEmail: claimedLog.cc,
+      recipientRole: claimedLog.recipient_role,
+      notificationType: (claimedLog.notification_type as EmailNotificationType) || 'NEW_COMPLAINT',
+      subject: claimedLog.subject,
+      html: claimedLog.html_preview || `<p>${stripHtmlToText(claimedLog.subject)}</p>`,
+      idempotencyKey: claimedLog.idempotency_key,
+      existingLogId: claimedLog.id,
     });
   }
 
   // ---------------------------------------------------------------------------
-  // 4 Required High-Level Domain Email Helpers
+  // FEATURE 1: New Complaint Notification -> ADMIN_NOTIFICATION_EMAIL only
   // ---------------------------------------------------------------------------
-
-  static async sendRegistrationConfirmation(complaintId: string): Promise<EmailSendResult> {
+  static async notifyNewComplaint(complaintId: string): Promise<EmailSendResult> {
+    const providerStatus = getEmailProviderStatus();
     try {
       const c = await prisma.complaint.findUnique({
         where: { id: complaintId },
-        include: { citizen: { select: { id: true, name: true, email: true, role: true } } },
+        include: { department: { select: { name: true, code: true } } },
       });
-      if (!c || !c.citizen) {
-        return { success: false, status: 'FAILED', provider: 'simulated', error: 'Complaint or citizen not found' };
+      if (!c) {
+        return { success: false, status: 'FAILED', provider: providerStatus.provider, error: 'Complaint not found' };
       }
-      const { baseUrl } = getEmailProviderStatus();
-      const tpl = renderRegistrationConfirmationEmail({
-        citizenName: c.citizen.name,
-        complaintId: c.id,
+
+      const adminEmail = getAdminNotificationEmail();
+      if (!isValidEmailAddress(adminEmail)) {
+        const key = `NEW_COMPLAINT:${c.id}:ADMIN_UNCONFIGURED`;
+        const errMsg = 'ADMIN_NOTIFICATION_EMAIL is not configured in environment.';
+        const existing = await prisma.emailNotificationLog.findUnique({ where: { idempotency_key: key } });
+        if (!existing) {
+          await prisma.emailNotificationLog.create({
+            data: {
+              complaint_id: c.id,
+              complaint_token: c.complaint_id,
+              recipient_email: '(admin-email-not-configured)',
+              recipient_role: 'ADMIN',
+              notification_type: 'NEW_COMPLAINT',
+              subject: `[JanSahayak AI] New Complaint #${c.complaint_id} (${c.priority})`,
+              provider: providerStatus.provider,
+              status: 'FAILED',
+              idempotency_key: key,
+              attempt_count: 1,
+              error_message: errMsg,
+            },
+          });
+        }
+        return { success: false, status: 'FAILED', provider: providerStatus.provider, error: errMsg };
+      }
+
+      const restricted = await this.isComplaintRestricted(c);
+      const tpl = renderNewComplaintAdminEmail({
         complaintToken: c.complaint_id,
         category: c.category,
-        submittedAt: c.created_at.toISOString(),
-        status: c.status,
-        trackUrl: `${baseUrl}/track?token=${encodeURIComponent(c.complaint_id)}`,
-        sensitive: Boolean(c.sensitive_flag || c.identity_protection_flag),
+        description: c.description || c.original_text,
+        priority: c.priority,
+        dashboardUrl: `${getAppBaseUrl()}/admin/case/${encodeURIComponent(c.id)}`,
+        sensitive: restricted,
+        simulated: providerStatus.mode !== 'real',
       });
+
       return await this.sendTransactionalEmail({
         complaintId: c.id,
         complaintToken: c.complaint_id,
-        recipientUserId: c.citizen.id,
-        recipientEmail: c.citizen.email,
-        recipientRole: c.citizen.role,
-        notificationType: 'REGISTRATION_CONFIRMATION',
+        recipientEmail: adminEmail,
+        recipientRole: 'ADMIN',
+        notificationType: 'NEW_COMPLAINT',
         subject: tpl.subject,
         html: tpl.html,
-        idempotencyKey: `EMAIL:${c.id}:REGISTRATION_CONFIRMATION`,
+        idempotencyKey: `NEW_COMPLAINT:${c.id}:${adminEmail.toLowerCase()}`,
       });
     } catch (err) {
-      return { success: false, status: 'FAILED', provider: 'simulated', error: sanitizeEmailError(err) };
+      return { success: false, status: 'FAILED', provider: providerStatus.provider, error: sanitizeEmailError(err) };
     }
   }
 
-  static async sendStatusUpdate(params: {
-    complaintId: string;
-    previousStatus: string;
-    updatedStatus: string;
-    explanation: string;
-    eventSuffix?: string;
+  // ---------------------------------------------------------------------------
+  // FEATURE 2: One-Time Officer Email Verification Notification
+  // ---------------------------------------------------------------------------
+  static async sendOfficerVerificationEmail(params: {
+    targetType: 'department' | 'officer';
+    targetId: string;
+    targetLabel: string;
+    recipientName?: string | null;
+    recipientEmail: string;
+    rawToken: string;
+    tokenHashPrefix: string;
   }): Promise<EmailSendResult> {
-    try {
-      if (params.previousStatus === params.updatedStatus) {
-        return { success: true, status: 'SIMULATED', deduplicated: true, provider: 'simulated' };
-      }
-      const c = await prisma.complaint.findUnique({
-        where: { id: params.complaintId },
-        include: { citizen: { select: { id: true, name: true, email: true, role: true } } },
-      });
-      if (!c || !c.citizen) {
-        return { success: false, status: 'FAILED', provider: 'simulated', error: 'Complaint or citizen not found' };
-      }
-      const { baseUrl } = getEmailProviderStatus();
-      const tpl = renderStatusUpdateEmail({
-        citizenName: c.citizen.name,
-        complaintToken: c.complaint_id,
-        previousStatus: params.previousStatus,
-        updatedStatus: params.updatedStatus,
-        explanation: params.explanation,
-        trackUrl: `${baseUrl}/g/${encodeURIComponent(c.id)}`,
-        sensitive: Boolean(c.sensitive_flag || c.identity_protection_flag),
-      });
-      const suffix = params.eventSuffix ? `:${params.eventSuffix}` : '';
-      return await this.sendTransactionalEmail({
-        complaintId: c.id,
-        complaintToken: c.complaint_id,
-        recipientUserId: c.citizen.id,
-        recipientEmail: c.citizen.email,
-        recipientRole: c.citizen.role,
-        notificationType: 'STATUS_UPDATE',
-        subject: tpl.subject,
-        html: tpl.html,
-        idempotencyKey: `EMAIL:${c.id}:STATUS_UPDATE:${params.previousStatus}->${params.updatedStatus}${suffix}`,
-      });
-    } catch (err) {
-      return { success: false, status: 'FAILED', provider: 'simulated', error: sanitizeEmailError(err) };
-    }
+    const providerStatus = getEmailProviderStatus();
+    const verifyUrl = `${getAppBaseUrl()}/api/officer-contacts/verify?token=${encodeURIComponent(
+      params.rawToken
+    )}&type=${encodeURIComponent(params.targetType)}&id=${encodeURIComponent(params.targetId)}`;
+
+    const tpl = renderOfficerVerificationEmail({
+      targetLabel: params.targetLabel,
+      recipientName: params.recipientName,
+      verifyUrl,
+      expiresHours: 24,
+      simulated: providerStatus.mode !== 'real',
+    });
+
+    return await this.sendTransactionalEmail({
+      recipientEmail: params.recipientEmail,
+      recipientRole: params.targetType === 'department' ? 'DEPARTMENT_OFFICER' : 'FIELD_OFFICER',
+      notificationType: 'OFFICER_VERIFY',
+      subject: tpl.subject,
+      html: tpl.html,
+      idempotencyKey: `OFFICER_VERIFY:${params.targetType}:${params.targetId}:${params.tokenHashPrefix}:${params.recipientEmail.trim().toLowerCase()}`,
+    });
   }
 
-  static async sendOfficerAssignment(params: {
+  // ---------------------------------------------------------------------------
+  // FEATURE 3: Unified Assignment Notification Helper
+  // - Only emails verified admin-configured officer/department email; CCs ADMIN_NOTIFICATION_EMAIL
+  // - If missing/unverified -> logs SKIPPED_NO_OFFICER & sets Complaint.needs_officer = true
+  // ---------------------------------------------------------------------------
+  static async notifyAssignment(params: {
     complaintId: string;
-    officerId?: string;
+    departmentId?: string | null;
+    officerId?: string | null;
+    assignmentId?: string | null;
+    mode: 'ASSIGN_DEPARTMENT' | 'ASSIGN_OFFICER';
+    manualSendNow?: boolean;
   }): Promise<EmailSendResult> {
+    const providerStatus = getEmailProviderStatus();
+    const adminEmail = getAdminNotificationEmail();
+    const ccEmail = isValidEmailAddress(adminEmail) ? adminEmail : null;
+
     try {
       const c = await prisma.complaint.findUnique({
         where: { id: params.complaintId },
         include: {
-          department: { select: { name: true } },
-          assigned_officer: { include: { user: { select: { id: true, name: true, email: true, role: true } } } },
+          department: true,
+          assigned_officer: { include: { user: { select: { name: true } } } },
         },
       });
       if (!c) {
-        return { success: false, status: 'FAILED', provider: 'simulated', error: 'Complaint not found' };
-      }
-      let officerUser = c.assigned_officer?.user;
-      let targetOfficerId = c.assigned_officer_id || params.officerId || '';
-      if (!officerUser && params.officerId) {
-        const off = await prisma.officer.findUnique({
-          where: { id: params.officerId },
-          include: { user: { select: { id: true, name: true, email: true, role: true } } },
-        });
-        officerUser = off?.user;
-        targetOfficerId = off?.id || targetOfficerId;
-      }
-      if (!officerUser) {
-        return { success: false, status: 'FAILED', provider: 'simulated', error: 'Assigned officer not found' };
+        return { success: false, status: 'FAILED', provider: providerStatus.provider, error: 'Complaint not found' };
       }
 
-      const { baseUrl } = getEmailProviderStatus();
-      const tpl = renderOfficerAssignmentEmail({
-        officerName: officerUser.name,
+      const targetDept =
+        params.departmentId && params.departmentId !== c.department_id
+          ? await prisma.department.findUnique({ where: { id: params.departmentId } })
+          : c.department;
+
+      const targetOfficerId = params.officerId || c.assigned_officer_id || null;
+      const targetOfficer = targetOfficerId
+        ? await prisma.officer.findUnique({
+            where: { id: targetOfficerId },
+            include: { user: { select: { name: true } } },
+          })
+        : null;
+
+      // Resolve verified officer address ONLY from admin-configured + verified fields
+      // Never trust seeded Department.contact_email or Officer.user.email!
+      let verifiedEmail: string | null = null;
+      let officerDisplayName: string | null = null;
+
+      if (params.mode === 'ASSIGN_OFFICER') {
+        if (
+          targetOfficer?.configured_email &&
+          targetOfficer.verified_at &&
+          isValidEmailAddress(targetOfficer.configured_email)
+        ) {
+          verifiedEmail = targetOfficer.configured_email.trim();
+          officerDisplayName = targetOfficer.user?.name || targetDept?.officer_name || null;
+        } else if (
+          targetDept?.officer_email &&
+          targetDept.verified_at &&
+          isValidEmailAddress(targetDept.officer_email)
+        ) {
+          verifiedEmail = targetDept.officer_email.trim();
+          officerDisplayName = targetDept.officer_name || targetOfficer?.user?.name || null;
+        }
+      } else {
+        if (
+          targetDept?.officer_email &&
+          targetDept.verified_at &&
+          isValidEmailAddress(targetDept.officer_email)
+        ) {
+          verifiedEmail = targetDept.officer_email.trim();
+          officerDisplayName = targetDept.officer_name || null;
+        } else if (
+          targetOfficer?.configured_email &&
+          targetOfficer.verified_at &&
+          isValidEmailAddress(targetOfficer.configured_email)
+        ) {
+          verifiedEmail = targetOfficer.configured_email.trim();
+          officerDisplayName = targetOfficer.user?.name || null;
+        }
+      }
+
+      const assignKey = params.assignmentId || targetOfficerId || targetDept?.id || 'dept';
+
+      if (!verifiedEmail) {
+        await prisma.complaint
+          .update({ where: { id: c.id }, data: { needs_officer: true } })
+          .catch(() => {});
+
+        const skipKey = `${params.mode}:${c.id}:${assignKey}:SKIPPED_NO_OFFICER`;
+        const existingSkip = await prisma.emailNotificationLog.findUnique({
+          where: { idempotency_key: skipKey },
+        });
+        if (!existingSkip) {
+          const skipLog = await prisma.emailNotificationLog.create({
+            data: {
+              complaint_id: c.id,
+              complaint_token: c.complaint_id,
+              recipient_email: '(unverified-or-missing-officer)',
+              cc: ccEmail,
+              recipient_role: params.mode === 'ASSIGN_OFFICER' ? 'FIELD_OFFICER' : 'DEPARTMENT_OFFICER',
+              notification_type: params.mode,
+              subject: `[JanSahayak AI] Needs Officer Assignment #${c.complaint_id} (${c.priority})`,
+              provider: providerStatus.provider,
+              status: 'SKIPPED_NO_OFFICER',
+              idempotency_key: skipKey,
+              attempt_count: 1,
+              error_message: `No verified officer email configured for ${targetDept?.name || 'department'}; flagged Needs officer.`,
+            },
+          });
+          return {
+            success: true,
+            status: 'SKIPPED_NO_OFFICER',
+            logId: skipLog.id,
+            provider: providerStatus.provider,
+          };
+        }
+        return {
+          success: true,
+          status: 'SKIPPED_NO_OFFICER',
+          deduplicated: true,
+          logId: existingSkip.id,
+          provider: existingSkip.provider,
+        };
+      }
+
+      // Verified officer email exists -> send assignment email & clear Needs officer flag
+      const restricted = await this.isComplaintRestricted(c);
+      const tpl = renderAssignmentEmail({
+        eventType: params.mode,
+        recipientName: officerDisplayName,
+        departmentName: targetDept?.name || null,
         complaintToken: c.complaint_id,
         category: c.category,
+        description: c.description || c.original_text,
         priority: c.priority,
-        departmentName: c.department?.name || 'Municipal Department',
-        caseUrl: `${baseUrl}/admin/case/${encodeURIComponent(c.id)}`,
-        sensitive: Boolean(c.sensitive_flag || c.identity_protection_flag),
+        dashboardUrl: `${getAppBaseUrl()}/admin/case/${encodeURIComponent(c.id)}`,
+        sensitive: restricted,
+        simulated: providerStatus.mode !== 'real',
       });
 
-      return await this.sendTransactionalEmail({
+      const idempotencyKey = params.manualSendNow
+        ? `${params.mode}:${c.id}:SEND_NOW:${Date.now()}:${verifiedEmail.toLowerCase()}`
+        : `${params.mode}:${c.id}:${assignKey}:${verifiedEmail.toLowerCase()}`;
+
+      const result = await this.sendTransactionalEmail({
         complaintId: c.id,
         complaintToken: c.complaint_id,
-        recipientUserId: officerUser.id,
-        recipientEmail: officerUser.email,
-        recipientRole: officerUser.role,
-        notificationType: 'OFFICER_ASSIGNMENT',
+        recipientEmail: verifiedEmail,
+        ccEmail,
+        recipientRole: params.mode === 'ASSIGN_OFFICER' ? 'FIELD_OFFICER' : 'DEPARTMENT_OFFICER',
+        notificationType: params.mode,
         subject: tpl.subject,
         html: tpl.html,
-        idempotencyKey: `EMAIL:${c.id}:OFFICER_ASSIGNMENT:${targetOfficerId || officerUser.id}`,
+        idempotencyKey,
       });
-    } catch (err) {
-      return { success: false, status: 'FAILED', provider: 'simulated', error: sanitizeEmailError(err) };
-    }
-  }
 
-  static async sendResolutionNotification(params: {
-    complaintId: string;
-    resolutionSummary: string;
-    resolvedAt?: Date | string;
-    isVerified?: boolean;
-    reportId?: string;
-  }): Promise<EmailSendResult> {
-    try {
-      const c = await prisma.complaint.findUnique({
-        where: { id: params.complaintId },
-        include: { citizen: { select: { id: true, name: true, email: true, role: true } } },
-      });
-      if (!c || !c.citizen) {
-        return { success: false, status: 'FAILED', provider: 'simulated', error: 'Complaint or citizen not found' };
+      if (result.status === 'SENT' || result.status === 'SIMULATED') {
+        await prisma.complaint
+          .update({ where: { id: c.id }, data: { needs_officer: false } })
+          .catch(() => {});
       }
-      const { baseUrl } = getEmailProviderStatus();
-      const resolvedStr = params.resolvedAt
-        ? new Date(params.resolvedAt).toISOString()
-        : new Date().toISOString();
 
-      const tpl = renderResolutionNotificationEmail({
-        citizenName: c.citizen.name,
-        complaintToken: c.complaint_id,
-        resolutionSummary: params.resolutionSummary,
-        resolvedAt: resolvedStr,
-        disputeOrConfirmUrl: `${baseUrl}/g/${encodeURIComponent(c.id)}`,
-        isVerified: params.isVerified,
-        sensitive: Boolean(c.sensitive_flag || c.identity_protection_flag),
-      });
-
-      return await this.sendTransactionalEmail({
-        complaintId: c.id,
-        complaintToken: c.complaint_id,
-        recipientUserId: c.citizen.id,
-        recipientEmail: c.citizen.email,
-        recipientRole: c.citizen.role,
-        notificationType: 'RESOLUTION_NOTIFICATION',
-        subject: tpl.subject,
-        html: tpl.html,
-        idempotencyKey: `EMAIL:${c.id}:RESOLUTION_NOTIFICATION:${params.reportId || 'latest'}`,
-      });
+      return result;
     } catch (err) {
-      return { success: false, status: 'FAILED', provider: 'simulated', error: sanitizeEmailError(err) };
+      return { success: false, status: 'FAILED', provider: providerStatus.provider, error: sanitizeEmailError(err) };
     }
   }
 }

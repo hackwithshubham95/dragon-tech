@@ -309,7 +309,7 @@ export async function POST(req: NextRequest) {
     });
 
     if (!is_draft) {
-      await EmailService.sendRegistrationConfirmation(complaint.id).catch(() => {});
+      await EmailService.notifyNewComplaint(complaint.id).catch(() => {});
     }
 
     return NextResponse.json({ success: true, complaint }, { status: 201 });

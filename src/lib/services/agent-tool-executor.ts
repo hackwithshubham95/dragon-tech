@@ -296,15 +296,6 @@ export class AgentToolExecutor {
         description: summary,
       });
 
-      if (fromStatus !== toStatus) {
-        await EmailService.sendStatusUpdate({
-          complaintId: complaint.id,
-          previousStatus: fromStatus,
-          updatedStatus: toStatus,
-          explanation: remarks || `Autonomous workflow transitioned case to ${toStatus}.`,
-        }).catch(() => {});
-      }
-
       return { success: true, data: updated };
     } catch (err: any) {
       await persistToolLog({
@@ -473,7 +464,7 @@ export class AgentToolExecutor {
           });
         }
 
-        await tx.complaintAssignment.create({
+        const createdAssignment = await tx.complaintAssignment.create({
           data: {
             complaint_id: complaint.id,
             assigned_to_user_id: selectedOfficer!.user_id,
@@ -528,10 +519,11 @@ export class AgentToolExecutor {
           tx,
         });
 
-        return await tx.complaint.findUnique({
+        const latestComp = await tx.complaint.findUnique({
           where: { id: complaint.id },
           include: { department: true, assigned_officer: { include: { user: true } } },
         });
+        return { complaint: latestComp, assignmentId: createdAssignment.id };
       });
 
       const summary = `Assigned to ${selectedOfficer.user.name} (${selectedOfficer.designation})`;
@@ -558,12 +550,15 @@ export class AgentToolExecutor {
         description: summary,
       });
 
-      await EmailService.sendOfficerAssignment({
+      await EmailService.notifyAssignment({
         complaintId: complaint.id,
+        departmentId: deptId,
         officerId: selectedOfficer.id,
+        assignmentId: updated.assignmentId,
+        mode: 'ASSIGN_OFFICER',
       }).catch(() => {});
 
-      return { success: true, data: updated };
+      return { success: true, data: updated.complaint };
     } catch (err: any) {
       await persistToolLog({
         toolName: 'tool_autonomous_assignment',

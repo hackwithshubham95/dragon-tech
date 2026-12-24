@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+
+export const dynamic = 'force-dynamic';
 import { readGovStore, writeGovStore } from '@/lib/gov-store';
 import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
 import { PolicyService } from '@/lib/services/policy-service';
@@ -398,9 +400,9 @@ export async function POST(req: NextRequest) {
       console.warn('Non-blocking auto-resolve verdict audit notice:', arErr);
     }
 
-    // Agent 06 & Email: Dispatch mock webhook & registration confirmation email (non-blocking)
+    // Agent 06 & Email: Dispatch mock webhook & admin new-complaint email (non-blocking)
     try {
-      await EmailService.sendRegistrationConfirmation(created.id).catch(() => {});
+      await EmailService.notifyNewComplaint(created.id).catch(() => {});
       await AgentToolExecutor.toolDispatchWebhook({
         complaintId: created.id,
         eventType: 'GRIEVANCE_REGISTERED',
@@ -597,30 +599,23 @@ export async function PUT(req: NextRequest) {
       }).catch((e) => console.warn('[PUT /api/grievances] webhook notice:', e));
     }
 
-    // Real/Simulated Email notifications (non-blocking)
-    if (data.assigned_officer_id && data.assigned_officer_id !== existing.assigned_officer_id) {
-      await EmailService.sendOfficerAssignment({
+    // Feature 3: Non-blocking assignment emails (verified department / verified officer only; CC admin)
+    if (data.department_id && data.department_id !== existing.department_id) {
+      await EmailService.notifyAssignment({
         complaintId: existing.id,
-        officerId: data.assigned_officer_id,
+        departmentId: updated.department_id,
+        assignmentId: `dept:${updated.department_id}:${updated.updated_at.getTime()}`,
+        mode: 'ASSIGN_DEPARTMENT',
       }).catch(() => {});
     }
-    if (nextStatus && nextStatus !== existing.status) {
-      if (nextStatus === 'RESOLUTION_REPORTED' || nextStatus === 'CITIZEN_NOTIFIED') {
-        await EmailService.sendResolutionNotification({
-          complaintId: existing.id,
-          resolutionSummary: b.event?.remarks || 'Grievance work reported as resolved.',
-          resolvedAt: new Date(),
-          isVerified: true,
-          reportId: `put-${nextStatus}`,
-        }).catch(() => {});
-      } else {
-        await EmailService.sendStatusUpdate({
-          complaintId: existing.id,
-          previousStatus: existing.status,
-          updatedStatus: nextStatus,
-          explanation: b.event?.remarks || `Status updated to ${nextStatus}`,
-        }).catch(() => {});
-      }
+    if (data.assigned_officer_id && data.assigned_officer_id !== existing.assigned_officer_id) {
+      await EmailService.notifyAssignment({
+        complaintId: existing.id,
+        departmentId: updated.department_id,
+        officerId: data.assigned_officer_id,
+        assignmentId: `officer:${data.assigned_officer_id}:${updated.updated_at.getTime()}`,
+        mode: 'ASSIGN_OFFICER',
+      }).catch(() => {});
     }
 
     return NextResponse.json(mapComplaintToUiGrievance(updated));

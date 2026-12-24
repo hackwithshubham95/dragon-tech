@@ -1,7 +1,14 @@
-// JanSahayak AI - Responsive Branded HTML Email Templates (Phase 2 & 3)
-// Strictly HTML-escapes all dynamic text to prevent injection and guards sensitive complaint details.
+// JanSahayak AI - Responsive Branded HTML Email Templates
+// Strictly HTML-escapes all dynamic text, redacts PII via SecurityGuard,
+// and suppresses description & personal fields for sensitive/identity-hiding cases.
+
+import { SecurityGuard } from '@/lib/security';
 
 export type EmailNotificationType =
+  | 'NEW_COMPLAINT'
+  | 'ASSIGN_DEPARTMENT'
+  | 'ASSIGN_OFFICER'
+  | 'OFFICER_VERIFY'
   | 'REGISTRATION_CONFIRMATION'
   | 'STATUS_UPDATE'
   | 'OFFICER_ASSIGNMENT'
@@ -33,6 +40,7 @@ function renderEmailShell(params: {
   ctaUrl?: string;
   ctaLabel?: string;
   footerNote?: string;
+  simulated?: boolean;
 }): string {
   const {
     preheader,
@@ -42,8 +50,15 @@ function renderEmailShell(params: {
     bodyHtml,
     ctaUrl,
     ctaLabel,
-    footerNote = 'This is an automated service email from JanSahayak AI (Maharashtra Municipal Grievance Redressal Portal).',
+    simulated = false,
+    footerNote = 'This is an automated service notification from JanSahayak AI (Maharashtra Municipal Grievance Redressal Portal).',
   } = params;
+
+  const modeBanner = simulated
+    ? `<div style="margin-bottom:14px;padding:8px 12px;border-radius:6px;background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;font-size:11.5px;font-weight:700;">
+         SIMULATED EMAIL RECORD (EMAIL_MODE=simulated — no external network send)
+       </div>`
+    : '';
 
   const ctaBlock =
     ctaUrl && ctaLabel
@@ -79,6 +94,7 @@ function renderEmailShell(params: {
           </tr>
           <tr>
             <td style="padding:24px;">
+              ${modeBanner}
               <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${escapeHtml(badgeColor)};color:#FFFFFF;font-size:11px;font-weight:700;margin-bottom:14px;">
                 ${escapeHtml(badgeText)}
               </span>
@@ -99,6 +115,142 @@ function renderEmailShell(params: {
   </table>
 </body>
 </html>`;
+}
+
+export function renderNewComplaintAdminEmail(input: {
+  complaintToken: string;
+  category: string;
+  description?: string | null;
+  priority: string;
+  dashboardUrl: string;
+  sensitive?: boolean;
+  simulated?: boolean;
+}): { subject: string; html: string } {
+  const safeDescription = input.sensitive
+    ? null
+    : SecurityGuard.redactPiiText(String(input.description || '')).trim().slice(0, 600);
+
+  const descRow = safeDescription
+    ? `<tr><td style="color:#6B7280;vertical-align:top;"><strong>Summary (Sanitised)</strong></td><td>${escapeHtml(safeDescription)}</td></tr>`
+    : '';
+
+  const restrictedNote = input.sensitive
+    ? `<p style="margin:12px 0 0 0;font-size:12px;color:#991B1B;">Sensitive / identity-protected grievance: description, address, and citizen details are withheld from email notifications.</p>`
+    : '';
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px 0;">A new grievance has been registered in JanSahayak AI and requires administrative oversight.</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#FAF8F4;border:1px solid #E5DFD3;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#6B7280;width:38%;"><strong>Complaint ID</strong></td><td style="font-family:monospace;font-weight:700;color:#0D5C56;">${escapeHtml(input.complaintToken)}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Category</strong></td><td>${escapeHtml(input.category)}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Priority</strong></td><td><strong>${escapeHtml(input.priority)}</strong></td></tr>
+      ${descRow}
+    </table>
+    ${restrictedNote}
+  `;
+
+  return {
+    subject: `[JanSahayak AI] New Complaint #${input.complaintToken} (${input.priority})`,
+    html: renderEmailShell({
+      preheader: `New grievance #${input.complaintToken} (${input.priority})`,
+      heading: 'New Complaint Notification',
+      badgeText: `Priority: ${input.priority}`,
+      badgeColor: input.priority === 'CRITICAL' || input.priority === 'HIGH' ? '#B91C1C' : '#0D5C56',
+      bodyHtml,
+      ctaUrl: input.dashboardUrl,
+      ctaLabel: 'Open Admin Case Dashboard',
+      simulated: input.simulated,
+    }),
+  };
+}
+
+export function renderAssignmentEmail(input: {
+  eventType: 'ASSIGN_DEPARTMENT' | 'ASSIGN_OFFICER';
+  recipientName?: string | null;
+  departmentName?: string | null;
+  complaintToken: string;
+  category: string;
+  description?: string | null;
+  priority: string;
+  dashboardUrl: string;
+  sensitive?: boolean;
+  simulated?: boolean;
+}): { subject: string; html: string } {
+  const safeDescription = input.sensitive
+    ? null
+    : SecurityGuard.redactPiiText(String(input.description || '')).trim().slice(0, 600);
+
+  const scopeLabel =
+    input.eventType === 'ASSIGN_OFFICER' ? 'Direct Officer Assignment' : 'Department Assignment';
+
+  const descRow = safeDescription
+    ? `<tr><td style="color:#6B7280;vertical-align:top;"><strong>Summary (Sanitised)</strong></td><td>${escapeHtml(safeDescription)}</td></tr>`
+    : '';
+
+  const deptRow = input.departmentName
+    ? `<tr><td style="color:#6B7280;"><strong>Department</strong></td><td>${escapeHtml(input.departmentName)}</td></tr>`
+    : '';
+
+  const restrictedNote = input.sensitive
+    ? `<p style="margin:12px 0 0 0;font-size:12px;color:#991B1B;">Sensitive / identity-protected case: citizen details, address, and description are withheld from email notifications.</p>`
+    : '';
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;">Hello <strong>${escapeHtml(input.recipientName || 'Municipal Officer')}</strong>,</p>
+    <p style="margin:0 0 14px 0;">Complaint <strong>#${escapeHtml(input.complaintToken)}</strong> has been assigned for action (${escapeHtml(scopeLabel)}).</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#FAF8F4;border:1px solid #E5DFD3;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#6B7280;width:38%;"><strong>Complaint ID</strong></td><td style="font-family:monospace;font-weight:700;color:#0D5C56;">${escapeHtml(input.complaintToken)}</td></tr>
+      ${deptRow}
+      <tr><td style="color:#6B7280;"><strong>Category</strong></td><td>${escapeHtml(input.category)}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Priority</strong></td><td><strong>${escapeHtml(input.priority)}</strong></td></tr>
+      ${descRow}
+    </table>
+    ${restrictedNote}
+  `;
+
+  return {
+    subject: `[JanSahayak AI] ${scopeLabel} #${input.complaintToken} (${input.priority})`,
+    html: renderEmailShell({
+      preheader: `${scopeLabel} #${input.complaintToken} (${input.priority})`,
+      heading: scopeLabel,
+      badgeText: `Priority: ${input.priority}`,
+      badgeColor: input.priority === 'CRITICAL' || input.priority === 'HIGH' ? '#B91C1C' : '#1D4E89',
+      bodyHtml,
+      ctaUrl: input.dashboardUrl,
+      ctaLabel: 'Open Officer Case View',
+      simulated: input.simulated,
+    }),
+  };
+}
+
+export function renderOfficerVerificationEmail(input: {
+  targetLabel: string;
+  recipientName?: string | null;
+  verifyUrl: string;
+  expiresHours?: number;
+  simulated?: boolean;
+}): { subject: string; html: string } {
+  const hrs = input.expiresHours || 24;
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;">Hello <strong>${escapeHtml(input.recipientName || 'Municipal Officer')}</strong>,</p>
+    <p style="margin:0 0 14px 0;">The Main Administrator configured your email address to receive grievance assignment notifications for <strong>${escapeHtml(input.targetLabel)}</strong>.</p>
+    <p style="margin:0 0 14px 0;">Click the one-time verification button below within <strong>${hrs} hours</strong> to activate email notifications for this desk:</p>
+  `;
+
+  return {
+    subject: `[JanSahayak AI] Verify Officer Notification Email (${input.targetLabel})`,
+    html: renderEmailShell({
+      preheader: `Verify your officer notification email for ${input.targetLabel}`,
+      heading: 'Verify Officer Notification Email',
+      badgeText: `Expires in ${hrs} hours · One-Time Link`,
+      badgeColor: '#0D5C56',
+      bodyHtml,
+      ctaUrl: input.verifyUrl,
+      ctaLabel: 'Verify Email Address',
+      simulated: input.simulated,
+      footerNote: 'If you did not expect this assignment configuration, you may ignore this email without clicking the link.',
+    }),
+  };
 }
 
 export function renderRegistrationConfirmationEmail(input: {
@@ -149,7 +301,7 @@ export function renderStatusUpdateEmail(input: {
 }): { subject: string; html: string } {
   const safeReason = input.sensitive
     ? 'Your confidential grievance progressed through authorised municipal review. Please sign in to view case details.'
-    : input.explanation || 'Your grievance status was updated by municipal staff.';
+    : SecurityGuard.redactPiiText(input.explanation || 'Your grievance status was updated by municipal staff.');
 
   const bodyHtml = `
     <p style="margin:0 0 12px 0;">Dear <strong>${escapeHtml(input.citizenName || 'Citizen')}</strong>,</p>
@@ -222,7 +374,7 @@ export function renderResolutionNotificationEmail(input: {
 }): { subject: string; html: string } {
   const safeSummary = input.sensitive
     ? 'Resolution details are protected for privacy. Please sign in to review and confirm or dispute closure.'
-    : input.resolutionSummary;
+    : SecurityGuard.redactPiiText(input.resolutionSummary);
 
   const aiNoticeHtml =
     input.isVerified === false

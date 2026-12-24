@@ -1,11 +1,16 @@
-// JanSahayak AI - Admin Email Notification Logs & Management API (Phase 4 & 5)
-// Strictly restricted to authorized ADMIN users (401/403 for all others).
+// JanSahayak AI - Admin Email Notification Logs, Manual Send Now & Safe Retry API (Feature 4)
+// Strictly restricted to authorized ADMIN users (401 anonymous, 403 non-admin).
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/server-auth';
-import { EmailService, getEmailProviderStatus, isValidEmailAddress } from '@/lib/services/email-service';
-import { renderRegistrationConfirmationEmail } from '@/lib/services/email-templates';
+import {
+  EmailService,
+  getAdminNotificationEmail,
+  getEmailProviderStatus,
+  isValidEmailAddress,
+} from '@/lib/services/email-service';
+import { renderNewComplaintAdminEmail } from '@/lib/services/email-templates';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,7 +21,7 @@ export async function GET(req: NextRequest) {
 
     if (auth.user.role !== 'ADMIN') {
       return NextResponse.json(
-        { error: 'Forbidden: Only authorized administrators can inspect system-wide email logs.' },
+        { error: 'Forbidden: Only authorized administrators can inspect email notification logs.' },
         { status: 403 }
       );
     }
@@ -24,19 +29,24 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const status = searchParams.get('status');
     const type = searchParams.get('type');
+    const complaintId = searchParams.get('complaint_id');
     const q = (searchParams.get('q') || '').trim();
     const limit = Math.min(200, Math.max(10, parseInt(searchParams.get('limit') || '100', 10)));
 
     const where: any = {};
     if (status && status !== 'ALL') where.status = status;
     if (type && type !== 'ALL') where.notification_type = type;
+    if (complaintId) where.complaint_id = complaintId;
     if (q) {
       where.OR = [
         { recipient_email: { contains: q } },
+        { cc: { contains: q } },
         { complaint_token: { contains: q } },
         { subject: { contains: q } },
       ];
     }
+
+    const countWhere = complaintId ? { complaint_id: complaintId } : undefined;
 
     const [logs, groupedCounts] = await Promise.all([
       prisma.emailNotificationLog.findMany({
@@ -49,6 +59,7 @@ export async function GET(req: NextRequest) {
           complaint_token: true,
           recipient_user_id: true,
           recipient_email: true,
+          cc: true,
           recipient_role: true,
           notification_type: true,
           subject: true,
@@ -64,11 +75,12 @@ export async function GET(req: NextRequest) {
       }),
       prisma.emailNotificationLog.groupBy({
         by: ['status'],
+        ...(countWhere ? { where: countWhere } : {}),
         _count: { _all: true },
       }),
     ]);
 
-    const counts = { SENT: 0, FAILED: 0, PENDING: 0, SIMULATED: 0, TOTAL: 0 };
+    const counts = { SENT: 0, FAILED: 0, PENDING: 0, SIMULATED: 0, SKIPPED_NO_OFFICER: 0, TOTAL: 0 };
     for (const row of groupedCounts) {
       const n = row._count._all;
       if (row.status in counts) {
@@ -95,7 +107,7 @@ export async function POST(req: NextRequest) {
 
     if (auth.user.role !== 'ADMIN') {
       return NextResponse.json(
-        { error: 'Forbidden: Only authorized administrators can retry or test email delivery.' },
+        { error: 'Forbidden: Only authorized administrators can retry or send notifications.' },
         { status: 403 }
       );
     }
@@ -115,26 +127,52 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: res.success, result: res });
     }
 
-    if (action === 'TEST_SEND') {
-      const recipientEmail = String(body.recipientEmail || '').trim();
-      if (!isValidEmailAddress(recipientEmail)) {
-        return NextResponse.json({ error: 'Valid recipientEmail is required.' }, { status: 400 });
+    if (action === 'SEND_NOW') {
+      const complaintId = String(body.complaintId || '').trim();
+      if (!complaintId) {
+        return NextResponse.json({ error: 'complaintId is required for SEND_NOW action.' }, { status: 400 });
       }
-      const { baseUrl } = getEmailProviderStatus();
-      const tpl = renderRegistrationConfirmationEmail({
-        citizenName: auth.user.name || 'Admin Verification',
-        complaintId: 'TEST-VERIFY',
+      const complaint = await prisma.complaint.findUnique({
+        where: { id: complaintId },
+        select: { id: true, department_id: true, assigned_officer_id: true },
+      });
+      if (!complaint) {
+        return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
+      }
+      const mode = complaint.assigned_officer_id ? 'ASSIGN_OFFICER' : 'ASSIGN_DEPARTMENT';
+      const res = await EmailService.notifyAssignment({
+        complaintId: complaint.id,
+        departmentId: complaint.department_id,
+        officerId: complaint.assigned_officer_id,
+        mode,
+        manualSendNow: true,
+      });
+      return NextResponse.json({ success: res.success, result: res });
+    }
+
+    if (action === 'TEST_SEND') {
+      const adminTarget = getAdminNotificationEmail();
+      if (!isValidEmailAddress(adminTarget)) {
+        return NextResponse.json(
+          { error: 'ADMIN_NOTIFICATION_EMAIL is not configured in .env.' },
+          { status: 400 }
+        );
+      }
+      const statusInfo = getEmailProviderStatus();
+      const tpl = renderNewComplaintAdminEmail({
         complaintToken: 'MH-MC-TEST-VERIFY',
         category: 'Email Infrastructure Verification',
-        submittedAt: new Date().toISOString(),
-        status: 'VERIFIED_TEST',
-        trackUrl: `${baseUrl}/admin/emails`,
+        description: 'Automated test sent only to ADMIN_NOTIFICATION_EMAIL.',
+        priority: 'MEDIUM',
+        dashboardUrl: `${statusInfo.baseUrl}/admin/emails`,
+        sensitive: false,
+        simulated: statusInfo.mode !== 'real',
       });
       const res = await EmailService.sendTransactionalEmail({
         recipientUserId: auth.user.id,
-        recipientEmail,
-        recipientRole: auth.user.role,
-        notificationType: 'REGISTRATION_CONFIRMATION',
+        recipientEmail: adminTarget,
+        recipientRole: 'ADMIN',
+        notificationType: 'NEW_COMPLAINT',
         subject: `[TEST] ${tpl.subject}`,
         html: tpl.html,
         idempotencyKey: `EMAIL:ADMIN_TEST:${auth.user.id}:${Date.now()}`,
@@ -142,7 +180,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: res.success, result: res });
     }
 
-    return NextResponse.json({ error: "Unsupported action. Use 'RETRY' or 'TEST_SEND'." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Unsupported action. Use 'RETRY', 'SEND_NOW', or 'TEST_SEND'." },
+      { status: 400 }
+    );
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Email admin operation failed' }, { status: 500 });
   }

@@ -395,8 +395,8 @@ export class CaseOrchestrator {
 
     const complaint = creationResult.data;
 
-    // 3a. Non-blocking Citizen Registration Confirmation Email
-    await EmailService.sendRegistrationConfirmation(complaint.id).catch(() => {});
+    // 3a. Feature 1: Non-blocking New Complaint email to ADMIN_NOTIFICATION_EMAIL only
+    await EmailService.notifyNewComplaint(complaint.id).catch(() => {});
 
     // 3b. T3 AI_SYSTEM Audit trail linked directly to registered complaint
     await recordAiSystemAudit({

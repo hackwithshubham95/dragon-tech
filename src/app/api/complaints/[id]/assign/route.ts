@@ -63,7 +63,7 @@ export async function POST(
     // Create Assignment Record
     const assignerId = sessionUser.id;
 
-    await prisma.complaintAssignment.create({
+    const assignmentRecord = await prisma.complaintAssignment.create({
       data: {
         complaint_id: complaint.id,
         assigned_to_user_id: officer.user_id,
@@ -128,20 +128,13 @@ export async function POST(
       customPayload: { assigned_officer_id: officer.id, assigned_by: sessionUser.id },
     }).catch((e) => console.warn('[POST assign] webhook notice:', e));
 
-    await EmailService.sendOfficerAssignment({
+    await EmailService.notifyAssignment({
       complaintId: complaint.id,
+      departmentId: officer.department_id,
       officerId: officer.id,
+      assignmentId: assignmentRecord.id,
+      mode: 'ASSIGN_OFFICER',
     }).catch(() => {});
-
-    if (complaint.status !== 'ASSIGNED') {
-      await EmailService.sendStatusUpdate({
-        complaintId: complaint.id,
-        previousStatus: complaint.status,
-        updatedStatus: 'ASSIGNED',
-        explanation: `Assigned to municipal officer ${officer.user.name} (${officer.designation}).`,
-        eventSuffix: `assign-${officer.id}`,
-      }).catch(() => {});
-    }
 
     return NextResponse.json({
       success: true,

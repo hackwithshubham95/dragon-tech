@@ -8,7 +8,6 @@ import { AiIntakeResult } from './ai-intake';
 import { PolicyEvaluationResult } from './policy-service';
 import { RetrievedHistoricalCase } from './rag-service';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
-import { EmailService } from './email-service';
 
 export const AUTO_RESOLVE_RULE_ID = 'AUTO_RESOLVE_V1';
 
@@ -316,14 +315,6 @@ export async function recordAndApplySafeAutoResolve(params: {
       },
     });
   });
-
-  await EmailService.sendResolutionNotification({
-    complaintId: params.complaintId,
-    resolutionSummary: verdict.resolutionText || '[AI-generated, not verified] Routine resolution recorded.',
-    resolvedAt: new Date(),
-    isVerified: false,
-    reportId: 'auto-resolve-v1',
-  }).catch(() => {});
 
   return verdict;
 }

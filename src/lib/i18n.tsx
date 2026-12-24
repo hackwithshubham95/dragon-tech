@@ -215,11 +215,29 @@ const D: Record<string, Tri> = {
   ],
   emailLogsTitle: ['Email Delivery Logs', 'ईमेल वितरण नोंदी', 'ईमेल वितरण लॉग'],
   emailLogsSub: [
-    'System-wide transactional email tracking, Resend delivery IDs, failures and retries.',
-    'प्रणालीतील सर्व ईमेल वितरण नोंदी, स्थिती व पुन्हा पाठवण्याचे नियंत्रण.',
-    'सिस्टम-व्यापी ईमेल ट्रैकिंग, डिलीवरी स्थिति और पुनः प्रयास प्रबंधन।',
+    'Automatic admin & verified-officer email tracking, SMTP status, settings and retries.',
+    'प्रणालीतील स्वयंचलित प्रशासन व प्रमाणित अधिकारी ईमेल नोंदी, सेटिंग्ज आणि पुन्हा प्रयत्न नियंत्रण.',
+    'प्रशासन एवं सत्यापित अधिकारी ईमेल ट्रैकिंग, सेटिंग्स, स्थिति और पुनः प्रयास प्रबंधन।',
   ],
   retryEmailLabel: ['Retry', 'पुन्हा प्रयत्न करा', 'पुनः प्रयास करें'],
+  emailModeSimulated: ['SIMULATED MODE', 'सिम्युलेटेड मोड', 'सिम्युलेटेड मोड'],
+  emailModeReal: ['REAL SMTP ACTIVE', 'थेट SMTP सक्रिय', 'लाइव SMTP सक्रिय'],
+  officerSettingsTitle: ['Department & Officer Notification Contacts', 'विभाग व अधिकारी ईमेल सेटिंग्ज', 'विभाग एवं अधिकारी ईमेल सेटिंग्स'],
+  officerSettingsSub: [
+    'Only admin-configured and verified addresses receive assignment notifications. Seeded directory emails are never used.',
+    'केवळ प्रशासकाने नोंदवलेले व प्रमाणित ईमेल पत्तेच नियुक्ती सूचना प्राप्त करतात.',
+    'केवल व्यवस्थापक द्वारा कॉन्फ़िगर व सत्यापित पतों को ही असाइनमेंट सूचनाएँ भेजी जाती हैं।',
+  ],
+  statusNotConfigured: ['Not configured', 'नोंदणीकृत नाही', 'कॉन्फ़िगर नहीं'],
+  statusUnverified: ['Unverified', 'अप्रमाणित', 'असत्यापित'],
+  statusVerified: ['Verified', 'प्रमाणित', 'सत्यापित'],
+  saveAndVerifyLabel: ['Save & Send Verification', 'जतन करून पडताळणी पाठवा', 'सहेजें और सत्यापन भेजें'],
+  resendVerifyLabel: ['Resend Link', 'पडताळणी लिंक पुन्हा पाठवा', 'सत्यापन लिंक पुनः भेजें'],
+  needsOfficerFlag: ['Needs officer', 'अधिकारी ईमेल आवश्यक', 'अधिकारी ईमेल आवश्यक'],
+  sendNowLabel: ['Send now', 'आता पाठवा', 'अभी भेजें'],
+  skippedNoOfficerLabel: ['Skipped (Needs officer)', 'वगळले (अधिकारी नाही)', 'छोड़ा गया (अधिकारी नहीं)'],
+  caseEmailStatusTitle: ['Email Notification Status', 'ईमेल सूचना स्थिती', 'ईमेल सूचना स्थिति'],
+  ccLabel: ['CC', 'प्रत (CC)', 'CC'],
 };
 
 const STATUS: Record<string, Tri> = {

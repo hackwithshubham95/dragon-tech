@@ -8,9 +8,11 @@ import {
   CalendarClock,
   FileText,
   IndianRupee,
+  Mail,
   MapPin,
   MessageSquarePlus,
   Phone,
+  Send,
   Star,
   UserRound,
 } from 'lucide-react';
@@ -47,6 +49,8 @@ export default function CaseFileView({ id }: { id: string }) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [fb, setFb] = useState<Feedback[]>([]);
   const [tracePkg, setTracePkg] = useState<any>(null);
+  const [emailLogs, setEmailLogs] = useState<any[]>([]);
+  const [emailBusyId, setEmailBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
@@ -56,13 +60,16 @@ export default function CaseFileView({ id }: { id: string }) {
     setLoading(true);
     setErr('');
     try {
-      const [rows, ev, ins, ap, f, traceRes] = await Promise.all([
+      const [rows, ev, ins, ap, f, traceRes, emailsRes] = await Promise.all([
         apiGet<Grievance[]>('grievances', { id }),
         apiGet<GEvent[]>('events', { grievance_id: id }),
         apiGet<Inspection[]>('inspections', { grievance_id: id }),
         apiGet<Approval[]>('approvals', { grievance_id: id }),
         apiGet<Feedback[]>('feedback', { grievance_id: id }),
         fetch(`/api/complaints/${encodeURIComponent(id)}/trace?view=OFFICER`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch(`/api/admin/emails?complaint_id=${encodeURIComponent(id)}`, { cache: 'no-store' })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
@@ -72,6 +79,7 @@ export default function CaseFileView({ id }: { id: string }) {
       setApprovals(ap);
       setFb(f);
       setTracePkg(traceRes?.audit || null);
+      setEmailLogs(emailsRes?.logs || []);
     } catch (e) {
       setErr(e instanceof Error ? e.message : t('error'));
     } finally {
@@ -139,6 +147,9 @@ export default function CaseFileView({ id }: { id: string }) {
             <span className="font-mono text-[12px] font-bold text-brand bg-brand-50 px-2.5 py-1 rounded-lg">{g.token}</span>
             <StatusBadge status={g.status} />
             <PriorityBadge priority={g.priority} />
+            {g.needs_officer && (
+              <Badge tone="bg-amber-50 text-amber-800 border-amber-300">{t('needsOfficerFlag')}</Badge>
+            )}
             {g.escalation_level > 0 && <Badge tone="bg-[#F6E4F1] text-[#7A2D63] border-[#E6C2DA]">Escalation L{g.escalation_level}</Badge>}
             <Badge tone="bg-paper text-muted border-line">{g.channel.replace(/_/g, ' ')}</Badge>
             <StateBadge tone={redressalState(g).tone}>{redressalState(g).label}</StateBadge>
@@ -335,6 +346,84 @@ export default function CaseFileView({ id }: { id: string }) {
                 ))}
               </Card>
             )}
+
+            <Card className="p-5">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className="font-display text-xl flex items-center gap-2">
+                  <Mail className="w-5 h-5 text-brand" /> {t('caseEmailStatusTitle')}
+                </h2>
+                {g.needs_officer && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={emailBusyId === 'SEND_NOW'}
+                    onClick={async () => {
+                      setEmailBusyId('SEND_NOW');
+                      try {
+                        await fetch('/api/admin/emails', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ action: 'SEND_NOW', complaintId: g.id }),
+                        });
+                        await load();
+                      } finally {
+                        setEmailBusyId(null);
+                      }
+                    }}
+                  >
+                    <Send className="w-3.5 h-3.5" /> {t('sendNowLabel')}
+                  </Button>
+                )}
+              </div>
+              {emailLogs.length === 0 ? (
+                <p className="text-[12.5px] text-muted">
+                  No email notification rows recorded for this grievance yet (or admin access required).
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {emailLogs.map((el) => (
+                    <div key={el.id} className="rounded-xl border border-line bg-paper p-3 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-ink">{el.notification_type}</span>
+                        <span className="px-2 py-0.5 rounded-full font-bold text-[10.5px] bg-white border border-line">
+                          {el.status} · {el.provider === 'simulated' || el.status === 'SIMULATED' ? 'Simulated' : 'Real'}
+                        </span>
+                      </div>
+                      <p className="text-muted">
+                        To: <strong className="text-ink">{el.recipient_email}</strong>
+                        {el.cc ? ` · ${t('ccLabel')}: ${el.cc}` : ''}
+                      </p>
+                      <p className="text-[11px] text-muted">
+                        Attempts: {el.attempt_count} · {fmtDate(el.sent_at || el.created_at)}
+                      </p>
+                      {el.error_message && <p className="text-[11px] text-danger">{el.error_message}</p>}
+                      {el.status === 'FAILED' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={emailBusyId === el.id}
+                          onClick={async () => {
+                            setEmailBusyId(el.id);
+                            try {
+                              await fetch('/api/admin/emails', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ action: 'RETRY', logId: el.id }),
+                              });
+                              await load();
+                            } finally {
+                              setEmailBusyId(null);
+                            }
+                          }}
+                        >
+                          {t('retryEmailLabel')}
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
 
             <Card className="p-5">
               <h2 className="font-display text-xl mb-2">Audit summary</h2>

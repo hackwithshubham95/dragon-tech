@@ -3,7 +3,6 @@ import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
-import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -194,18 +193,6 @@ export async function POST(
         description: `Field inspection conducted. Status: ${targetStatus}. Recommended: ${recommended_action}${requiresApproval ? ` (${approvalReason})` : ''}`,
       },
     });
-
-    if (targetStatus !== complaint.status) {
-      await EmailService.sendStatusUpdate({
-        complaintId: complaint.id,
-        previousStatus: complaint.status,
-        updatedStatus: targetStatus,
-        explanation: requiresApproval
-          ? `Field inspection completed and escalated for sanction (${approvalReason}).`
-          : `Field inspection completed cleanly. Recommended action: ${recommended_action}`,
-        eventSuffix: `inspect-${report.id}`,
-      }).catch(() => {});
-    }
 
     return NextResponse.json({
       success: true,

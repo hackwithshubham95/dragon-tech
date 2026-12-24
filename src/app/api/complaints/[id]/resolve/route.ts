@@ -4,7 +4,6 @@ import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
-import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -152,14 +151,6 @@ export async function POST(
       idempotencyKey: `WH:${complaint.id}:COMPLAINT_RESOLVED:${resolutionReport.id}:mock`,
       customPayload: { is_verified: Boolean(is_verified), target_status: targetStatus },
     }).catch((e) => console.warn('[POST resolve] webhook notice:', e));
-
-    await EmailService.sendResolutionNotification({
-      complaintId: complaint.id,
-      resolutionSummary: actions_taken,
-      resolvedAt: resolutionReport.created_at,
-      isVerified: Boolean(is_verified),
-      reportId: resolutionReport.id,
-    }).catch(() => {});
 
     return NextResponse.json({
       success: true,

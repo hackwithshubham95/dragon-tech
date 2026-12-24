@@ -113,6 +113,11 @@ export function CaseRow({
                 <span className="font-mono text-[11px] font-bold text-brand bg-brand-50 px-2 py-0.5 rounded-md">{g.token}</span>
                 <StatusBadge status={g.status} />
                 <PriorityBadge priority={g.priority} />
+                {displayQueueSignals && g.needs_officer && (
+                  <Badge tone="bg-amber-50 text-amber-800 border-amber-300">
+                    <AlertTriangle className="w-3 h-3" /> {t('needsOfficerFlag')}
+                  </Badge>
+                )}
                 {g.escalation_level > 0 && (
                   <Badge tone="bg-[#F6E4F1] text-[#7A2D63] border-[#E6C2DA]">
                     <AlertTriangle className="w-3 h-3" /> L{g.escalation_level}
