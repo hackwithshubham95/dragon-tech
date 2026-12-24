@@ -6,6 +6,12 @@ import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import type { Lang } from '@/lib/ui-api';
 import {
+  getChatHistoryStorageKey,
+  isChatSessionExpired,
+  loadAccountChatHistory,
+  saveAccountChatHistory,
+} from '@/lib/chat-history';
+import {
   Send,
   Mic,
   MicOff,
@@ -419,9 +425,10 @@ export default function AiChatbot({
   isInline?: boolean;
   onClose?: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { lang, t } = useI18n();
   const copy = CHAT_COPY[lang] || CHAT_COPY.en;
+  const accountKey = getChatHistoryStorageKey(user?.id);
 
   const [messages, setMessages] = useState<Message[]>(() => [
     {
@@ -432,6 +439,9 @@ export default function AiChatbot({
       quickReplies: (CHAT_COPY[lang] || CHAT_COPY.en).welcomeQuickReplies,
     },
   ]);
+
+  const loadedAccountKeyRef = useRef<string | null>(null);
+  const sessionCreatedAtRef = useRef<number | null>(null);
 
   const [inputText, setInputText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
@@ -501,6 +511,41 @@ export default function AiChatbot({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
+
+  // Restore per-account 48h chat history whenever auth settles or the signed-in account switches
+  useEffect(() => {
+    if (authLoading || typeof window === 'undefined') return;
+    if (loadedAccountKeyRef.current === accountKey) return;
+
+    const activeCopy = CHAT_COPY[lang] || CHAT_COPY.en;
+    const welcomeMsg: Message = {
+      id: 'welcome-msg',
+      role: 'assistant',
+      content: activeCopy.welcomeContent,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      quickReplies: activeCopy.welcomeQuickReplies,
+    };
+
+    const restored = loadAccountChatHistory(window.localStorage, user?.id, welcomeMsg);
+    sessionCreatedAtRef.current = restored.createdAt;
+    loadedAccountKeyRef.current = accountKey;
+    setEditingDraftId(null);
+    setVoiceError('');
+    setInputText('');
+    setMessages(restored.messages);
+  }, [authLoading, accountKey, user?.id, lang]);
+
+  // Persist account chat history while keeping the original creation timestamp for 48h expiry
+  useEffect(() => {
+    if (authLoading || typeof window === 'undefined') return;
+    if (loadedAccountKeyRef.current !== accountKey) return;
+    sessionCreatedAtRef.current = saveAccountChatHistory(
+      window.localStorage,
+      user?.id,
+      messages,
+      sessionCreatedAtRef.current
+    );
+  }, [messages, authLoading, accountKey, user?.id]);
 
   // Keep welcome message synchronized with website language without wiping conversation history
   useEffect(() => {
@@ -596,19 +641,33 @@ export default function AiChatbot({
     const raw = (textToSend || inputText).trim();
     if (!raw || isSending) return;
 
+    const nowMs = Date.now();
+    const expiredOpenSession =
+      sessionCreatedAtRef.current !== null && isChatSessionExpired(sessionCreatedAtRef.current, nowMs);
+    if (expiredOpenSession && typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(accountKey);
+      } catch {}
+      sessionCreatedAtRef.current = null;
+    }
+
     const userMessage: Message = {
-      id: `user-${Date.now()}`,
+      id: `user-${nowMs}`,
       role: 'user',
       content: raw,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
-    setMessages((prev) => [...prev, userMessage]);
+    const activeBaseMessages = expiredOpenSession
+      ? messages.filter((m) => m.id === 'welcome-msg')
+      : messages;
+
+    setMessages([...activeBaseMessages, userMessage]);
     setInputText('');
     setIsSending(true);
 
     try {
-      const history = messages
+      const history = activeBaseMessages
         .filter((m) => m.id !== 'welcome-msg')
         .map((m) => ({ role: m.role, content: m.content }));
 
