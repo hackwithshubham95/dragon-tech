@@ -10,8 +10,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import {
+  classifyCivicGrievance,
   detectChatbotConversationalReply,
   detectCivicLanguage,
+  extractMarathiLocation,
 } from '@/lib/marathi-nlu';
 
 interface ChatMessage {
@@ -625,12 +627,27 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     let fullContextText = trimmed;
     if (conversationHistory.length > 0) {
-      const recentUserMessages = conversationHistory
-        .filter((m: ChatMessage) => m.role === 'user')
-        .slice(-2)
-        .map((m: ChatMessage) => m.content);
-      if (recentUserMessages.length > 0 && !recentUserMessages.includes(trimmed)) {
-        fullContextText = `${recentUserMessages.join('. ')}. ${trimmed}`;
+      // Only carry over user turns from the current active complaint (stop at any prior completed card/ticket)
+      const activeUserMessages: string[] = [];
+      for (let i = conversationHistory.length - 1; i >= 0; i--) {
+        const msg = conversationHistory[i] as ChatMessage;
+        if (
+          msg.role === 'assistant' &&
+          /(?:MH-MC-|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट)/i.test(
+            msg.content || ''
+          )
+        ) {
+          break;
+        }
+        if (msg.role === 'user' && msg.content?.trim()) {
+          activeUserMessages.unshift(msg.content.trim());
+        }
+        if (activeUserMessages.length >= 6) break;
+      }
+      if (activeUserMessages.length > 0 && !activeUserMessages.includes(trimmed)) {
+        fullContextText = `${activeUserMessages.join('. ')}. ${trimmed}`;
+      } else if (activeUserMessages.length > 0) {
+        fullContextText = activeUserMessages.join('. ');
       }
     }
 
@@ -645,6 +662,106 @@ export async function POST(req: NextRequest) {
     const { intake, policy, similarHistoricalCases, duplicateAnalysis } = analysisPackage;
     const slaDays = Math.max(1, Math.ceil((policy.default_sla_hours || 48) / 24));
 
+    // Validate that Ward, Address/Landmark, and Issue Description are all present
+    // before presenting the Citizen Confirmation Card & Submit button.
+    const isPlaceholderLocation =
+      !intake.location_text ||
+      /(?:not specified|unspecified|नमूद नाही)/i.test(intake.location_text);
+    const validLocationHint = isPlaceholderLocation ? '' : intake.location_text;
+    const locCheck = extractMarathiLocation(fullContextText, validLocationHint);
+    const locFromText = extractMarathiLocation(fullContextText);
+    const civicCheck = classifyCivicGrievance(fullContextText, validLocationHint, effectiveLanguage);
+
+    const hasWard = locCheck.hasWardNumber || locFromText.hasWardNumber;
+    const locationWithoutWard = validLocationHint
+      .replace(
+        /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*[0-9०-९]{1,3}/gi,
+        ''
+      )
+      .replace(/[,.\-:/\s]+/g, '');
+    const hasAddress =
+      locFromText.hasLandmark ||
+      (!isPlaceholderLocation && (locCheck.hasLandmark || locationWithoutWard.length >= 3));
+    const hasDescription =
+      (intake.description || '').trim().length >= 8 &&
+      fullContextText.trim().length >= 10 &&
+      (civicCheck.matchedCivicKeyword ||
+        fullContextText.trim().split(/\s+/).length >= 4);
+
+    if (!hasWard || !hasAddress || !hasDescription) {
+      const missingItems: string[] = [];
+      if (!hasDescription) {
+        missingItems.push(
+          effectiveLanguage === 'hi'
+            ? '**समस्या का स्पष्ट विवरण** (क्या समस्या है)'
+            : effectiveLanguage === 'mr'
+            ? '**समस्येचे स्पष्ट वर्णन** (नेमकी तक्रार काय आहे)'
+            : '**Issue description** (what the problem is)'
+        );
+      }
+      if (!hasWard) {
+        missingItems.push(
+          effectiveLanguage === 'hi'
+            ? '**वार्ड / प्रभाग क्रमांक** (जैसे वार्ड 4)'
+            : effectiveLanguage === 'mr'
+            ? '**प्रभाग / वॉर्ड क्रमांक** (उदा. प्रभाग ४)'
+            : '**Ward number** (e.g., Ward 4)'
+        );
+      }
+      if (!hasAddress) {
+        missingItems.push(
+          effectiveLanguage === 'hi'
+            ? '**पूरा पता / मुख्य पहचान (लैण्डमार्क)** (जैसे शिवाजी नगर, बस स्टैंड के पास)'
+            : effectiveLanguage === 'mr'
+            ? '**पूर्ण पत्ता / जवळचा लँडमार्क** (उदा. शिवाजी नगर, बस स्टँड जवळ)'
+            : '**Address / nearby landmark** (e.g., Near Central Bus Stand, Shivaji Nagar)'
+        );
+      }
+
+      const missingPrompt =
+        effectiveLanguage === 'hi'
+          ? `शिकायत दर्ज करने से पहले कृपया निम्नलिखित जानकारी प्रदान करें:\n${missingItems.map((m) => `• ${m}`).join('\n')}\n\nएक बार ये विवरण मिल जाने के बाद, मैं आपका सत्यापन कार्ड और सबमिट बटन तैयार कर दूँगा।`
+          : effectiveLanguage === 'mr'
+          ? `तक्रार नोंदवण्यापूर्वी कृपया खालील माहिती द्या:\n${missingItems.map((m) => `• ${m}`).join('\n')}\n\nही माहिती मिळाल्यानंतरच सबमिट बटनासह तक्रार मसुदा तयार केला जाईल.`
+          : `Before I can prepare the **Confirm & Submit** card, please provide:\n${missingItems.map((m) => `• ${m}`).join('\n')}\n\nOnce you share these details, you can review and submit your complaint.`;
+
+      return NextResponse.json({
+        reply: missingPrompt,
+        intent: 'NEED_DETAILS',
+        aiMeta: {
+          provider_mode: intake.provider_mode,
+          is_mock: intake.is_mock,
+          model_used: intake.model_used,
+          ai_failed: intake.ai_failed,
+          model_invalid: Boolean(intake.model_invalid),
+          fallback_reason: intake.fallback_reason,
+        },
+        quickReplies: !hasWard && !hasAddress
+          ? effectiveLanguage === 'hi'
+            ? ['वार्ड 4, शिवाजी नगर बस स्टैंड के पास', 'वार्ड 1, स्टेशन रोड']
+            : effectiveLanguage === 'mr'
+            ? ['प्रभाग ४, शिवाजी नगर बस स्टँड जवळ', 'प्रभाग १, स्टेशन रोड']
+            : ['Ward 4, Near Central Bus Stand', 'Ward 1, Shivaji Nagar']
+          : !hasWard
+          ? effectiveLanguage === 'hi'
+            ? ['वार्ड 1', 'वार्ड 4']
+            : effectiveLanguage === 'mr'
+            ? ['प्रभाग १', 'प्रभाग ४']
+            : ['Ward 1', 'Ward 4']
+          : !hasAddress
+          ? effectiveLanguage === 'hi'
+            ? ['शिवाजी नगर, बस स्टैंड के पास', 'स्टेशन रोड, मुख्य चौक']
+            : effectiveLanguage === 'mr'
+            ? ['शिवाजी नगर, बस स्टँड जवळ', 'स्टेशन रोड, मुख्य चौक']
+            : ['Near Central Bus Stand, Shivaji Nagar', 'Opposite Railway Station']
+          : effectiveLanguage === 'hi'
+          ? ['कचरा 3 दिन से नहीं उठा है', 'पानी की पाइपलाइन फूट गई है']
+          : effectiveLanguage === 'mr'
+          ? ['३ दिवसांपासून कचरा उचलला नाही', 'पाण्याची पाईपलाईन फुटली आहे']
+          : ['Garbage has not been collected for 3 days', 'Water pipeline is leaking heavily'],
+      });
+    }
+
     const hasMissingLocation =
       intake.location_text.includes('Not specified') ||
       intake.missing_details.some((m) =>
@@ -653,52 +770,12 @@ export async function POST(req: NextRequest) {
 
     let botReply = '';
     if (effectiveLanguage === 'hi') {
-      botReply = `मैंने आपकी समस्या का विश्लेषण कर लिया है। ✅\n\n` +
-        `• **विभाग:** ${policy.department_name}\n` +
-        `• **श्रेणी:** ${intake.category} (${intake.subcategory})\n` +
-        `• **स्थान:** ${intake.location_text}\n` +
-        `• **प्राथमिकता:** **${intake.urgency}** (अनुमानित निवारण समय: ${slaDays} दिन)\n\n` +
-        `मैंने आपके लिए नीचे **नागरिक सत्यापन ड्राफ्ट (Confirmation Draft)** तैयार किया है। कृपया विवरण जांचें और अंतिम सबमिट बटन दबाएं।`;
+      botReply = `कृपया नीचे दिए गए **नागरिक सत्यापन कार्ड** की जांच करें और शिकायत दर्ज करने के लिए **"शिकायत दर्ज करें"** दबाएं।`;
     } else if (effectiveLanguage === 'en') {
-      botReply = `I have analyzed your grievance and extracted the structured municipal payload. ✅\n\n` +
-        `• **Department:** ${policy.department_name}\n` +
-        `• **Category:** ${intake.category} (${intake.subcategory})\n` +
-        `• **Location:** ${intake.location_text}\n` +
-        `• **Urgency:** **${intake.urgency}** (Est. SLA: ${slaDays} days)\n\n` +
-        `Please review the **Citizen Confirmation Card** below and click **"Confirm & Register"** to officially lodge your ticket.`;
+      botReply = `Please review the **Citizen Confirmation Card** below and click **"Confirm & Submit"** to lodge your grievance.`;
     } else {
       // Natural Fluent Marathi Default
-      botReply = `मी आपल्या तक्रारीचे पूर्ण विश्लेषण केले असून अधिकृत मसुदा तयार केला आहे. ✅\n\n` +
-        `• **संबंधित विभाग:** ${policy.department_name}\n` +
-        `• **तक्रार प्रकार:** ${intake.category} (${intake.subcategory})\n` +
-        `• **स्थळ / पत्ता:** ${intake.location_text}\n` +
-        `• **तातडीची पातळी:** **${intake.urgency}** (अपेक्षित निवारण: ${slaDays} दिवस)\n\n` +
-        `कृपया खालील **नागरिक सत्यापन कार्ड** तपासून पहा आणि तक्रार नोंदवण्यासाठी **"तक्रार दाखल करा"** बटनावर क्लिक करा.`;
-    }
-
-    if (hasMissingLocation && intake.clarification_questions && intake.clarification_questions.length > 0) {
-      const tipLabel = effectiveLanguage === 'en' ? 'Tip' : effectiveLanguage === 'hi' ? 'सुझाव' : 'टीप';
-      botReply += `\n\n💡 *${tipLabel}: ${intake.clarification_questions[0]}*`;
-    }
-
-    if (intake.is_mock) {
-      const failNote =
-        intake.ai_failed && intake.fallback_reason
-          ? ` (${intake.fallback_reason})`
-          : '';
-      botReply +=
-        effectiveLanguage === 'en'
-          ? `\n\n🤖 *AI Engine Notice:* Answered via deterministic MockAiProvider (\`${intake.model_used}\`).${failNote}${policy.mandatory_human_review ? ' Queued for mandatory desk human review.' : ''}`
-          : effectiveLanguage === 'hi'
-          ? `\n\n🤖 *AI इंजन सूचना:* यह विश्लेषण MockAiProvider (\`${intake.model_used}\`) द्वारा किया गया है।${failNote}${policy.mandatory_human_review ? ' मानव समीक्षा कतार (Human Review) में भेजा जाएगा।' : ''}`
-          : `\n\n🤖 *AI इंजिन सूचना:* हे विश्लेषण MockAiProvider (\`${intake.model_used}\`) द्वारे केले गेले आहे.${failNote}${policy.mandatory_human_review ? ' मानवी पुनरावलोकनासाठी (Human Review) पाठवले जाईल.' : ''}`;
-    } else {
-      botReply +=
-        effectiveLanguage === 'en'
-          ? `\n\n✨ *AI Engine Notice:* Answered via Live Gemini (\`${intake.model_used}\`).`
-          : effectiveLanguage === 'hi'
-          ? `\n\n✨ *AI इंजन सूचना:* यह विश्लेषण लाइव Gemini (\`${intake.model_used}\`) द्वारा किया गया है।`
-          : `\n\n✨ *AI इंजिन सूचना:* हे विश्लेषण थेट Live Gemini (\`${intake.model_used}\`) द्वारे केले गेले आहे.`;
+      botReply = `कृपया खालील **नागरिक सत्यापन कार्ड** तपासून पहा आणि तक्रार नोंदवण्यासाठी **"तक्रार दाखल करा"** बटनावर क्लिक करा.`;
     }
 
     const structuredDraft = {

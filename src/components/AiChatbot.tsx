@@ -3,8 +3,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/context/AuthContext';
+import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
-import type { Lang } from '@/lib/ui-api';
+import { uploadEvidence, type Lang } from '@/lib/ui-api';
 import {
   getChatHistoryStorageKey,
   isChatSessionExpired,
@@ -28,6 +29,10 @@ import {
   X,
   Info,
   Check,
+  Camera,
+  ImagePlus,
+  Trash2,
+  Globe,
 } from 'lucide-react';
 
 interface AiProviderTelemetry {
@@ -55,6 +60,12 @@ interface StructuredDraft {
   missing_details: string[];
   raw_text: string;
   language: string;
+  title?: string;
+  ward_id?: string;
+  address?: string;
+  landmark?: string;
+  photo_url?: string;
+  is_public?: boolean;
   provider_mode?: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
   is_mock?: boolean;
   model_used?: string;
@@ -418,6 +429,57 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
   },
 };
 
+function isDraftReadyForSubmit(locationText?: string, description?: string): boolean {
+  const loc = (locationText || '').trim();
+  const desc = (description || '').trim();
+  if (desc.length < 8 || loc.length < 3) return false;
+  if (/(?:not specified|unspecified|नमूद नाही)/i.test(loc)) return false;
+  return true;
+}
+
+function deriveTitleFromDraft(description?: string, category?: string): string {
+  const clean = (description || '').replace(/\s+/g, ' ').trim();
+  if (clean.length >= 6) {
+    return clean.length > 90 ? `${clean.slice(0, 87)}...` : clean;
+  }
+  return `${category || 'Civic'} Grievance`;
+}
+
+function parseDraftLocation(
+  locationText: string,
+  wards: Array<{ id: string; code: string; name_en: string; name_mr: string; name_hi: string }>
+): { wardId: string; address: string; landmark: string } {
+  const loc = (locationText || '').trim();
+  const wardNumMatch = loc.match(
+    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*([0-9०-९]{1,3})/i
+  );
+  let matchedWardId = '';
+  if (wardNumMatch?.[1]) {
+    const numStr = wardNumMatch[1].replace(/[०-९]/g, (d) => String('०१२३४५६७८९'.indexOf(d)));
+    const found = wards.find((w) => {
+      const codeDigits = (w.code || '').replace(/\D+/g, '');
+      const nameDigits = (w.name_en || '').replace(/\D+/g, '');
+      return codeDigits === numStr || nameDigits === numStr;
+    });
+    if (found) matchedWardId = found.id;
+  }
+  if (!matchedWardId && wards.length > 0) {
+    matchedWardId = wards[0].id;
+  }
+  const addressOnly = loc
+    .replace(
+      /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*[0-9०-९]{1,3}/gi,
+      ''
+    )
+    .replace(/^[\s,.\-:/]+|[\s,.\-:/]+$/g, '')
+    .trim();
+  return {
+    wardId: matchedWardId,
+    address: addressOnly || loc,
+    landmark: '',
+  };
+}
+
 export default function AiChatbot({
   isInline = false,
   onClose,
@@ -426,6 +488,7 @@ export default function AiChatbot({
   onClose?: () => void;
 }) {
   const { user, loading: authLoading } = useAuth();
+  const meta = useMeta();
   const { lang, t } = useI18n();
   const copy = CHAT_COPY[lang] || CHAT_COPY.en;
   const accountKey = getChatHistoryStorageKey(user?.id);
@@ -456,9 +519,19 @@ export default function AiChatbot({
   const [editedDepartmentName, setEditedDepartmentName] = useState('');
   const [editedCategory, setEditedCategory] = useState('');
   const [editedSubcategory, setEditedSubcategory] = useState('');
+  const [editedTitle, setEditedTitle] = useState('');
+  const [editedWardId, setEditedWardId] = useState('');
+  const [editedAddress, setEditedAddress] = useState('');
+  const [editedLandmark, setEditedLandmark] = useState('');
   const [editedLocation, setEditedLocation] = useState('');
   const [editedDescription, setEditedDescription] = useState('');
   const [editedUrgency, setEditedUrgency] = useState<string>('MEDIUM');
+  const [editedPhoto, setEditedPhoto] = useState('');
+  const [editedIsPublic, setEditedIsPublic] = useState(true);
+  const [draftPhotos, setDraftPhotos] = useState<Record<string, string>>({});
+  const [draftPublicMap, setDraftPublicMap] = useState<Record<string, boolean>>({});
+  const [uploadingDraftId, setUploadingDraftId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState('');
   const [deptOptions, setDeptOptions] = useState<Array<{ id: string; code: string; name: string }>>([]);
   const [categoryOptions, setCategoryOptions] = useState<
     Array<{
@@ -718,25 +791,51 @@ export default function AiChatbot({
     }
   };
 
+  const handleDraftPhotoUpload = async (messageId: string, file: File, inEditMode = false) => {
+    setUploadError('');
+    setUploadingDraftId(messageId);
+    try {
+      const url = await uploadEvidence(file);
+      if (inEditMode) {
+        setEditedPhoto(url);
+      } else {
+        setDraftPhotos((prev) => ({ ...prev, [messageId]: url }));
+      }
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message : 'Upload failed');
+    } finally {
+      setUploadingDraftId(null);
+    }
+  };
+
   const handleConfirmRegistration = async (messageId: string, draft: StructuredDraft) => {
     setIsSubmittingTicket(true);
     try {
       const citizenId = user?.id || 'citizen-demo-1';
+      const photoUrl = draft.photo_url || draftPhotos[messageId] || undefined;
+      const isPublic = draft.is_public ?? draftPublicMap[messageId] ?? true;
+      const enrichedDraft: StructuredDraft = {
+        ...draft,
+        title: draft.title || deriveTitleFromDraft(draft.description, draft.category),
+        photo_url: photoUrl,
+        is_public: isPublic,
+      };
       const res = await fetch('/api/complaints/register-confirmed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           citizenId,
-          confirmedCategory: draft.category,
-          confirmedSubcategory: draft.subcategory,
-          confirmedDescription: draft.description,
-          confirmedLocation: draft.location_text,
-          confirmedUrgency: draft.urgency,
-          confirmedDepartmentId: draft.department_id,
-          originalText: draft.raw_text,
+          confirmedCategory: enrichedDraft.category,
+          confirmedSubcategory: enrichedDraft.subcategory,
+          confirmedDescription: enrichedDraft.description,
+          confirmedLocation: enrichedDraft.location_text,
+          confirmedUrgency: enrichedDraft.urgency,
+          confirmedDepartmentId: enrichedDraft.department_id,
+          originalText: enrichedDraft.raw_text,
           language: lang,
+          evidenceUrl: photoUrl,
           affectedPopulation: copy.defaultAffectedPopulation,
-          aiExtractedJson: draft,
+          aiExtractedJson: enrichedDraft,
         }),
       });
 
@@ -752,6 +851,7 @@ export default function AiChatbot({
           if (msg.id === messageId) {
             return {
               ...msg,
+              content: '',
               structuredDraft: undefined,
               confirmedTicket: {
                 id: complaint.id,
@@ -880,36 +980,18 @@ export default function AiChatbot({
                     <>
                       <Bot className="w-3 h-3 text-brand" />
                       <span className="text-ink">{copy.senderAi}</span>
-                      {msg.aiMeta && (
-                        <span
-                          className={`ml-1 px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
-                            !msg.aiMeta.is_mock && !msg.aiMeta.ai_failed
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : msg.aiMeta.ai_failed || msg.aiMeta.model_invalid
-                              ? 'bg-red-50 text-red-700 border-red-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
-                        >
-                          {!msg.aiMeta.is_mock ? copy.liveProviderLabel : copy.mockProviderLabel} · {msg.aiMeta.model_used}
-                        </span>
-                      )}
                     </>
                   )}
                 </span>
                 {msg.timestamp && <span>{msg.timestamp}</span>}
               </div>
 
-              {(msg.aiMeta?.ai_failed || msg.aiMeta?.model_invalid) && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[10.5px] text-red-800 font-medium">
-                  ⚠️ {copy.humanReviewWarningLabel}
-                  {msg.aiMeta.fallback_reason ? `: ${msg.aiMeta.fallback_reason}` : ''}
+              {/* Message Body (hidden when showing Confirmation Card or Confirmed Ticket Card) */}
+              {!msg.structuredDraft && !msg.confirmedTicket && msg.content && (
+                <div className="whitespace-pre-wrap leading-relaxed text-[12.5px]">
+                  {msg.content}
                 </div>
               )}
-
-              {/* Message Body */}
-              <div className="whitespace-pre-wrap leading-relaxed text-[12.5px]">
-                {msg.content}
-              </div>
 
               {/* Tracked Grievance Card */}
               {msg.trackedComplaint && (
@@ -972,6 +1054,19 @@ export default function AiChatbot({
                         </div>
                       </div>
 
+                      <div className="p-2 rounded-lg bg-surface border border-line space-y-1">
+                        <div>
+                          <span className="text-[10px] text-muted block">{t('titleLabel')}</span>
+                          <span className="font-semibold text-ink">
+                            {msg.structuredDraft.title || deriveTitleFromDraft(msg.structuredDraft.description, msg.structuredDraft.category)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-muted block">{copy.editDescriptionLabel}</span>
+                          <span className="text-ink leading-snug block">{msg.structuredDraft.description}</span>
+                        </div>
+                      </div>
+
                       <div className="p-2 rounded-lg bg-surface border border-line">
                         <span className="text-[10px] text-muted block">{copy.locationAddressLabel}</span>
                         <span className="font-medium text-ink flex items-center gap-1 mt-0.5">
@@ -979,6 +1074,76 @@ export default function AiChatbot({
                           {msg.structuredDraft.location_text}
                         </span>
                       </div>
+
+                      {/* Optional Photo Evidence (same as 5-step form) */}
+                      <div className="p-2 rounded-lg bg-surface border border-line space-y-1.5">
+                        <span className="text-[10px] text-muted block">
+                          {t('photoLabel')} ({t('optional')})
+                        </span>
+                        {draftPhotos[msg.id] ? (
+                          <div className="relative inline-block">
+                            <img
+                              src={draftPhotos[msg.id]}
+                              alt="evidence"
+                              className="h-24 rounded-lg border border-line object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftPhotos((prev) => {
+                                  const next = { ...prev };
+                                  delete next[msg.id];
+                                  return next;
+                                })
+                              }
+                              className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger hover:bg-white cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <label className="flex items-center justify-center gap-2 border border-dashed border-line rounded-lg py-2 px-3 cursor-pointer hover:border-brand-400 hover:bg-brand-50/40 transition">
+                            {uploadingDraftId === msg.id ? (
+                              <>
+                                <Camera className="w-4 h-4 text-brand animate-pulse" />
+                                <span className="text-[11px] font-semibold text-brand">{t('uploading')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ImagePlus className="w-4 h-4 text-muted" />
+                                <span className="text-[11px] font-semibold text-muted">{t('uploadPhoto')}</span>
+                              </>
+                            )}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleDraftPhotoUpload(msg.id, f, false);
+                              }}
+                            />
+                          </label>
+                        )}
+                        {uploadError && <p className="text-[10px] text-danger">{uploadError}</p>}
+                      </div>
+
+                      {/* Public Visibility Toggle (same as 5-step form) */}
+                      <label className="flex items-start gap-2 rounded-lg border border-line bg-surface p-2 cursor-pointer hover:border-brand-400 transition">
+                        <input
+                          type="checkbox"
+                          checked={draftPublicMap[msg.id] ?? true}
+                          onChange={(e) =>
+                            setDraftPublicMap((prev) => ({ ...prev, [msg.id]: e.target.checked }))
+                          }
+                          className="mt-0.5 w-3.5 h-3.5 accent-[#0D5C56]"
+                        />
+                        <span className="text-[10.5px] leading-snug">
+                          <span className="font-semibold text-ink inline-flex items-center gap-1">
+                            <Globe className="w-3 h-3 text-brand" /> {t('makePublic')}
+                          </span>
+                        </span>
+                      </label>
 
                       <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
                         <div>
@@ -1017,14 +1182,34 @@ export default function AiChatbot({
                         <button
                           type="button"
                           onClick={() => {
+                            const parsed = parseDraftLocation(
+                              msg.structuredDraft?.location_text || '',
+                              meta.wards
+                            );
                             setEditingDraftId(msg.id);
                             setEditedDepartmentId(msg.structuredDraft?.department_id || '');
                             setEditedDepartmentName(msg.structuredDraft?.department_name || '');
                             setEditedCategory(msg.structuredDraft?.category || '');
                             setEditedSubcategory(msg.structuredDraft?.subcategory || '');
+                            setEditedTitle(
+                              msg.structuredDraft?.title ||
+                                deriveTitleFromDraft(
+                                  msg.structuredDraft?.description,
+                                  msg.structuredDraft?.category
+                                )
+                            );
+                            setEditedWardId(msg.structuredDraft?.ward_id || parsed.wardId);
+                            setEditedAddress(msg.structuredDraft?.address || parsed.address);
+                            setEditedLandmark(msg.structuredDraft?.landmark || parsed.landmark);
                             setEditedLocation(msg.structuredDraft?.location_text || '');
                             setEditedDescription(msg.structuredDraft?.description || '');
                             setEditedUrgency(msg.structuredDraft?.urgency || 'MEDIUM');
+                            setEditedPhoto(
+                              msg.structuredDraft?.photo_url || draftPhotos[msg.id] || ''
+                            );
+                            setEditedIsPublic(
+                              msg.structuredDraft?.is_public ?? draftPublicMap[msg.id] ?? true
+                            );
                           }}
                           className="py-2 px-3 rounded-xl bg-surface hover:bg-paper border border-line text-ink font-semibold text-[11px] transition cursor-pointer"
                         >
@@ -1033,8 +1218,14 @@ export default function AiChatbot({
                         <button
                           type="button"
                           onClick={() => handleConfirmRegistration(msg.id, msg.structuredDraft!)}
-                          disabled={isSubmittingTicket}
-                          className="flex-1 py-2 px-4 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                          disabled={
+                            isSubmittingTicket ||
+                            !isDraftReadyForSubmit(
+                              msg.structuredDraft.location_text,
+                              msg.structuredDraft.description
+                            )
+                          }
+                          className="flex-1 py-2 px-4 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         >
                           {isSubmittingTicket ? (
                             copy.submittingBtn
@@ -1125,16 +1316,18 @@ export default function AiChatbot({
                       </div>
 
                       <div>
-                        <label className="font-semibold text-ink block mb-0.5">{copy.editLocationLabel}</label>
+                        <label className="font-semibold text-ink block mb-0.5">{t('titleLabel')} *</label>
                         <input
                           type="text"
-                          value={editedLocation}
-                          onChange={(e) => setEditedLocation(e.target.value)}
+                          value={editedTitle}
+                          onChange={(e) => setEditedTitle(e.target.value)}
+                          placeholder="Overflowing drain near bus stand"
+                          maxLength={110}
                           className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
                         />
                       </div>
                       <div>
-                        <label className="font-semibold text-ink block mb-0.5">{copy.editDescriptionLabel}</label>
+                        <label className="font-semibold text-ink block mb-0.5">{copy.editDescriptionLabel} *</label>
                         <textarea
                           rows={2}
                           value={editedDescription}
@@ -1142,19 +1335,102 @@ export default function AiChatbot({
                           className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
                         />
                       </div>
-                      <div>
-                        <label className="font-semibold text-ink block mb-0.5">{copy.editUrgencyLabel}</label>
-                        <select
-                          value={editedUrgency}
-                          onChange={(e) => setEditedUrgency(e.target.value)}
-                          className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
-                        >
-                          <option value="LOW">{copy.urgencyOptions.LOW}</option>
-                          <option value="MEDIUM">{copy.urgencyOptions.MEDIUM}</option>
-                          <option value="HIGH">{copy.urgencyOptions.HIGH}</option>
-                          <option value="EMERGENCY">{copy.urgencyOptions.EMERGENCY}</option>
-                        </select>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="font-semibold text-ink block mb-0.5">{t('ward')} *</label>
+                          <select
+                            value={editedWardId}
+                            onChange={(e) => setEditedWardId(e.target.value)}
+                            className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
+                          >
+                            <option value="">{t('selectWard')}</option>
+                            {meta.wards.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.code} · {w[`name_${lang}` as 'name_en']}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="font-semibold text-ink block mb-0.5">{copy.editUrgencyLabel}</label>
+                          <select
+                            value={editedUrgency}
+                            onChange={(e) => setEditedUrgency(e.target.value)}
+                            className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
+                          >
+                            <option value="LOW">Low / कमी / कम</option>
+                            <option value="MEDIUM">Medium / मध्यम</option>
+                            <option value="HIGH">High / जास्त / उच्च</option>
+                            <option value="EMERGENCY">Critical / अतितात्काळ</option>
+                          </select>
+                        </div>
                       </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="font-semibold text-ink block mb-0.5">{t('addressLabel')} *</label>
+                          <input
+                            type="text"
+                            value={editedAddress}
+                            onChange={(e) => setEditedAddress(e.target.value)}
+                            placeholder="Shivaji Chowk to Market Road"
+                            className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-semibold text-ink block mb-0.5">
+                            {t('landmarkLabel')} ({t('optional')})
+                          </label>
+                          <input
+                            type="text"
+                            value={editedLandmark}
+                            onChange={(e) => setEditedLandmark(e.target.value)}
+                            placeholder="Opposite Zilla Parishad school"
+                            className="w-full text-xs p-2 rounded-lg bg-surface border border-line focus:outline-none focus:ring-2 focus:ring-brand"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="font-semibold text-ink block mb-0.5">
+                          {t('photoLabel')} ({t('optional')})
+                        </label>
+                        {editedPhoto ? (
+                          <div className="relative inline-block">
+                            <img src={editedPhoto} alt="evidence" className="h-24 rounded-lg border border-line object-cover" />
+                            <button
+                              type="button"
+                              onClick={() => setEditedPhoto('')}
+                              className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger hover:bg-white cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <label className="flex items-center justify-center gap-2 border border-dashed border-line rounded-lg py-2 px-3 cursor-pointer hover:border-brand-400 hover:bg-brand-50/40 transition">
+                            <ImagePlus className="w-4 h-4 text-muted" />
+                            <span className="text-[11px] font-semibold text-muted">{t('uploadPhoto')}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleDraftPhotoUpload(msg.id, f, true);
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                      <label className="flex items-start gap-2 rounded-lg border border-line bg-surface p-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editedIsPublic}
+                          onChange={(e) => setEditedIsPublic(e.target.checked)}
+                          className="mt-0.5 w-3.5 h-3.5 accent-[#0D5C56]"
+                        />
+                        <span className="text-[10.5px] font-semibold text-ink flex items-center gap-1">
+                          <Globe className="w-3 h-3 text-brand" /> {t('makePublic')}
+                        </span>
+                      </label>
 
                       <div className="pt-2 flex items-center gap-2">
                         <button
@@ -1166,20 +1442,43 @@ export default function AiChatbot({
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const selectedWard = meta.wards.find((w) => w.id === editedWardId);
+                            const wardLabel = selectedWard
+                              ? `${selectedWard.code} (${selectedWard[`name_${lang}` as 'name_en']})`
+                              : '';
+                            const combinedLocation = [
+                              wardLabel,
+                              editedAddress.trim(),
+                              editedLandmark.trim(),
+                            ]
+                              .filter(Boolean)
+                              .join(', ');
                             handleConfirmRegistration(msg.id, {
                               ...msg.structuredDraft!,
                               department_id: editedDepartmentId || msg.structuredDraft!.department_id,
                               department_name: editedDepartmentName || msg.structuredDraft!.department_name,
                               category: editedCategory || msg.structuredDraft!.category,
                               subcategory: editedSubcategory || msg.structuredDraft!.subcategory,
-                              location_text: editedLocation,
-                              description: editedDescription,
+                              title: editedTitle.trim(),
+                              ward_id: editedWardId,
+                              address: editedAddress.trim(),
+                              landmark: editedLandmark.trim(),
+                              photo_url: editedPhoto || undefined,
+                              is_public: editedIsPublic,
+                              location_text: combinedLocation || editedLocation,
+                              description: editedDescription.trim(),
                               urgency: editedUrgency as any,
-                            })
+                            });
+                          }}
+                          disabled={
+                            isSubmittingTicket ||
+                            editedTitle.trim().length < 6 ||
+                            editedDescription.trim().length < 10 ||
+                            editedAddress.trim().length < 3 ||
+                            (!editedWardId && !editedLocation.trim())
                           }
-                          disabled={isSubmittingTicket}
-                          className="flex-1 py-1.5 px-3 rounded-lg bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1 transition cursor-pointer"
+                          className="flex-1 py-1.5 px-3 rounded-lg bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>{copy.saveAndSubmitBtn}</span>

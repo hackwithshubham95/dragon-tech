@@ -70,7 +70,7 @@ export function extractMarathiLocation(raw: string, explicitLocation?: string): 
     );
 
   const hasLandmark =
-    /(?:near|opp|opposite|behind|beside|chowk|chauk|mandir|temple|school|college|hospital|station|stand|naka|road|marg|nagar|colony|lane|galli|mohalla|बस्ती|मोहल्ला|मोहल्ले|गल्ली|गली|चौक|मंदिर|शाळा|स्कूल|महाविद्यालय|हॉस्पिटल|दवाखाना|अस्पताल|स्टेशन|स्टँड|नाका|रोड|सड़क|मार्ग|नगर|कॉलनी|जवळ|पास|सामने|समोर|समोरील|शेजारी|बगल|मागे|पीछे|येथे|परिसरात|क्षेत्र)/i.test(
+    /(?:near|opp|opposite|behind|beside|chowk|chauk|mandir|temple|school|college|hospital|station|stand|naka|road|marg|nagar|colony|lane|galli|mohalla|market|bazar|bazaar|sector|phase|plot|flat|house|building|society|complex|gate|bridge|flyover|circle|square|corner|cross|avenue|park|garden|ground|bus|railway|metro|petrol|pump|bank|office|mall|tower|block|main|street|st\.?|बस्ती|मोहल्ला|मोहल्ले|गल्ली|गली|चौक|मंदिर|शाळा|स्कूल|महाविद्यालय|हॉस्पिटल|दवाखाना|अस्पताल|स्टेशन|स्टँड|नाका|रोड|सड़क|मार्ग|नगर|कॉलनी|बाजार|मार्केट|सेक्टर|जवळ|पास|सामने|समोर|समोरील|शेजारी|बगल|मागे|पीछे|येथे|परिसरात|क्षेत्र)/i.test(
       combined
     );
 
@@ -88,26 +88,40 @@ export function extractMarathiLocation(raw: string, explicitLocation?: string): 
   );
 
   const preLandmarkMatch = raw.match(
-    /([A-Za-z0-9\u0900-\u097F]{2,25}(?:\s+[A-Za-z0-9\u0900-\u097F]{2,20})?)\s+(?:जवळ|समोर|समोरील|येथे|मागे|पास|सामने|पीछे|चौकात|चौक|गल्लीत|रोडवर|सड़क पर|मोहल्ले|नगरमध्ये|परिसरात)/i
+    /([A-Za-z0-9\u0900-\u097F]{2,25}(?:\s+[A-Za-z0-9\u0900-\u097F]{2,20}){0,3})\s+(?:जवळ|समोर|समोरील|येथे|मागे|पास|सामने|पीछे|चौकात|चौक|गल्लीत|रोडवर|सड़क पर|मोहल्ले|नगरमध्ये|परिसरात|market|bazar|bazaar|nagar|colony|road|marg|street|chowk|chauk|lane|galli|sector|park|stand|station|hospital|school|gate|society|complex)/i
   );
 
-  if (wardMatch && wardMatch[0]) {
+  const wardText = wardMatch?.[0]?.trim().replace(/[.,;]+$/, '') || '';
+  const landmarkText =
+    preLandmarkMatch?.[0]?.trim().replace(/[.,;]+$/, '') ||
+    placeMatch?.[0]?.trim().replace(/[.,;]+$/, '') ||
+    '';
+
+  if (wardText && landmarkText) {
+    const wardLower = wardText.toLowerCase();
+    const landmarkLower = landmarkText.toLowerCase();
+    if (wardLower.includes(landmarkLower)) {
+      return { locationText: wardText, hasWardNumber: true, hasLandmark: true };
+    }
+    if (landmarkLower.includes(wardLower)) {
+      return { locationText: landmarkText, hasWardNumber: true, hasLandmark: true };
+    }
     return {
-      locationText: wardMatch[0].trim().replace(/[.,;]+$/, ''),
+      locationText: `${landmarkText}, ${wardText}`,
+      hasWardNumber: true,
+      hasLandmark: true,
+    };
+  }
+  if (wardText) {
+    return {
+      locationText: wardText,
       hasWardNumber: true,
       hasLandmark,
     };
   }
-  if (preLandmarkMatch && preLandmarkMatch[0]) {
+  if (landmarkText) {
     return {
-      locationText: preLandmarkMatch[0].trim().replace(/[.,;]+$/, ''),
-      hasWardNumber,
-      hasLandmark: true,
-    };
-  }
-  if (placeMatch && placeMatch[0]) {
-    return {
-      locationText: placeMatch[0].trim().replace(/[.,;]+$/, ''),
+      locationText: landmarkText,
       hasWardNumber,
       hasLandmark: true,
     };
@@ -315,29 +329,35 @@ export function detectChatbotConversationalReply(
   }
 
   // 2. Confirm Submission Follow-up ("होय, तक्रार दाखल करा", "सबमिट करा", "Confirm and submit")
+  // or generic "Submit a complaint" / "नवीन तक्रार नोंदवा" / "शिकायत दर्ज करें" starter
   if (
-    /(?:होय.*दाखल करा|तक्रार दाखल करा|सबमिट करा|पुष्टी करा|confirm and submit|yes.*submit|submit complaint)/i.test(
+    /(?:होय.*दाखल करा|तक्रार दाखल करा|सबमिट करा|पुष्टी करा|confirm and submit|yes.*submit|submit\s+(?:a\s+|new\s+)?complaint|file\s+(?:a\s+|new\s+)?complaint|lodge\s+(?:a\s+|new\s+)?(?:complaint|grievance)|नवीन तक्रार नोंदवा|तक्रार नोंदवायची|नई शिकायत दर्ज|शिकायत दर्ज करें)/i.test(
       lower
     ) &&
     trimmed.length <= 65
   ) {
+    const isConfirmAction =
+      /(?:होय.*दाखल करा|सबमिट करा|पुष्टी करा|confirm and submit|yes.*submit)/i.test(lower);
     return {
-      intent: 'CONFIRM_HINT',
-      reply: hasDraftInHistory
-        ? language === 'en'
-          ? 'Please click the green **"तक्रार दाखल करा" (Confirm & Submit)** button inside the Confirmation Card above to officially register your complaint and receive your tracking token.'
+      intent: isConfirmAction ? 'CONFIRM_HINT' : 'NEED_DETAILS',
+      reply:
+        hasDraftInHistory && isConfirmAction
+          ? language === 'en'
+            ? 'Please click the green **"Confirm & Submit"** button inside the Confirmation Card above to officially register your complaint and receive your tracking token.'
+            : language === 'hi'
+            ? 'आपकी शिकायत दर्ज करने के लिए ऊपर दिए गए सत्यापन कार्ड में हरे **"तक्रार दाखल करा"** बटन पर क्लिक करें।'
+            : 'आपली तक्रार अधिकृतपणे नोंदवण्यासाठी वरील सत्यापन कार्डमधील हिरव्या **"तक्रार दाखल करा"** या बटनावर क्लिक करा. लगेच तुम्हाला ट्रॅकिंग टोकन क्रमांक मिळेल.'
+          : language === 'en'
+          ? 'I am ready to help you register your grievance! Before we can submit, please provide:\n1. **Issue description** (e.g., water leak, pothole, garbage, streetlight)\n2. **Ward number** (e.g., Ward 4)\n3. **Address / nearby landmark** (e.g., Near Central Bus Stand, Shivaji Nagar)'
           : language === 'hi'
-          ? 'आपकी शिकायत दर्ज करने के लिए ऊपर दिए गए सत्यापन कार्ड में हरे **"तक्रार दाखल करा"** बटन पर क्लिक करें।'
-          : 'आपली तक्रार अधिकृतपणे नोंदवण्यासाठी वरील सत्यापन कार्डमधील हिरव्या **"तक्रार दाखल करा"** या बटनावर क्लिक करा. लगेच तुम्हाला ट्रॅकिंग टोकन क्रमांक मिळेल.'
-        : language === 'en'
-        ? 'I am ready to help you register your grievance! Please briefly describe the issue (e.g., water leak, pothole, garbage, streetlight) along with your ward or landmark.'
-        : language === 'hi'
-        ? 'मैं आपकी शिकायत दर्ज करने के लिए तैयार हूँ! कृपया अपनी समस्या (जैसे कचरा, पानी, सड़क, स्ट्रीटलाइट) और अपने क्षेत्र का नाम बताएं।'
-        : 'मी तुमची तक्रार नोंदवण्यासाठी तयार आहे! कृपया तुमची समस्या (उदा. पाणी गळती, रस्त्यावरील खड्डे, पथदिवे बंद, गटार तुंबणे किंवा कचरा) आणि प्रभाग/ठिकाण थोडक्यात सांगा.',
+          ? 'मैं आपकी शिकायत दर्ज करने के लिए तैयार हूँ! सबमिट करने से पहले कृपया ये विवरण बताएं:\n1. **समस्या का विवरण** (जैसे कचरा, पानी, सड़क, स्ट्रीटलाइट)\n2. **वार्ड क्रमांक** (जैसे वार्ड 4)\n3. **पता / मुख्य पहचान (लैण्डमार्क)** (जैसे शिवाजी नगर बस स्टैंड के पास)'
+          : 'मी तुमची तक्रार नोंदवण्यासाठी तयार आहे! तक्रार दाखल करण्यापूर्वी कृपया खालील माहिती द्या:\n1. **समस्येचे वर्णन** (उदा. पाणी गळती, खड्डे, कचरा, पथदिवे)\n2. **प्रभाग / वॉर्ड क्रमांक** (उदा. प्रभाग ४)\n3. **पत्ता / जवळचा लँडमार्क** (उदा. शिवाजी नगर, बस स्टँड जवळ)',
       quickReplies:
         language === 'en'
-          ? ['Water pipeline leakage near Ward 2', 'Potholes on Station Road', 'Streetlight not working']
-          : ['आमच्या गल्लीत कचरा साचला आहे', 'पाण्याची पाईपलाईन फुटली आहे', 'रस्त्यावर मोठे खड्डे पडले आहेत'],
+          ? ['Garbage not collected for 3 days, Ward 1, Shivaji Nagar', 'Water pipeline leaking, Ward 4, near Bus Stand']
+          : language === 'hi'
+          ? ['हमारे मोहल्ले में 3 दिन से कचरा नहीं उठा, वार्ड 1, शिवाजी नगर', 'नल की पाइपलाइन फूट गई है, वार्ड 4, बस स्टैंड के पास']
+          : ['आमच्या गल्लीत ३ दिवसांपासून कचरा साचला आहे, प्रभाग १, शिवाजी नगर', 'पाण्याची पाईपलाईन फुटली आहे, प्रभाग ४, बस स्टँड जवळ'],
     };
   }
 
