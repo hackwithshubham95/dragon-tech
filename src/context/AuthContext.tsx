@@ -20,6 +20,7 @@ interface AuthContextType {
     password?: string;
     signup?: boolean;
     full_name?: string;
+    language?: string;
   }) => Promise<{ success: boolean; user?: UserSession; redirectUrl?: string; error?: string }>;
   switchRole: (role: string) => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -118,6 +119,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password?: string;
     signup?: boolean;
     full_name?: string;
+    language?: string;
   }) => {
     setLoading(true);
     try {

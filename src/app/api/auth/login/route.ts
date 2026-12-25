@@ -10,11 +10,12 @@ import {
   ServerSessionUser,
   verifyPassword,
 } from '@/lib/server-auth';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { email, role, phone, identifier, password, signup, full_name } = body;
+    const { email, role, phone, identifier, password, signup, full_name, language } = body;
 
     const demoEnabled = isDemoMode();
     const queryTarget = (identifier || email || phone || '').toString().trim();
@@ -47,6 +48,11 @@ export async function POST(req: NextRequest) {
         include: { officer: true },
       });
       authMode = 'HASHED_SIGNUP_SESSION';
+
+      await EmailService.notifyCitizenRegistered(
+        user.id,
+        typeof language === 'string' ? language : null
+      ).catch(() => {});
     }
 
     // 2. Role-only one-click switching: restricted strictly to DEMO_MODE=true

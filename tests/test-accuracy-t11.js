@@ -172,8 +172,12 @@ async function run() {
     const failingRows = rows.filter((r) => r.failures.length > 0);
 
     // Generate honest markdown accuracy report
+    const writeOfficialReport = isLiveRun || process.env.ACCURACY_WRITE_REPORT === '1';
+    const reportPath = writeOfficialReport
+      ? path.join(ROOT_DIR, 'docs', 'ACCURACY_REPORT.md')
+      : path.join(ROOT_DIR, 'tmp', 'accuracy-report.mock.md');
     const reportLines = [
-      '# JanSahayak AI — Accuracy Evaluation Report (T11)',
+      `# [${runModeLabel}] JanSahayak AI — Accuracy Evaluation Report (T11)`,
       '',
       `**Run Timestamp:** ${new Date().toISOString()}`,
       `**Evaluation Mode:** \`${runModeLabel}\``,
@@ -237,7 +241,8 @@ async function run() {
       '3. When a valid `AIza...` `GEMINI_API_KEY` is provided, re-running `node tests/test-accuracy-t11.js` updates `docs/ACCURACY_REPORT.md` automatically in live Gemini mode.'
     );
 
-    fs.writeFileSync(path.join(ROOT_DIR, 'docs', 'ACCURACY_REPORT.md'), reportLines.join('\n'), 'utf8');
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, reportLines.join('\n'), 'utf8');
 
     assert(rows.length === total, `Evaluated all ${total} cases cleanly`);
     assert(Number(avgClearConf) > Number(avgAmbigConf), `Clear complaints have higher mean confidence (${avgClearConf}) than ambiguous/off-topic (${avgAmbigConf})`);

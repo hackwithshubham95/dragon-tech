@@ -238,6 +238,41 @@ const D: Record<string, Tri> = {
   skippedNoOfficerLabel: ['Skipped (Needs officer)', 'वगळले (अधिकारी नाही)', 'छोड़ा गया (अधिकारी नहीं)'],
   caseEmailStatusTitle: ['Email Notification Status', 'ईमेल सूचना स्थिती', 'ईमेल सूचना स्थिति'],
   ccLabel: ['CC', 'प्रत (CC)', 'CC'],
+  skippedNoRecipientLabel: [
+    'Skipped (No valid recipient)',
+    'वगळले (वैध प्राप्तकर्ता नाही)',
+    'छोड़ा गया (वैध प्राप्तकर्ता नहीं)',
+  ],
+  emailTypeNewComplaintOfficer: [
+    'NEW_COMPLAINT_OFFICER (Dept Officer)',
+    'NEW_COMPLAINT_OFFICER (विभाग अधिकारी)',
+    'NEW_COMPLAINT_OFFICER (विभाग अधिकारी)',
+  ],
+  emailTypeCitizenReceived: [
+    'COMPLAINT_RECEIVED_CITIZEN (Receipt)',
+    'COMPLAINT_RECEIVED_CITIZEN (नागरिक पोच)',
+    'COMPLAINT_RECEIVED_CITIZEN (नागरिक रसीद)',
+  ],
+  emailTypeCitizenStatus: [
+    'COMPLAINT_STATUS_CITIZEN (Status Update)',
+    'COMPLAINT_STATUS_CITIZEN (स्थिती अद्यतन)',
+    'COMPLAINT_STATUS_CITIZEN (स्थिति अपडेट)',
+  ],
+  emailTypeCitizenRegistration: [
+    'REGISTRATION_CITIZEN (Signup)',
+    'REGISTRATION_CITIZEN (नागरिक नोंदणी)',
+    'REGISTRATION_CITIZEN (नागरिक पंजीकरण)',
+  ],
+  emailTypeOfficerBacklog: [
+    'OFFICER_BACKLOG_SUMMARY (Verify Backlog)',
+    'OFFICER_BACKLOG_SUMMARY (प्रलंबित सारांश)',
+    'OFFICER_BACKLOG_SUMMARY (लंबित सारांश)',
+  ],
+  officerNeedsStaffLoginNote: [
+    'No matching staff login account — this person will need a staff login to open the dashboard link in the email.',
+    'जुळणारे कर्मचारी लॉगिन खाते नाही — ईमेलमधील डॅशबोर्ड लिंक उघडण्यासाठी या व्यक्तीस कर्मचारी लॉगिन आवश्यक असेल.',
+    'कोई मेल खाता कर्मचारी लॉगिन खाता नहीं मिला — ईमेल में दिए गए डैशबोर्ड लिंक को खोलने के लिए इस व्यक्ति को कर्मचारी लॉगिन की आवश्यकता होगी।',
+  ],
 };
 
 const STATUS: Record<string, Tri> = {

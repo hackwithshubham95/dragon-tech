@@ -4,6 +4,7 @@ import { readGovStore, writeGovStore } from '@/lib/gov-store';
 import { validateStateTransition } from '@/lib/state-machine';
 import { isStaffRole, requireAuth } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { EmailService } from '@/lib/services/email-service';
 
 /** SLA extension assumed for reopened cases: 48 hours expedited re-remediation window from reopen timestamp. */
 const REOPENED_CASE_SLA_HOURS = 48;
@@ -156,7 +157,7 @@ export async function POST(req: NextRequest) {
       ? new Date(Date.now() + REOPENED_CASE_SLA_HOURS * 3600 * 1000)
       : complaint.sla_deadline;
 
-    const updatedComplaint = await prisma.$transaction(async (tx) => {
+    const txResult = await prisma.$transaction(async (tx) => {
       const updated = await tx.complaint.update({
         where: { id: complaint.id },
         data: {
@@ -165,8 +166,10 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      let finalHistoryId: string | null = null;
+
       if (isDispute) {
-        await tx.complaintStatusHistory.create({
+        const reopenHist = await tx.complaintStatusHistory.create({
           data: {
             complaint_id: complaint.id,
             from_status: complaint.status,
@@ -175,9 +178,10 @@ export async function POST(req: NextRequest) {
             remarks: `Citizen disputed resolution: ${reasonText}`,
           },
         });
+        finalHistoryId = reopenHist.id;
 
         if (complaint.sensitive_flag) {
-          await tx.complaintStatusHistory.create({
+          const hrHist = await tx.complaintStatusHistory.create({
             data: {
               complaint_id: complaint.id,
               from_status: 'REOPENED',
@@ -186,6 +190,7 @@ export async function POST(req: NextRequest) {
               remarks: `Sensitive case dispute routed automatically to Human Review Queue.`,
             },
           });
+          finalHistoryId = hrHist.id;
 
           await tx.humanReview.create({
             data: {
@@ -196,7 +201,7 @@ export async function POST(req: NextRequest) {
           });
         }
       } else {
-        await tx.complaintStatusHistory.create({
+        const confirmHist = await tx.complaintStatusHistory.create({
           data: {
             complaint_id: complaint.id,
             from_status: complaint.status,
@@ -207,6 +212,7 @@ export async function POST(req: NextRequest) {
               : `Citizen confirmed satisfactory resolution and closed grievance.`,
           },
         });
+        finalHistoryId = confirmHist.id;
       }
 
       await tx.resolutionReport.updateMany({
@@ -268,8 +274,16 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      return updated;
+      return { updated, finalHistoryId };
     });
+    const updatedComplaint = txResult.updated;
+
+    await EmailService.notifyCitizenStatusChange({
+      complaintId: complaint.id,
+      fromStatus: complaint.status,
+      toStatus: finalStatus,
+      historyId: txResult.finalHistoryId,
+    }).catch(() => {});
 
     const store = readGovStore();
     const entry = {

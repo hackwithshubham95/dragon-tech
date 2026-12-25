@@ -97,6 +97,9 @@ node prisma/seed.js
 node prisma/import-synthetic-dataset.js --apply
 ```
 
+#### Database Backups (SQLite WAL Mode)
+The SQLite connector enables WAL mode (`PRAGMA journal_mode = WAL`), so recent uncommitted transactions can sit in `-wal` and `-shm` sidecar files alongside `prisma/dev.db`. Always back up `prisma/dev.db` together with `prisma/dev.db-wal` and `prisma/dev.db-shm` (when present), or take backups only after stopping running app/test processes cleanly.
+
 ### 3) Optional: Backfill Historical Vector Embeddings
 ```bash
 node scripts/backfill-embeddings.js
@@ -127,41 +130,59 @@ npm run start
 | `AI_CONFIDENCE_THRESHOLD` | `0.75` | Fallback confidence threshold when `/admin/ai` `gov-store.json` setting is absent (`0.85` active in current `gov-store.json`). |
 | `JUDGE_EMAIL` / `JUDGE_PASSWORD` / `JUDGE_ROLE` | Optional | Evaluator account bootstrap from environment variables (or JSON via `JUDGE_ACCOUNTS_JSON`). |
 | `N8N_WEBHOOK_URL` / `ZAPIER_WEBHOOK_URL` / `WEBHOOK_SECRET` | Unset (simulated) | Leave unset to keep webhooks strictly `SIMULATED`. |
-| `EMAIL_ENABLED` | `"false"` | Set `"true"` to enable live Resend transactional email delivery; otherwise recorded honestly as `SIMULATED`. |
-| `EMAIL_PROVIDER` | `"resend"` | Transactional email transport (`resend` HTTPS API via server-side `fetch`). |
-| `RESEND_API_KEY` | Optional (`re_...`) | Secret Resend API key (kept strictly in server `.env`, never exposed to client UI or logs). |
-| `EMAIL_FROM` | `JanSahayak AI <onboarding@resend.dev>` | Verified sender address (`onboarding@resend.dev` for Resend sandbox; custom verified domain for production). |
-| `NEXT_PUBLIC_APP_URL` | `http://localhost:3000` | Base URL embedded in citizen complaint confirmation/dispute links (`/g/[id]`) and officer console links (`/admin/case/[id]`). |
+| `EMAIL_MODE` | `"simulated"` | Delivery mode (`"simulated"` default, never opens a network socket; `"real"` enables SMTP). |
+| `SMTP_HOST` | Empty in `.env.example` | Outbound SMTP server hostname used when `EMAIL_MODE="real"`. |
+| `SMTP_PORT` | Empty in `.env.example` | Outbound SMTP port (e.g., `587` STARTTLS or `465` TLS). |
+| `SMTP_USER` | Empty in `.env.example` | SMTP authentication username (kept strictly server-side in `.env`). |
+| `SMTP_PASS` | Empty in `.env.example` | SMTP password or app password (kept strictly server-side in `.env`). |
+| `EMAIL_FROM` | Empty in `.env.example` | Sender display name and email address for outgoing messages. |
+| `ADMIN_NOTIFICATION_EMAIL` | Empty in `.env.example` | Main municipal administrator inbox notified on new complaints and CC'd on officer assignments/backlog summaries. |
+| `APP_BASE_URL` | Empty in `.env.example` | Base origin used to build citizen (`/g/[id]`) and staff (`/admin/case/[id]`) dashboard links in emails. |
+| `EMAIL_MAX_PER_DAY` | Empty (default `400`) | Daily maximum real emails sent across all classes when `EMAIL_MODE="real"`. |
+| `EMAIL_MAX_CITIZEN_PER_DAY` | Empty (default `250`) | Daily maximum combined citizen + registration real emails, reserving capacity for staff alerts. |
+| `EMAIL_MAX_CITIZEN_PER_HOUR` | Empty (default `60`) | Hourly cap on citizen receipt/status real emails. |
+| `EMAIL_MAX_REGISTRATION_PER_HOUR` | Empty (default `10`) | Hourly cap on citizen signup confirmation real emails. |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Optional (`.env` only) | Langfuse OpenTelemetry exporter credentials (`pk-lf-...` / `sk-lf-...`). Leave empty in `.env.example`; never commit real keys. |
 | `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | Langfuse collector endpoint read by `src/instrumentation.ts` and `src/lib/observability/agent-tracer.ts`. |
 
 ---
 
-## 5B. Email Notification Facility Architecture & Setup
+## 5B. Email notifications
 
-Implemented across `src/lib/services/email-service.ts`, `src/lib/services/email-templates.ts`, `prisma/schema.prisma` (`EmailNotificationLog`), `src/app/api/admin/emails/route.ts`, `src/app/api/notifications/route.ts`, and `src/components/pages/admin/EmailLogsView.tsx` (`/admin/emails`).
+Implemented via SMTP (`nodemailer`) across `src/lib/services/email-service.ts`, `src/lib/services/email-templates.ts`, `prisma/schema.prisma` (`EmailNotificationLog`), `src/app/api/admin/emails/route.ts`, `src/app/api/admin/officer-contacts/route.ts`, `src/app/api/officer-contacts/verify/route.ts`, and `src/components/pages/admin/EmailLogsView.tsx` (`/admin/emails`).
 
-### Supported Notification Types
-1. **`REGISTRATION_CONFIRMATION`** (`case-orchestrator.ts`, `/api/complaints`, `/api/grievances`): Confirms registration to the submitting citizen with complaint token, category, submission date, and current status.
-2. **`STATUS_UPDATE`** (`/api/complaints/[id]/status`, `close`, `approve`, `inspect`, `/api/human-review/[id]/action`, `/api/feedback`, `PUT /api/grievances`, `toolUpdateDatabaseState`): Sends `previousStatus -> updatedStatus` updates and concise explanation to the owning citizen.
-3. **`OFFICER_ASSIGNMENT`** (`/api/complaints/[id]/assign`, `PUT /api/grievances`, `toolAutonomousAssignment`): Notifies the assigned officer with complaint token, category, priority, department, and direct link to `/admin/case/[id]`.
-4. **`RESOLUTION_NOTIFICATION`** (`/api/complaints/[id]/resolve`, `src/lib/services/auto-resolve.ts`, `PUT /api/grievances`): Sends resolution summary, timestamp, unverified-AI notice where applicable, and citizen Confirm/Dispute link (`/g/[id]`).
+### Modes & Delivery Pipeline
+- **Simulated by default (`EMAIL_MODE=simulated`):** Never opens an external network connection or SMTP socket; renders full templates, checks idempotency keys, and persists `EmailNotificationLog` rows with `status="SIMULATED"` and `provider="simulated"`.
+- **Real SMTP delivery (`EMAIL_MODE=real`):** Dispatches via server-side `nodemailer` transport with `SENT` recorded only after SMTP acceptance and a returned message ID. Independent post-commit notifications run inside `try/catch` via `Promise.allSettled` so email latency/errors never roll back a saved complaint, assignment, status change, verification, or signup.
 
-### Delivery, Reliability & Security Controls
-- **Provider Delivery & Honest Status:** Sends server-side HTTPS POST requests to `https://api.resend.com/emails` only when `EMAIL_ENABLED="true"` and `RESEND_API_KEY` is configured for a real routable address. `SENT` is recorded only upon receiving a Resend provider message `id`. Non-routable demo/synthetic addresses (`.invalid`, `.local`, `.test`, `.example`, `@jansahayak.gov.in`) and disabled environments record `SIMULATED` without external network traffic.
-- **Deduplication & Retries:** Enforces unique `idempotency_key` deduplication (plus same-key reuse for `retryEmailByLogId`) so retries increment `attempt_count` without creating duplicate `EmailNotificationLog` rows.
-- **Safety & Privacy:** All HTML templates escape user-provided content (`escapeHtml`), sensitive cases (`is_sensitive` / `is_identity_hiding`) redact grievance descriptions/attachments in email bodies, `sanitizeEmailError` redacts `re_...` API tokens, `Bearer` headers, and PII before persistence, and delivery failures never throw out of complaint submission or status-update APIs.
-- **Access Control (RBAC):** System-wide email logs, delivery retries (`POST /api/admin/emails`), and `/admin/emails` are strictly restricted to `ADMIN` role (`401`/`403` for all others). Citizens and officers reading `/api/notifications` receive only `emailLogs` matching their own `recipient_user_id`.
+### Events & Recipients
 
-### Local & Production Setup Instructions
-1. **Local Safe Testing (No External Emails Sent):** Leave `EMAIL_ENABLED="false"` in `.env`. All 4 lifecycle triggers render templates, enforce validation/idempotency, and log `SIMULATED` rows inspectable under `/admin/emails`. Run the automated mock-provider suite: `node tests/test-email-facility.js`.
-2. **Real Sandbox Verification (Resend):** Create a Resend API key (`re_...`), set `EMAIL_ENABLED="true"`, `RESEND_API_KEY="re_..."`, `EMAIL_FROM="JanSahayak AI <onboarding@resend.dev>"`, and send a test email from `/admin/emails` (or `POST /api/admin/emails`) to your Resend-verified recipient address.
-3. **Production Deployment:** Verify a dedicated municipal sending domain (SPF/DKIM/DMARC records) in Resend, update `EMAIL_FROM` to your verified domain address, set `NEXT_PUBLIC_APP_URL` to your HTTPS production domain, and inject `RESEND_API_KEY` solely via platform secret management.
+| Notification Type | Trigger | Recipient & CC Rules |
+|---|---|---|
+| `NEW_COMPLAINT` | Complaint saved (`/api/grievances`, `/api/complaints` non-draft, `CaseOrchestrator.confirmAndRegister`) | `ADMIN_NOTIFICATION_EMAIL` (no CC) |
+| `NEW_COMPLAINT_OFFICER` | Complaint saved (skipped if `ASSIGN_OFFICER` / `ASSIGN_DEPARTMENT` already sent in same request) | Verified assigned officer or verified department officer only (else sets `needs_officer=true` & logs `SKIPPED_NO_OFFICER`) |
+| `COMPLAINT_RECEIVED_CITIZEN` | Complaint saved (localized EN/MR/HI via `Complaint.language`) | Filing citizen's registered email only (no CC/BCC; invalid/synthetic logged as `SKIPPED_NO_RECIPIENT`) |
+| `ASSIGN_OFFICER` / `ASSIGN_DEPARTMENT` | `POST /api/complaints/[id]/assign`, `PUT /api/grievances`, `toolAutonomousAssignment` | Verified assigned officer or verified department officer, with `ADMIN_NOTIFICATION_EMAIL` in `CC` |
+| `COMPLAINT_STATUS_CITIZEN` | Visible citizen status changes (`ESCALATED` > `INFO_REQUESTED` > terminal/reopened > `ASSIGNED_DEPARTMENT` > `IN_PROGRESS`; max 1 per request) | Filing citizen's registered email only (no CC/BCC) |
+| `REGISTRATION_CITIZEN` | Citizen self-registration via `POST /api/auth/login` (`register` action) | Registering citizen's own address only (no CC/BCC; no duplicates for existing accounts) |
+| `OFFICER_VERIFY` | Admin configures/updates department or officer email in `/admin/emails` | Pending configured officer address (`24h` SHA-256 hashed single-use link) |
+| `OFFICER_BACKLOG_SUMMARY` | Verification link clicked when open `needs_officer=true` complaints are waiting | Newly verified officer (`ADMIN_NOTIFICATION_EMAIL` in `CC`); lists up to `25` open items (`+ "and N more"`) and clears `needs_officer` |
 
-### Known Email Limitations
-- Resend sandbox (`onboarding@resend.dev`) only permits delivery to the Resend account owner's verified email until a custom sending domain is verified.
-- Live external delivery has not been executed in this repository environment because no `RESEND_API_KEY` is stored in `.env`; email sending was verified with mocked HTTPS Resend responses in `tests/test-email-facility.js`.
-- Retries are bounded and triggered manually by admins (`POST /api/admin/emails`) rather than an automated background dead-letter queue worker.
+### Privacy Rules
+- **Citizen Email Redaction:** Citizen emails never include complaint descriptions, internal staff notes, or officer names, and never use CC or BCC; citizen addresses are excluded from admin and officer emails.
+- **Sensitive & Identity-Hiding Cases:** Both `NEW_COMPLAINT`, `NEW_COMPLAINT_OFFICER`, `ASSIGN_*`, and citizen emails omit complaint descriptions and citizen PII for sensitive/identity-hiding cases; citizen and backlog emails also omit category and department names and use neutral wording without `"confidential"`.
+- **Synthetic / Demo Address Suppression:** Non-routable addresses (`.invalid`, `.local`, `.test`, `.example`, `@jansahayak.gov.in`) never open external SMTP connections and record `SKIPPED_NO_RECIPIENT` (citizen) or `SIMULATED`. Seeded `Department.contact_email` and `User.email` on officers are never trusted until admin-configured and token-verified.
+
+### Caps, Timeouts, Retries & Admin Console
+- **Send Caps (`EMAIL_MODE=real` only):** Counts `SENT` rows plus in-flight `<2m` `PENDING` rows against `EMAIL_MAX_PER_DAY` (`400`), `EMAIL_MAX_CITIZEN_PER_DAY` (`250`, reserving staff budget), `EMAIL_MAX_CITIZEN_PER_HOUR` (`60`), and `EMAIL_MAX_REGISTRATION_PER_HOUR` (`10`). Overflow is logged `FAILED` with a scrubbed reason and stays retryable once the window passes. `SIMULATED` mode ignores caps.
+- **SMTP Timeouts:** Configured with `connectionTimeout`, `greetingTimeout`, and `socketTimeout` (~10s each) so stalled SMTP servers fail cleanly and record sanitized `FAILED` logs without credentials.
+- **Admin Console (`/admin/emails`) & Retry:** Restricted strictly to `ADMIN` (`401`/`403` otherwise). Displays delivery logs filterable by status/event type/search, cap-usage counters, verified department/officer contact settings (with staff-login warning when an email has no staff `User`), manual `"Send now"` for `needs_officer` cases, and idempotent `POST /api/admin/emails` retries (`retryEmailByLogId`).
+
+### Known Limitations
+- Citizens cannot reply directly to an `INFO_REQUESTED` notification inside the app (no reply/document-upload form is wired on `/g/[id]`; the email instructs checking the complaint page without promising a reply box).
+- `REGISTRATION_CITIZEN` confirms account creation rather than verifying email ownership, and citizen signup does not enforce an HTTP rate limit beyond `EMAIL_MAX_REGISTRATION_PER_HOUR`.
+- Synthetic and demo email addresses (including `@jansahayak.gov.in` test citizens) are intentionally skipped (`SKIPPED_NO_RECIPIENT`).
+- Under sequential repeat `POST /api/complaints/[id]/assign` requests for the same officer after the first completes, the bumped `updated_at` creates a new `ComplaintAssignment` row and sends a new `ASSIGN_OFFICER` email (concurrent double-clicks within the same pre-update timestamp are deduplicated).
 
 ---
 
@@ -169,10 +190,10 @@ Implemented across `src/lib/services/email-service.ts`, `src/lib/services/email-
 
 | Capability | Current Behaviour | Notes / Limitations |
 |---|---|---|
-| **LLM Extraction & Chat** | `MOCK_FALLBACK` (`MockAiProvider`) offline; `GEMINI_LIVE` when `.env` holds a valid `AIza...` key | `.env` holds a non-`AIza` key, so live Google Gemini API calls remain `NOT RUN`. T11 accuracy numbers in `docs/ACCURACY_REPORT.md` are **MOCK** results (`MockAiProvider`), never live AI accuracy. |
+| **LLM Extraction & Chat** | `MOCK_FALLBACK` (`MockAiProvider`) offline; `GEMINI_LIVE` when `.env` holds a valid `AIza...` key | `.env` holds a non-`AIza` key, so live Google Gemini API calls remain `NOT RUN`. T11 accuracy numbers in `tmp/accuracy-report.mock.md` (and `docs/ACCURACY_REPORT.md` when run live) reflect **MOCK** results unless run with a live key. |
 | **Vector RAG & Duplicate Semantic Factor** | Dense SQLite Cosine store (`DENSE_SQLITE_COSINE` via `gemini-embedding-2`) with labelled `SPARSE_FALLBACK` | Requires `AIza...` key to generate live dense embeddings; currently `text_embeddings` has `0` seeded rows and runs `SPARSE_FALLBACK` offline (mocked HTTP cosine verified in `test-vector-rag-t4.js`). |
 | **Langfuse A2A Observability & Roadmap UI** | OpenTelemetry (`src/instrumentation.ts`, `agent-tracer.ts`) + PII redaction across all cases (`SecurityGuard.redactPiiText`) + 10-step trilingual `ComplaintRoadmapChart` | Live trace emission is `NOT RUN` while `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` are empty in `.env`; see `docs/PUBLIC_TRACES.md`. `GET /api/observability` requires staff login (`401`/`403` enforced). |
-| **Notifications & Webhooks** | `SIMULATED` by default (`Notification` SQLite rows & `AgentToolExecutionLog` `is_simulated=true`); Transactional Emails via Resend HTTPS API when `EMAIL_ENABLED="true"` & `RESEND_API_KEY` is set | Without `EMAIL_ENABLED="true"` and a valid `RESEND_API_KEY`, emails record `SIMULATED`. Synthetic department contacts (`@example.invalid` / `@jansahayak.gov.in`) never trigger external emails or webhooks. No SMS/WhatsApp external gateway configured. |
+| **Notifications & Webhooks** | `Notification` table (`WHATSAPP`/`EMAIL` rows from `toolSendMultichannelNotification`) & webhooks (`AgentToolExecutionLog` `is_simulated=true`) stay `SIMULATED`; transactional email runs via Nodemailer SMTP (`EMAIL_MODE=simulated` default / `real`) | Without `EMAIL_MODE="real"` and valid SMTP env settings, transactional emails record `SIMULATED`. Synthetic contacts (`@jansahayak.gov.in`, `.invalid`, `.test`, `.example`) never send live mail. No SMS/WhatsApp external gateway configured. |
 | **Voice Input** | Browser `SpeechRecognition` / `webkitSpeechRecognition` (`en-IN`, `mr-IN`, `hi-IN`) | No server-side audio transcription fallback. Unsupported browsers or denied mic show clear EN/MR/HI alert banner (`voiceUnsupportedMsg` / `voiceFailedMsg`). |
 | **Storage & Database Cutover** | SQLite (`prisma/dev.db`), `data/gov-store.json`, inline base64 photo `file_url` | PostgreSQL migration, `gov-store.json` DB migration, and S3/GCS photo storage are documented in `docs/DEPLOYMENT.md` and marked `NOT IMPLEMENTED` awaiting hosting approval. |
 | **Linting** | Not configured (`next lint` has no `.eslintrc` config) | Run `node .\node_modules\typescript\bin\tsc --noEmit` for strict static type verification. |
@@ -181,11 +202,13 @@ Implemented across `src/lib/services/email-service.ts`, `src/lib/services/email-
 
 ## 7. Automated Verification & Test Suites
 
-All 23 test scripts copy `prisma/dev.db` to a temporary directory (`tests/test-db-helper.js`) and never mutate development data:
-- **Type Check & Production Build:** `tsc --noEmit` (`Exit 0`), `next build` (`73/73` pages, `Exit 0`)
-- **i18n Parity Check:** `node scripts/check-i18n-parity.js` (`293` keys verified across EN/MR/HI, `0` missing/empty)
-- **Root Regression Suites (8 scripts — `245 Passed + 17 Probes`):**
-  - `test-task1-real-ai.js` (`31 Passed`), `test-security-t1.js` (`26 Passed`), `test-e2e.js` (`25 Passed`), `test-ai-workflow.js` (`28 Passed`), `test-production-mvp.js` (`75 Passed`), `test-agentic-04-05-06.js` (`48 Passed`), `test-marathi-chat.js` (`12 Passed`), `test-server.js` (`17` endpoint & auth gate probes)
-- **Feature & Verification Suites (15 scripts — `251 Passed`):**
-  - `tests/test-audit-t3.js` (`26 Passed`), `tests/test-vector-rag-t4.js` (`17 Passed`, mocked HTTP), `tests/test-policy-t5.js` (`16 Passed`), `tests/test-confirm-dispute-t6.js` (`15 Passed`), `tests/test-auto-resolve-t7.js` (`36 Passed`), `tests/test-webhooks-sla-t8.js` (`21 Passed`), `tests/test-officer-queue-t9.js` (`16 Passed`), `tests/test-explainability-t10.js` (`19 Passed`), `tests/test-accuracy-t11.js` (`5 Passed` + 34-case **MOCK** benchmark in `docs/ACCURACY_REPORT.md` — live Gemini `NOT RUN`), `tests/test-routing-coverage-t12.js` (`11 Passed` across 30 categories + unmapped dept guard), `tests/test-voice-lang-t13.js` (`5 Passed`), `tests/test-deployment-prep-t14.js` (`10 Passed`), `tests/test-final-scenarios.js` (`15 Passed`), `tests/test-email-facility.js` (`22 Passed`, mocked Resend HTTP), `tests/test-p4-roadmap-privacy.js` (`17 Passed`)
-- **Combined Verified Total:** **496 Passed, 0 Failed + 17 live endpoint/auth probes** *(AI extraction, accuracy, embeddings, and Resend email delivery ran under **MOCK / SIMULATED** modes; live Gemini, live Langfuse traces, and interactive Chrome browser QA remain `NOT RUN` — see `docs/MANUAL_QA_CHECKLIST.md`)*.
+All test scripts copy `prisma/dev.db` to an isolated temporary directory (`tests/test-db-helper.js`) and never mutate development data. Run the full ordered suite (including automatic `next build` sequencing around `next start` / `next dev`) via `npm run test:all` (`node scripts/run-all-tests.js`):
+- **Type Check & Production Build:** `tsc --noEmit` (`Exit 0`), `next build` (`69/69` routes, `Exit 0`)
+- **i18n Parity Check:** `node scripts/check-i18n-parity.js` (`316` keys verified across EN/MR/HI, `0` missing/empty)
+- **Root Regression Suites (`7` suites — `245 Passed, 0 Failed` + `test-server.js` `17` endpoints / `21` probes on `PORT=3101`):**
+  - `test-task1-real-ai.js` (`31 Passed`), `test-security-t1.js` (`26 Passed`), `test-e2e.js` (`25 Passed`), `test-ai-workflow.js` (`28 Passed`), `test-production-mvp.js` (`75 Passed`), `test-agentic-04-05-06.js` (`48 Passed`), `test-marathi-chat.js` (`12 Passed`), `test-server.js` (`17` endpoints / `21` probes)
+- **Feature Verification Suites (`15` suites — `236 Passed, 0 Failed`):**
+  - `tests/test-audit-t3.js` (`26 Passed`), `tests/test-vector-rag-t4.js` (`17 Passed`, mocked HTTP), `tests/test-policy-t5.js` (`16 Passed`), `tests/test-confirm-dispute-t6.js` (`15 Passed`), `tests/test-auto-resolve-t7.js` (`36 Passed`), `tests/test-webhooks-sla-t8.js` (`21 Passed`), `tests/test-officer-queue-t9.js` (`16 Passed`), `tests/test-explainability-t10.js` (`19 Passed`), `tests/test-accuracy-t11.js` (`5 Passed` + 34-case **MOCK** benchmark — live Gemini `NOT RUN`), `tests/test-routing-coverage-t12.js` (`11 Passed` across 30 categories + unmapped dept guard), `tests/test-voice-lang-t13.js` (`5 Passed`), `tests/test-deployment-prep-t14.js` (`10 Passed`), `tests/test-final-scenarios.js` (`15 Passed`), `tests/test-p4-roadmap-privacy.js` (`17 Passed`), `tests/test-chatbot-history-48h.js` (`7 Passed`)
+- **Live Tracking, Email Repair & Safety Suites (`16` suites — `311 Passed, 0 Failed`):**
+  - `tests/test-live-tracking-line.js` (`39 Passed`), `tests/test-email-facility.js` (`18 Passed`, fake SMTP), `tests/test-email-notifications.js` (`21 Passed`), `tests/test-email-new-complaint-officer.js` (`15 Passed`), `tests/test-email-repair-t2.js` (`13 Passed`), `tests/test-email-citizen-received.js` (`12 Passed`), `tests/test-email-citizen-status.js` (`11 Passed`), `tests/test-email-citizen-events.js` (`9 Passed`), `tests/test-email-registration.js` (`10 Passed`), `tests/test-email-officer-backlog.js` (`8 Passed`), `tests/test-email-caps.js` (`17 Passed`), `tests/test-email-concurrency.js` (`11 Passed`, `next start`), `tests/test-email-orchestrator-resilience.js` (`5 Passed`, `next start`), `tests/test-orchestrator-safety.js` (`89 Passed`), `tests/test-human-review-visibility.js` (`20 Passed`), `tests/test-assign-idempotency.js` (`13 Passed`)
+- **Combined Verified Total:** **792 Passed, 0 Failed across 38 suites + 17 live endpoint/auth probes (21 assertions)** *(AI extraction, accuracy, embeddings, and SMTP email delivery ran under **MOCK / SIMULATED / loopback fake-SMTP** modes; live Gemini, live Langfuse traces, and live external SMTP delivery remain `NOT RUN`)*.

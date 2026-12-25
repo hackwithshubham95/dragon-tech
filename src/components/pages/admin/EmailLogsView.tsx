@@ -31,7 +31,7 @@ interface EmailLogRow {
   subject: string;
   provider: string;
   provider_message_id: string | null;
-  status: 'SENT' | 'FAILED' | 'PENDING' | 'SIMULATED' | 'SKIPPED_NO_OFFICER';
+  status: 'SENT' | 'FAILED' | 'PENDING' | 'SIMULATED' | 'SKIPPED_NO_OFFICER' | 'SKIPPED_NO_RECIPIENT';
   attempt_count: number;
   error_message: string | null;
   sent_at: string | null;
@@ -44,6 +44,7 @@ interface DeptContactRow {
   name: string;
   officer_name: string;
   officer_email: string;
+  has_staff_account?: boolean;
   verified_at: string | null;
   token_expires_at: string | null;
   verification_status: 'NOT_CONFIGURED' | 'UNVERIFIED' | 'VERIFIED';
@@ -58,6 +59,7 @@ interface OfficerContactRow {
   department_code: string;
   department_name: string;
   configured_email: string;
+  has_staff_account?: boolean;
   verified_at: string | null;
   verification_status: 'NOT_CONFIGURED' | 'UNVERIFIED' | 'VERIFIED';
 }
@@ -115,6 +117,7 @@ export default function EmailLogsView() {
     TOTAL: 0,
   });
   const [providerStatus, setProviderStatus] = useState<any>(null);
+  const [capUsage, setCapUsage] = useState<any>(null);
   const [departments, setDepartments] = useState<DeptContactRow[]>([]);
   const [officers, setOfficers] = useState<OfficerContactRow[]>([]);
   const [flaggedComplaints, setFlaggedComplaints] = useState<NeedsOfficerRow[]>([]);
@@ -153,6 +156,7 @@ export default function EmailLogsView() {
         logsData.counts || { SENT: 0, FAILED: 0, PENDING: 0, SIMULATED: 0, SKIPPED_NO_OFFICER: 0, TOTAL: 0 }
       );
       setProviderStatus(logsData.providerStatus || null);
+      setCapUsage(logsData.capUsage || null);
 
       if (contactsRes.ok) {
         const cData = await contactsRes.json();
@@ -382,6 +386,11 @@ export default function EmailLogsView() {
               <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
                 SMTP: {providerStatus.smtpConfigured ? 'CONFIGURED' : 'NOT SET'}
               </span>
+              {capUsage && (
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[11px]">
+                  Caps ({capUsage.capsApply ? 'real' : 'sim-uncapped'}): Daily {capUsage.counts.dailySent}/{capUsage.limits.dailyMax} · Citizen/day {capUsage.counts.citizenDailySent}/{capUsage.limits.citizenDailyMax} · Citizen/hr {capUsage.counts.citizenHourlySent}/{capUsage.limits.citizenHourlyMax} · Signup/hr {capUsage.counts.registrationHourlySent}/{capUsage.limits.registrationHourlyMax}
+                </span>
+              )}
               {providerStatus.reason && <span className="text-slate-500">{providerStatus.reason}</span>}
             </div>
 
@@ -462,6 +471,12 @@ export default function EmailLogsView() {
                           placeholder="verified-officer@example.com"
                           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono"
                         />
+                        {d.officer_email.trim() !== '' && d.has_staff_account === false && (
+                          <p className="text-[10.5px] text-amber-700 mt-1 flex items-start gap-1">
+                            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                            <span>{t('officerNeedsStaffLoginNote')}</span>
+                          </p>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         <VerificationPill status={d.verification_status} t={t} />
@@ -525,6 +540,12 @@ export default function EmailLogsView() {
                         {t('save')}
                       </GButton>
                     </div>
+                    {o.configured_email.trim() !== '' && o.has_staff_account === false && (
+                      <p className="w-full text-[10.5px] text-amber-700 flex items-start gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                        <span>{t('officerNeedsStaffLoginNote')}</span>
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -606,14 +627,20 @@ export default function EmailLogsView() {
               <option value="SIMULATED">SIMULATED</option>
               <option value="FAILED">FAILED</option>
               <option value="SKIPPED_NO_OFFICER">SKIPPED_NO_OFFICER</option>
+              <option value="SKIPPED_NO_RECIPIENT">{t('skippedNoRecipientLabel')}</option>
               <option value="PENDING">PENDING</option>
             </GSelect>
             <GSelect value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
               <option value="ALL">All Event Types</option>
               <option value="NEW_COMPLAINT">NEW_COMPLAINT</option>
+              <option value="NEW_COMPLAINT_OFFICER">{t('emailTypeNewComplaintOfficer')}</option>
               <option value="ASSIGN_DEPARTMENT">ASSIGN_DEPARTMENT</option>
               <option value="ASSIGN_OFFICER">ASSIGN_OFFICER</option>
               <option value="OFFICER_VERIFY">OFFICER_VERIFY</option>
+              <option value="OFFICER_BACKLOG_SUMMARY">{t('emailTypeOfficerBacklog')}</option>
+              <option value="COMPLAINT_RECEIVED_CITIZEN">{t('emailTypeCitizenReceived')}</option>
+              <option value="COMPLAINT_STATUS_CITIZEN">{t('emailTypeCitizenStatus')}</option>
+              <option value="REGISTRATION_CITIZEN">{t('emailTypeCitizenRegistration')}</option>
             </GSelect>
           </div>
         </Panel>
@@ -679,9 +706,11 @@ export default function EmailLogsView() {
                                 ? 'bg-rose-50 text-rose-800 border-rose-200'
                                 : row.status === 'SKIPPED_NO_OFFICER'
                                   ? 'bg-orange-50 text-orange-800 border-orange-200'
-                                  : row.status === 'PENDING'
-                                    ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : row.status === 'SKIPPED_NO_RECIPIENT'
+                                    ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                    : row.status === 'PENDING'
+                                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
                           }`}
                         >
                           {row.status}

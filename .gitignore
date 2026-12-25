@@ -27,6 +27,7 @@ backups/
 *.db-journal
 *.db-shm
 *.db-wal
+tmp/accuracy-report.mock.md
 
 # TypeScript
 *.tsbuildinfo

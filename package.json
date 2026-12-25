@@ -10,7 +10,8 @@
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "prisma:seed": "node prisma/seed.js",
-    "prisma:studio": "prisma studio"
+    "prisma:studio": "prisma studio",
+    "test:all": "node scripts/run-all-tests.js"
   },
   "dependencies": {
     "@langfuse/otel": "^6.2.0",

@@ -24,26 +24,73 @@ export async function GET(req: NextRequest) {
       where.complaint = { department_id };
     }
 
+    const includeRelations = {
+      department: true,
+      zone: true,
+      citizen: { select: { id: true, name: true, phone: true, email: true } },
+      events: { take: 5, orderBy: { created_at: 'desc' as const } },
+      evidence: true,
+    };
+
     const reviews = await prisma.humanReview.findMany({
       where,
       include: {
         complaint: {
-          include: {
-            department: true,
-            zone: true,
-            citizen: { select: { id: true, name: true, phone: true, email: true } },
-            events: { take: 5, orderBy: { created_at: 'desc' } },
-            evidence: true,
-          },
+          include: includeRelations,
         },
         reviewer: { select: { id: true, name: true, role: true } },
       },
       orderBy: { created_at: 'desc' },
     });
 
+    // Read-only union: also include complaints in HUMAN_REVIEW_REQUIRED that lack an open PENDING HumanReview row
+    const seenComplaintIds = new Set(reviews.map((r) => r.complaint_id));
+    let fallbackEntries: any[] = [];
+    if (!status || status === 'PENDING' || status === 'ALL') {
+      const fallbackWhere: any = {
+        status: 'HUMAN_REVIEW_REQUIRED',
+        human_reviews: { none: { status: 'PENDING' } },
+      };
+      if (department_id && department_id !== 'ALL') {
+        fallbackWhere.department_id = department_id;
+      }
+
+      const unlinkedComplaints = await prisma.complaint.findMany({
+        where: fallbackWhere,
+        include: includeRelations,
+        orderBy: { created_at: 'desc' },
+      });
+
+      fallbackEntries = unlinkedComplaints
+        .filter((c) => !seenComplaintIds.has(c.id))
+        .map((c) => ({
+          id: c.id,
+          complaint_id: c.id,
+          review_reason: c.identity_protection_flag
+            ? 'Identity-hiding case awaiting human review (fallback status entry)'
+            : c.sensitive_flag
+              ? 'Sensitive policy case awaiting human review (fallback status entry)'
+              : 'Complaint in HUMAN_REVIEW_REQUIRED awaiting review (fallback status entry)',
+          status: 'PENDING',
+          reviewer_id: null,
+          findings: null,
+          recommendation: null,
+          reviewed_at: null,
+          created_at: c.created_at,
+          complaint: c,
+          reviewer: null,
+          synthetic_review: true,
+          missing_human_review_task: true,
+        }));
+    }
+
+    const combined = [...reviews, ...fallbackEntries].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+
     // Augment with RAG historical cases for quick reviewer decision support
     const augmentedReviews = await Promise.all(
-      reviews.map(async (r) => {
+      combined.map(async (r) => {
         let historicalPrecedents: any[] = [];
         try {
           historicalPrecedents = await RagCaseMemoryService.searchSimilarCases({
@@ -74,7 +121,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       reviews: augmentedReviews,
-      total: reviews.length,
+      total: augmentedReviews.length,
     });
   } catch (error: any) {
     console.error('Human review list error:', error);

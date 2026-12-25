@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { validateStateTransition, getAvailableNextStates, STATE_METADATA, ComplaintState } from '@/lib/state-machine';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -72,7 +73,7 @@ export async function POST(
     });
 
     // Record Status History
-    await prisma.complaintStatusHistory.create({
+    const statusHist = await prisma.complaintStatusHistory.create({
       data: {
         complaint_id: complaint.id,
         from_status: complaint.status,
@@ -81,6 +82,13 @@ export async function POST(
         remarks: remarks || `Status changed from ${complaint.status} to ${to_status}`,
       },
     });
+
+    await EmailService.notifyCitizenStatusChange({
+      complaintId: complaint.id,
+      fromStatus: complaint.status,
+      toStatus: to_status,
+      historyId: statusHist.id,
+    }).catch(() => {});
 
     // Record Event
     await prisma.complaintEvent.create({

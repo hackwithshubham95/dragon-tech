@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -63,7 +64,7 @@ export async function POST(
     });
 
     // Record Status History
-    await prisma.complaintStatusHistory.create({
+    const statusHist = await prisma.complaintStatusHistory.create({
       data: {
         complaint_id: complaint.id,
         from_status: complaint.status,
@@ -72,6 +73,13 @@ export async function POST(
         remarks: `Formal municipal closure. Remarks: ${closure_remarks}`,
       },
     });
+
+    await EmailService.notifyCitizenStatusChange({
+      complaintId: complaint.id,
+      fromStatus: complaint.status,
+      toStatus: 'CLOSED',
+      historyId: statusHist.id,
+    }).catch(() => {});
 
     // Record Event
     await prisma.complaintEvent.create({

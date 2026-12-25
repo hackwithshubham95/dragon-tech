@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ControlledToolActions } from '@/lib/services/tool-actions';
+import { EmailService } from '@/lib/services/email-service';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function POST(
@@ -36,11 +37,20 @@ export async function POST(
       include: { complaint: true },
     });
 
+    let complaint = review?.complaint || null;
     if (!review) {
-      return NextResponse.json({ error: 'Review task not found' }, { status: 404 });
+      const complaintLookupId = id.startsWith('complaint:') ? id.slice('complaint:'.length) : id;
+      complaint = await prisma.complaint.findFirst({
+        where: {
+          OR: [{ id: complaintLookupId }, { complaint_id: complaintLookupId }],
+          status: 'HUMAN_REVIEW_REQUIRED',
+        },
+      });
     }
 
-    const complaint = review.complaint;
+    if (!complaint) {
+      return NextResponse.json({ error: 'Review task not found' }, { status: 404 });
+    }
     const context = {
       actorId: sessionUser.id,
       actorRole: sessionUser.role as any,
@@ -56,7 +66,7 @@ export async function POST(
         data: { status: targetStatus },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const hrHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -65,6 +75,12 @@ export async function POST(
           remarks: `Human Review Approved: ${recommendation || 'AI routing confirmed by desk operator.'}`,
         },
       });
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: targetStatus,
+        historyId: hrHist.id,
+      }).catch(() => {});
 
       await prisma.complaintEvent.create({
         data: {
@@ -80,13 +96,17 @@ export async function POST(
       const updateData: any = { status: 'TRIAGED' };
       if (modified_category) updateData.category = modified_category;
       if (modified_department_id) updateData.department_id = modified_department_id;
+      const deptChanged = Boolean(modified_department_id && modified_department_id !== complaint.department_id);
+      const targetDept = deptChanged
+        ? await prisma.department.findUnique({ where: { id: modified_department_id }, select: { id: true, name: true } })
+        : null;
 
       await prisma.complaint.update({
         where: { id: complaint.id },
         data: updateData,
       });
 
-      await prisma.complaintStatusHistory.create({
+      const hrModHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -95,6 +115,15 @@ export async function POST(
           remarks: `Human Review Modified: Category set to '${modified_category || complaint.category}'`,
         },
       });
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: 'TRIAGED',
+        historyId: hrModHist.id,
+        departmentChanged: deptChanged,
+        targetDepartmentId: targetDept?.id || complaint.department_id,
+        targetDepartmentName: targetDept?.name || null,
+      }).catch(() => {});
 
       await prisma.complaintEvent.create({
         data: {
@@ -131,7 +160,7 @@ export async function POST(
         data: { status: targetStatus },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const hrRejHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -140,6 +169,12 @@ export async function POST(
           remarks: `Human Review Rejection: ${rejection_reason || 'Out of jurisdiction or invalid report.'}`,
         },
       });
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: targetStatus,
+        historyId: hrRejHist.id,
+      }).catch(() => {});
 
       await prisma.complaintEvent.create({
         data: {
@@ -152,17 +187,33 @@ export async function POST(
       });
     }
 
-    // Update the review task itself
-    const updatedReview = await prisma.humanReview.update({
-      where: { id: review.id },
-      data: {
-        status: action === 'REJECT' ? 'REJECTED' : 'APPROVED',
-        reviewer_id: context.actorId,
-        findings: findings || `Action taken: ${action}`,
-        recommendation: recommendation || rejection_reason || citizen_question,
-        reviewed_at: new Date(),
-      },
-    });
+    // Update the review task itself, or create the completed record if triggered from a fallback queue item
+    const reviewStatus = action === 'REJECT' ? 'REJECTED' : 'APPROVED';
+    const reviewFindings = findings || `Action taken: ${action}`;
+    const reviewRecommendation = recommendation || rejection_reason || citizen_question;
+
+    const updatedReview = review
+      ? await prisma.humanReview.update({
+          where: { id: review.id },
+          data: {
+            status: reviewStatus,
+            reviewer_id: context.actorId,
+            findings: reviewFindings,
+            recommendation: reviewRecommendation,
+            reviewed_at: new Date(),
+          },
+        })
+      : await prisma.humanReview.create({
+          data: {
+            complaint_id: complaint.id,
+            review_reason: 'Human Review action executed on fallback status entry',
+            status: reviewStatus,
+            reviewer_id: context.actorId,
+            findings: reviewFindings,
+            recommendation: reviewRecommendation,
+            reviewed_at: new Date(),
+          },
+        });
 
     return NextResponse.json({
       success: true,

@@ -73,16 +73,18 @@ async function sleep(ms) {
 }
 
 async function run() {
+  const port = String(process.env.PORT || '3000').trim() || '3000';
+  const baseUrl = `http://127.0.0.1:${port}`;
   const isolatedDb = createIsolatedTestDb('jansahayak-srv-');
-  console.log('🌐 Starting JanSahayak Next.js Server on port 3000...');
+  console.log(`🌐 Starting JanSahayak Next.js Server on port ${port}...`);
 
   const ephemeralJudgePass = crypto.randomBytes(16).toString('hex');
   const isWindows = process.platform === 'win32';
-  const child = spawn(isWindows ? 'npx.cmd' : 'npx', ['next', 'dev', '-p', '3000'], {
+  const child = spawn(isWindows ? 'npx.cmd' : 'npx', ['next', 'dev', '-p', port], {
     env: {
       ...process.env,
       DATABASE_URL: isolatedDb.dbUrl,
-      PORT: '3000',
+      PORT: port,
       DEMO_MODE: 'false',
       JUDGE_EMAIL: 'admin@jansahayak.gov.in',
       JUDGE_PASSWORD: ephemeralJudgePass,
@@ -110,7 +112,7 @@ async function run() {
   let serverReady = false;
   for (let i = 0; i < 30; i++) {
     await sleep(1500);
-    const ping = await checkUrl('http://127.0.0.1:3000/api/departments', '', 2000);
+    const ping = await checkUrl(`${baseUrl}/api/departments`, '', 2000);
     if (ping.statusCode === 200) {
       serverReady = true;
       console.log(`✅ Server is READY and accepting requests! (Attempt ${i + 1})`);
@@ -126,26 +128,26 @@ async function run() {
   }
 
   const publicEndpoints = [
-    { name: 'Home Citizen Portal (/)', url: 'http://127.0.0.1:3000/' },
-    { name: 'Submit Grievance Page (/citizen/new)', url: 'http://127.0.0.1:3000/citizen/new' },
-    { name: 'My Complaints Page (/citizen/complaints)', url: 'http://127.0.0.1:3000/citizen/complaints' },
-    { name: 'CFC Grievance Desk (/staff/grievance-desk)', url: 'http://127.0.0.1:3000/staff/grievance-desk' },
-    { name: 'Dept Supervisor Portal (/staff/supervisor)', url: 'http://127.0.0.1:3000/staff/supervisor' },
-    { name: 'Field Officer Portal (/staff/field-officer)', url: 'http://127.0.0.1:3000/staff/field-officer' },
-    { name: 'Senior Officer Portal (/staff/senior-officer)', url: 'http://127.0.0.1:3000/staff/senior-officer' },
-    { name: 'Admin Governance (/staff/admin)', url: 'http://127.0.0.1:3000/staff/admin' },
-    { name: 'Agent 2 & 3 Studio (/agents)', url: 'http://127.0.0.1:3000/agents' },
-    { name: 'Live Trace Hub (/trace)', url: 'http://127.0.0.1:3000/trace' },
-    { name: 'Login Page (/login)', url: 'http://127.0.0.1:3000/login' },
-    { name: 'API: Departments (/api/departments)', url: 'http://127.0.0.1:3000/api/departments' },
-    { name: 'API: Complaints List (/api/complaints)', url: 'http://127.0.0.1:3000/api/complaints?limit=5' },
+    { name: 'Home Citizen Portal (/)', url: `${baseUrl}/` },
+    { name: 'Submit Grievance Page (/citizen/new)', url: `${baseUrl}/citizen/new` },
+    { name: 'My Complaints Page (/citizen/complaints)', url: `${baseUrl}/citizen/complaints` },
+    { name: 'CFC Grievance Desk (/staff/grievance-desk)', url: `${baseUrl}/staff/grievance-desk` },
+    { name: 'Dept Supervisor Portal (/staff/supervisor)', url: `${baseUrl}/staff/supervisor` },
+    { name: 'Field Officer Portal (/staff/field-officer)', url: `${baseUrl}/staff/field-officer` },
+    { name: 'Senior Officer Portal (/staff/senior-officer)', url: `${baseUrl}/staff/senior-officer` },
+    { name: 'Admin Governance (/staff/admin)', url: `${baseUrl}/staff/admin` },
+    { name: 'Agent 2 & 3 Studio (/agents)', url: `${baseUrl}/agents` },
+    { name: 'Live Trace Hub (/trace)', url: `${baseUrl}/trace` },
+    { name: 'Login Page (/login)', url: `${baseUrl}/login` },
+    { name: 'API: Departments (/api/departments)', url: `${baseUrl}/api/departments` },
+    { name: 'API: Complaints List (/api/complaints)', url: `${baseUrl}/api/complaints?limit=5` },
   ];
 
   const protectedStaffApis = [
-    { name: 'API: Admin Metrics (/api/admin/metrics)', url: 'http://127.0.0.1:3000/api/admin/metrics' },
-    { name: 'API: Human Review Queue (/api/human-review)', url: 'http://127.0.0.1:3000/api/human-review' },
-    { name: 'API: SLA Risk Radar (/api/sla-risks)', url: 'http://127.0.0.1:3000/api/sla-risks' },
-    { name: 'API: Root Incidents (/api/root-incidents)', url: 'http://127.0.0.1:3000/api/root-incidents' },
+    { name: 'API: Admin Metrics (/api/admin/metrics)', url: `${baseUrl}/api/admin/metrics` },
+    { name: 'API: Human Review Queue (/api/human-review)', url: `${baseUrl}/api/human-review` },
+    { name: 'API: SLA Risk Radar (/api/sla-risks)', url: `${baseUrl}/api/sla-risks` },
+    { name: 'API: Root Incidents (/api/root-incidents)', url: `${baseUrl}/api/root-incidents` },
   ];
 
   console.log('\n🔍 Probing all pages and API routes...');
@@ -171,7 +173,7 @@ async function run() {
     }
   }
 
-  const loginRes = await postJson('http://127.0.0.1:3000/api/auth/login', {
+  const loginRes = await postJson(`${baseUrl}/api/auth/login`, {
     email: 'admin@jansahayak.gov.in',
     password: ephemeralJudgePass,
   });

@@ -395,10 +395,20 @@ export class CaseOrchestrator {
 
     const complaint = creationResult.data;
 
-    // 3a. Feature 1: Non-blocking New Complaint email to ADMIN_NOTIFICATION_EMAIL only
-    await EmailService.notifyNewComplaint(complaint.id).catch(() => {});
+    let agent06Execution: any = null;
+    let rootIncident: any = null;
+    let autoResolveVerdict: any = {
+      approved: false,
+      targetStatus: null,
+      ruleId: 'AUTO_RESOLVE_V1',
+      conditions: [],
+      reasoning: 'Auto-resolve step did not complete',
+    };
+    let pendingAssignEmail: any = null;
+    let precedentsForAuto: RetrievedHistoricalCase[] = [];
 
-    // 3b. T3 AI_SYSTEM Audit trail linked directly to registered complaint
+    try {
+      // 3b. T3 AI_SYSTEM Audit trail linked directly to registered complaint
     await recordAiSystemAudit({
       action: 'AI_INTAKE_REGISTERED',
       agent: 'INTAKE_AGENT',
@@ -468,8 +478,8 @@ export class CaseOrchestrator {
       },
     });
 
-    // 4. Query top-3 RAG precedents with scores & log RAG historical retrieval in complaint audit trail
-    const precedentsForAuto = await RagCaseMemoryService.searchSimilarCases({
+      // 4. Query top-3 RAG precedents with scores & log RAG historical retrieval in complaint audit trail
+      precedentsForAuto = await RagCaseMemoryService.searchSimilarCases({
       text: confirmedDescription,
       category: confirmedCategory,
       categoryId: policyEval.category_id,
@@ -543,82 +553,160 @@ export class CaseOrchestrator {
       });
     }
 
+    const recordSwallowedStepFailure = async (step: string, agent: string, err: unknown) => {
+      const rawError = err instanceof Error ? err.message : String(err || 'Unknown step failure');
+      await recordAiSystemAudit({
+        action: 'ORCHESTRATOR_STEP_FAILURE',
+        agent,
+        model: DETERMINISTIC_RULES_MODEL,
+        deterministic: true,
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        reasoning: `Non-fatal failure in ${step}: ${rawError}`,
+        metadata: {
+          step,
+          non_fatal: true,
+          sensitive: Boolean(policyEval.sensitive_case),
+          identity_protected: Boolean(policyEval.identity_protection_required),
+          error: rawError,
+        },
+      }).catch(() => {});
+    };
+
+    const ensureHumanReviewStatus = async () => {
+      if (
+        policyEval.mandatory_human_review ||
+        policyEval.sensitive_case ||
+        policyEval.identity_protection_required
+      ) {
+        complaint.status = 'HUMAN_REVIEW_REQUIRED';
+        await prisma.complaint
+          .updateMany({
+            where: { id: complaint.id, status: { not: 'HUMAN_REVIEW_REQUIRED' } },
+            data: { status: 'HUMAN_REVIEW_REQUIRED' },
+          })
+          .catch(() => {});
+      }
+    };
+
     // 5. Agent 04 Root Incident Linking (without deleting or merging any citizen complaint)
-    let rootIncident = null;
-    const autoGroupMatches = duplicateAnalysis.matched_complaints
-      .filter((m) => m.similarity_score >= duplicateAnalysis.thresholds.strong)
-      .map((m) => m.id);
-    const idsToGroup = Array.from(new Set([...matchedDuplicateIds, ...autoGroupMatches])).filter(
-      (id) => id !== complaint.id
-    );
+    try {
+      const autoGroupMatches = duplicateAnalysis.matched_complaints
+        .filter((m: any) => m.similarity_score >= duplicateAnalysis.thresholds.strong)
+        .map((m: any) => m.id);
+      const idsToGroup = Array.from(new Set([...matchedDuplicateIds, ...autoGroupMatches])).filter(
+        (id) => id !== complaint.id
+      );
 
-    if (idsToGroup.length > 0) {
-      rootIncident = await DuplicateService.linkToRootIncident({
-        complaintId: complaint.id,
-        departmentId: complaint.department_id,
-        zoneId: complaint.zone_id,
-        category: complaint.category,
-        location: complaint.location,
-        matchedComplaintIds: idsToGroup,
-        actorId: context.actorId,
-        detectionResult: duplicateAnalysis,
-      });
-    }
+      if (idsToGroup.length > 0) {
+        rootIncident = await DuplicateService.linkToRootIncident({
+          complaintId: complaint.id,
+          departmentId: complaint.department_id,
+          zoneId: complaint.zone_id,
+          category: complaint.category,
+          location: complaint.location,
+          matchedComplaintIds: idsToGroup,
+          actorId: context.actorId,
+          detectionResult: duplicateAnalysis,
+        });
+      }
 
-    // Persist uncertain matches (0.40 - 0.64) for authorized staff review
-    if (duplicateAnalysis.uncertain_candidates.length > 0) {
-      await DuplicateService.recordUncertainCandidatesForReview({
-        complaintId: complaint.id,
-        candidates: duplicateAnalysis.uncertain_candidates,
-      });
+      // Persist uncertain matches (0.40 - 0.64) for authorized staff review
+      if (duplicateAnalysis.uncertain_candidates.length > 0) {
+        await DuplicateService.recordUncertainCandidatesForReview({
+          complaintId: complaint.id,
+          candidates: duplicateAnalysis.uncertain_candidates,
+        });
+      }
+    } catch (dupErr) {
+      console.warn('Duplicate clustering post-create notice:', dupErr);
+      await recordSwallowedStepFailure('STEP_5_DUPLICATE_LINKING', 'DUPLICATE_AGENT', dupErr);
     }
 
     // 6. Mandatory Human Review Task if policy requires oversight
     if (policyEval.mandatory_human_review) {
-      const reviewReason =
-        policyEval.mandatory_human_review_reasons.join('; ') ||
-        'Administrative policy review required prior to field allocation.';
+      try {
+        const reviewReason =
+          policyEval.mandatory_human_review_reasons.join('; ') ||
+          'Administrative policy review required prior to field allocation.';
 
-      await ControlledToolActions.createHumanReviewTask(
-        {
+        let hrTaskRes: { success: boolean; error?: string; message?: string } | null = null;
+        try {
+          hrTaskRes = await ControlledToolActions.createHumanReviewTask(
+            {
+              complaintId: complaint.id,
+              reviewReason,
+              skipCitizenStatusEmail: true,
+            },
+            context
+          );
+        } catch {
+          // Retry once immediately before falling back to audit/queue fallback
+        }
+
+        if (!hrTaskRes?.success) {
+          hrTaskRes = await ControlledToolActions.createHumanReviewTask(
+            {
+              complaintId: complaint.id,
+              reviewReason,
+              skipCitizenStatusEmail: true,
+            },
+            context
+          );
+        }
+
+        if (!hrTaskRes?.success) {
+          await recordSwallowedStepFailure(
+            'STEP_6_HUMAN_REVIEW_TASK',
+            'POLICY_AGENT',
+            hrTaskRes?.error || hrTaskRes?.message || 'Human review task creation failed'
+          );
+          await ensureHumanReviewStatus();
+        }
+
+        await NotificationService.sendNotification({
+          userId: complaint.citizen_id,
           complaintId: complaint.id,
-          reviewReason,
-        },
-        context
-      );
-
-      await NotificationService.sendNotification({
-        userId: complaint.citizen_id,
-        complaintId: complaint.id,
-        complaintToken: complaint.complaint_id,
-        event: 'HUMAN_REVIEW_REQUIRED',
-      });
+          complaintToken: complaint.complaint_id,
+          event: 'HUMAN_REVIEW_REQUIRED',
+        });
+      } catch (hrErr) {
+        console.warn('Human review post-create notice:', hrErr);
+        await recordSwallowedStepFailure('STEP_6_HUMAN_REVIEW', 'POLICY_AGENT', hrErr);
+        await ensureHumanReviewStatus();
+      }
+    } else if (policyEval.sensitive_case || policyEval.identity_protection_required) {
+      await ensureHumanReviewStatus();
     }
 
     // 6b. T7 Safe Auto-Resolve Evaluation (logs AUTO_RESOLVE_V1 verdict for EVERY case; transitions ONLY if all 7 pass)
-    const masterForAuto = policyEval.category_id
-      ? await prisma.grievanceCategoryMaster.findUnique({ where: { category_id: policyEval.category_id } }).catch(() => null)
-      : null;
+    try {
+      const masterForAuto = policyEval.category_id
+        ? await prisma.grievanceCategoryMaster.findUnique({ where: { category_id: policyEval.category_id } }).catch(() => null)
+        : null;
 
-    const autoResolveVerdict = await recordAndApplySafeAutoResolve({
-      complaintId: complaint.id,
-      complaintToken: complaint.complaint_id,
-      currentStatus: complaint.status,
-      citizenId: complaint.citizen_id,
-      intake: aiResultMock,
-      policy: policyEval,
-      complaintText: `${confirmedCategory} ${confirmedSubcategory || ''} ${confirmedDescription}`,
-      estimatedCost,
-      requiresFieldWork,
-      requiresContractor,
-      requiresApproval,
-      precedents: precedentsForAuto,
-      masterPolicyNote: masterForAuto?.policy_note || null,
-      resolverUserId: context.actorId,
-    });
+      autoResolveVerdict = await recordAndApplySafeAutoResolve({
+        complaintId: complaint.id,
+        complaintToken: complaint.complaint_id,
+        currentStatus: complaint.status,
+        citizenId: complaint.citizen_id,
+        intake: aiResultMock,
+        policy: policyEval,
+        complaintText: `${confirmedCategory} ${confirmedSubcategory || ''} ${confirmedDescription}`,
+        estimatedCost,
+        requiresFieldWork,
+        requiresContractor,
+        requiresApproval,
+        precedents: precedentsForAuto,
+        masterPolicyNote: masterForAuto?.policy_note || null,
+        resolverUserId: context.actorId,
+      });
+    } catch (arErr) {
+      console.warn('Safe auto-resolve post-create notice:', arErr);
+      await recordSwallowedStepFailure('STEP_6B_AUTO_RESOLVE', 'AUTO_RESOLVE_AGENT', arErr);
+    }
 
     // 7. Agent 06: Autonomous Backend Execution (or webhook only if safely auto-resolved to CITIZEN_NOTIFIED)
-    let agent06Execution: any = null;
     try {
       agent06Execution = await traceAgentStep(
         {
@@ -646,11 +734,31 @@ export class CaseOrchestrator {
               notification: { success: true, simulated: true },
             };
           }
-          return await AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id);
+          return await AgentToolExecutor.executeAutonomousBackendPipeline(complaint.id, {
+            skipCitizenStatusEmail: true,
+            deferAssignmentEmail: true,
+          });
         }
       );
+      pendingAssignEmail = agent06Execution?.assignment?.pendingEmail || null;
     } catch (toolErr) {
       console.warn('Agent 06 execution notice:', toolErr);
+      await recordSwallowedStepFailure('STEP_7_AUTONOMOUS_PIPELINE', 'TOOL_ASSIGNMENT', toolErr);
+    }
+    } finally {
+      // 7b. Feature 1, 1B & Task 3: Always dispatch post-commit notifications even if Steps 4–7 fail.
+      // The assignment email MUST still finish before notifyNewComplaintOfficer inside one ordered chain
+      // so notifyNewComplaintOfficer can deduplicate against any just-sent ASSIGN_OFFICER row.
+      await Promise.allSettled([
+        EmailService.notifyNewComplaint(complaint.id).catch(() => {}),
+        (async () => {
+          if (pendingAssignEmail) {
+            await EmailService.notifyAssignment(pendingAssignEmail).catch(() => {});
+          }
+          await EmailService.notifyNewComplaintOfficer(complaint.id).catch(() => {});
+        })(),
+        EmailService.notifyComplaintReceivedCitizen(complaint.id).catch(() => {}),
+      ]);
     }
 
     // 8. Agent 05: Predictive SLA Analysis & Proactive Check

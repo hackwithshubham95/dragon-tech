@@ -220,34 +220,46 @@ export async function POST(req: NextRequest) {
 
     const initialStatus = is_draft ? 'DRAFT' : 'REGISTERED';
 
-    const complaint = await prisma.complaint.create({
-      data: {
-        complaint_id,
-        citizen_id: citizenUserId,
-        original_text: sanitizedText,
-        language,
-        category,
-        subcategory: subcategory || null,
-        description: sanitizedDesc,
-        location: sanitizedLocation,
-        latitude: latitude ? parseFloat(latitude) : null,
-        longitude: longitude ? parseFloat(longitude) : null,
-        urgency,
-        priority: categoryRecord?.default_priority || priority,
-        status: initialStatus,
-        department_id: validDepartmentId,
-        zone_id: validZoneId,
-        sensitive_flag: Boolean(sensitive_flag),
-        identity_protection_flag: Boolean(identity_protection_flag),
-        confidence_score: 0.95, // AI Confidence placeholder ready for Part 2
-        sla_deadline,
-        created_by: citizenUserId,
-      },
-      include: {
-        department: true,
-        zone: true,
-      },
-    });
+    let complaint: any = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        complaint = await prisma.complaint.create({
+          data: {
+            complaint_id,
+            citizen_id: citizenUserId,
+            original_text: sanitizedText,
+            language,
+            category,
+            subcategory: subcategory || null,
+            description: sanitizedDesc,
+            location: sanitizedLocation,
+            latitude: latitude ? parseFloat(latitude) : null,
+            longitude: longitude ? parseFloat(longitude) : null,
+            urgency,
+            priority: categoryRecord?.default_priority || priority,
+            status: initialStatus,
+            department_id: validDepartmentId,
+            zone_id: validZoneId,
+            sensitive_flag: Boolean(sensitive_flag),
+            identity_protection_flag: Boolean(identity_protection_flag),
+            confidence_score: 0.95, // AI Confidence placeholder ready for Part 2
+            sla_deadline,
+            created_by: citizenUserId,
+          },
+          include: {
+            department: true,
+            zone: true,
+          },
+        });
+        break;
+      } catch (createErr: any) {
+        if (createErr?.code === 'P2002' && attempt < 7) {
+          complaint_id = `MH-MC-2026-${Math.floor(100000 + Math.random() * 899999)}`;
+          continue;
+        }
+        throw createErr;
+      }
+    }
 
     // Create Event
     await prisma.complaintEvent.create({
@@ -309,7 +321,11 @@ export async function POST(req: NextRequest) {
     });
 
     if (!is_draft) {
-      await EmailService.notifyNewComplaint(complaint.id).catch(() => {});
+      await Promise.allSettled([
+        EmailService.notifyNewComplaint(complaint.id).catch(() => {}),
+        EmailService.notifyNewComplaintOfficer(complaint.id).catch(() => {}),
+        EmailService.notifyComplaintReceivedCitizen(complaint.id).catch(() => {}),
+      ]);
     }
 
     return NextResponse.json({ success: true, complaint }, { status: 201 });

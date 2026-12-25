@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
+import { EmailService } from '@/lib/services/email-service';
 
 export async function POST(
   req: NextRequest,
@@ -137,7 +138,7 @@ export async function POST(
     });
 
     // Record Status History
-    await prisma.complaintStatusHistory.create({
+    const statusHist = await prisma.complaintStatusHistory.create({
       data: {
         complaint_id: complaint.id,
         from_status: complaint.status,
@@ -146,6 +147,13 @@ export async function POST(
         remarks: `Senior Officer decision: ${decision}. Comments: ${comments || 'None'}`,
       },
     });
+
+    await EmailService.notifyCitizenStatusChange({
+      complaintId: complaint.id,
+      fromStatus: complaint.status,
+      toStatus: targetStatus,
+      historyId: statusHist.id,
+    }).catch(() => {});
 
     // Record Complaint Event
     await prisma.complaintEvent.create({

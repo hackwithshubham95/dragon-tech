@@ -115,12 +115,23 @@ async function run() {
       { actorId: citizen.id, actorRole: 'CITIZEN' }
     );
     const simLogs = await libPrisma.emailNotificationLog.findMany({ where: { complaint_id: simComplaint.complaint.id } });
+    const simAdminLogs = simLogs.filter(
+      (l) => l.status === 'SIMULATED' && l.notification_type === 'NEW_COMPLAINT' && l.recipient_email === adminNotifEmail
+    );
+    const simCitLogs = simLogs.filter(
+      (l) =>
+        l.status === 'SIMULATED' &&
+        l.notification_type === 'COMPLAINT_RECEIVED_CITIZEN' &&
+        l.recipient_email === citEmail &&
+        !l.cc
+    );
     assert(
       simComplaint.success &&
         transportCalls.length === 0 &&
-        simLogs.some((l) => l.status === 'SIMULATED' && l.notification_type === 'NEW_COMPLAINT' && l.recipient_email === adminNotifEmail) &&
-        !simLogs.some((l) => l.recipient_email === citEmail),
-      'Simulated mode records SIMULATED NEW_COMPLAINT for admin only with zero transport/network calls and never emails citizen'
+        simAdminLogs.length === 1 &&
+        simCitLogs.length === 1 &&
+        simLogs.filter((l) => l.status === 'SENT' || l.status === 'SIMULATED').length === 2,
+      'Simulated mode records 1 SIMULATED NEW_COMPLAINT (admin) + 1 SIMULATED COMPLAINT_RECEIVED_CITIZEN (citizen) with zero transport/network calls'
     );
     assert(simRes.status === 'FAILED', 'Missing complaint returns clean FAILED without throwing');
 
@@ -150,15 +161,22 @@ async function run() {
     // Repeat call with same complaint -> idempotency must block second send
     const dupNewCall = await EmailService.notifyNewComplaint(regRoutine.complaint.id);
     const sentRoutineCalls = transportCalls.filter((t) => t.html.includes(regRoutine.complaint.complaint_id));
+    const routineAdminCalls = sentRoutineCalls.filter((t) => t.to === adminNotifEmail);
+    const routineCitCalls = sentRoutineCalls.filter((t) => t.to === citEmail);
+    const routineOtherCalls = sentRoutineCalls.filter((t) => t.to !== adminNotifEmail && t.to !== citEmail);
     assert(
       regRoutine.success &&
-        sentRoutineCalls.length === 1 &&
+        routineAdminCalls.length === 1 &&
+        routineCitCalls.length === 1 &&
+        routineOtherCalls.length === 0 &&
         dupNewCall.deduplicated === true &&
-        sentRoutineCalls[0].to === adminNotifEmail &&
-        sentRoutineCalls[0].html.includes(`/admin/case/${regRoutine.complaint.id}`) &&
-        !sentRoutineCalls[0].html.includes('9822011223') &&
-        !sentRoutineCalls[0].html.includes('leak@citizen.com'),
-      'New complaint emails ADMIN_NOTIFICATION_EMAIL once with case link and PII-redacted description'
+        routineAdminCalls[0].html.includes(`/admin/case/${regRoutine.complaint.id}`) &&
+        !routineAdminCalls[0].html.includes('9822011223') &&
+        !routineAdminCalls[0].html.includes('leak@citizen.com') &&
+        !routineAdminCalls[0].html.includes(citEmail) &&
+        !routineCitCalls[0].cc &&
+        !routineCitCalls[0].html.includes('Main line leaking heavily'),
+      'Routine complaint sends 1 admin email (PII-redacted, no citizen email) + 1 citizen confirmation (no CC, no description)'
     );
 
     // Sensitive / identity-hiding case must NOT include citizen name, phone, email, address or description
@@ -179,18 +197,29 @@ async function run() {
       },
       { actorId: citizen.id, actorRole: 'CITIZEN' }
     );
-    const sensEmail = transportCalls[0];
+    const sensAdminCalls = transportCalls.filter((t) => t.to === adminNotifEmail);
+    const sensCitCalls = transportCalls.filter((t) => t.to === citEmail);
+    const sensOtherCalls = transportCalls.filter((t) => t.to !== adminNotifEmail && t.to !== citEmail);
+    const sensEmail = sensAdminCalls[0];
+    const sensCitEmail = sensCitCalls[0];
     assert(
       regSensitive.success &&
-        transportCalls.length === 1 &&
-        sensEmail.to === adminNotifEmail &&
+        sensAdminCalls.length === 1 &&
+        sensCitCalls.length === 1 &&
+        sensOtherCalls.length === 0 &&
         sensEmail.html.includes(regSensitive.complaint.complaint_id) &&
         sensEmail.html.includes(sensitiveMaster.category) &&
         !sensEmail.html.includes('SECRET_BRIBE_DESCRIPTION') &&
         !sensEmail.html.includes('Suresh Kulkarni') &&
         !sensEmail.html.includes('House 42') &&
-        !sensEmail.html.includes(citEmail),
-      'Sensitive complaint email omits citizen name, address, phone, email and description completely'
+        !sensEmail.html.includes(citEmail) &&
+        !sensCitEmail.cc &&
+        sensCitEmail.html.includes(regSensitive.complaint.complaint_id) &&
+        !sensCitEmail.html.includes(sensitiveMaster.category) &&
+        !sensCitEmail.html.includes('SECRET_BRIBE_DESCRIPTION') &&
+        !sensCitEmail.html.includes('Suresh Kulkarni') &&
+        !sensCitEmail.html.includes('House 42'),
+      'Sensitive complaint sends 1 redacted admin email (no citizen address/PII) + 1 redacted citizen receipt (no category/description/PII)'
     );
 
     // -----------------------------------------------------------------------

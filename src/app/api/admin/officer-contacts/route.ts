@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const [departments, officers, flaggedComplaints] = await Promise.all([
+    const [departments, officers, flaggedComplaints, staffUsers] = await Promise.all([
       prisma.department.findMany({
         where: { is_active: true },
         orderBy: { name: 'asc' },
@@ -93,7 +93,17 @@ export async function GET(req: NextRequest) {
           },
         },
       }),
+      prisma.user.findMany({
+        where: { role: { not: 'CITIZEN' } },
+        select: { email: true },
+      }),
     ]);
+
+    const staffEmailSet = new Set(
+      staffUsers
+        .map((u) => String(u.email || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
 
     return NextResponse.json({
       success: true,
@@ -103,6 +113,9 @@ export async function GET(req: NextRequest) {
         name: d.name,
         officer_name: d.officer_name || '',
         officer_email: d.officer_email || '',
+        has_staff_account: d.officer_email
+          ? staffEmailSet.has(d.officer_email.trim().toLowerCase())
+          : false,
         verified_at: d.verified_at ? d.verified_at.toISOString() : null,
         token_expires_at: d.token_expires_at ? d.token_expires_at.toISOString() : null,
         verification_status: computeVerificationState(d.officer_email, d.verified_at),
@@ -117,6 +130,9 @@ export async function GET(req: NextRequest) {
         department_code: o.department?.code || '',
         department_name: o.department?.name || '',
         configured_email: o.configured_email || '',
+        has_staff_account: o.configured_email
+          ? staffEmailSet.has(o.configured_email.trim().toLowerCase())
+          : false,
         verified_at: o.verified_at ? o.verified_at.toISOString() : null,
         token_expires_at: o.token_expires_at ? o.token_expires_at.toISOString() : null,
         verification_status: computeVerificationState(o.configured_email, o.verified_at),

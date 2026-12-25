@@ -173,6 +173,7 @@ export class AgentToolExecutor {
     remarks?: string;
     actorId?: string | null;
     actorRole?: string;
+    skipCitizenStatusEmail?: boolean;
   }): Promise<{ success: boolean; data?: any; error?: string }> {
     const start = Date.now();
     const {
@@ -181,6 +182,7 @@ export class AgentToolExecutor {
       remarks,
       actorId = null,
       actorRole = 'AGENTIC_CONTROLLER',
+      skipCitizenStatusEmail = false,
     } = params;
 
     try {
@@ -224,13 +226,13 @@ export class AgentToolExecutor {
         validActorId = userExists?.id || null;
       }
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const { comp: updated, historyId } = await prisma.$transaction(async (tx) => {
         const comp = await tx.complaint.update({
           where: { id: complaint.id },
           data: { status: toStatus, updated_at: new Date() },
         });
 
-        await tx.complaintStatusHistory.create({
+        const hist = await tx.complaintStatusHistory.create({
           data: {
             complaint_id: complaint.id,
             from_status: fromStatus,
@@ -277,8 +279,17 @@ export class AgentToolExecutor {
           });
         }
 
-        return comp;
+        return { comp, historyId: hist.id };
       });
+
+      if (!skipCitizenStatusEmail) {
+        await EmailService.notifyCitizenStatusChange({
+          complaintId: complaint.id,
+          fromStatus,
+          toStatus,
+          historyId,
+        }).catch(() => {});
+      }
 
       const summary = `State changed directly in DB: ${fromStatus} -> ${toStatus}`;
       await persistToolLog({
@@ -326,7 +337,21 @@ export class AgentToolExecutor {
     actorId?: string | null;
     actorRole?: string;
     reassign?: boolean;
-  }): Promise<{ success: boolean; data?: any; error?: string }> {
+    skipCitizenStatusEmail?: boolean;
+    deferAssignmentEmail?: boolean;
+  }): Promise<{
+    success: boolean;
+    data?: any;
+    error?: string;
+    pendingEmail?: {
+      complaintId: string;
+      departmentId: string;
+      officerId: string;
+      assignmentId: string;
+      mode: 'ASSIGN_OFFICER';
+      dedupeIfNewComplaintNotified: boolean;
+    };
+  }> {
     const start = Date.now();
     const {
       complaintId,
@@ -335,6 +360,8 @@ export class AgentToolExecutor {
       actorId = null,
       actorRole = 'AGENTIC_CONTROLLER',
       reassign = false,
+      skipCitizenStatusEmail = false,
+      deferAssignmentEmail = false,
     } = params;
 
     try {
@@ -437,6 +464,13 @@ export class AgentToolExecutor {
         ? 'ASSIGNED'
         : complaint.status;
 
+      const deptChanged = deptId !== complaint.department_id;
+      const priorAssignCount =
+        !deptChanged && complaint.assigned_officer_id === null
+          ? await prisma.complaintAssignment.count({ where: { complaint_id: complaint.id } })
+          : 0;
+      const isFirstAssignment = !deptChanged && complaint.assigned_officer_id === null && priorAssignCount === 0;
+
       const updated = await prisma.$transaction(async (tx) => {
         // Atomic guard against concurrent assignment race when !reassign
         if (!reassign) {
@@ -474,8 +508,9 @@ export class AgentToolExecutor {
           },
         });
 
+        let assignHistId: string | null = null;
         if (nextStatus !== complaint.status) {
-          await tx.complaintStatusHistory.create({
+          const histRow = await tx.complaintStatusHistory.create({
             data: {
               complaint_id: complaint.id,
               from_status: complaint.status,
@@ -484,6 +519,7 @@ export class AgentToolExecutor {
               remarks: `Autonomously assigned to ${selectedOfficer!.user.name} (${selectedOfficer!.designation})`,
             },
           });
+          assignHistId = histRow.id;
         }
 
         await tx.complaintEvent.create({
@@ -523,7 +559,7 @@ export class AgentToolExecutor {
           where: { id: complaint.id },
           include: { department: true, assigned_officer: { include: { user: true } } },
         });
-        return { complaint: latestComp, assignmentId: createdAssignment.id };
+        return { complaint: latestComp, assignmentId: createdAssignment.id, assignHistId };
       });
 
       const summary = `Assigned to ${selectedOfficer.user.name} (${selectedOfficer.designation})`;
@@ -550,15 +586,36 @@ export class AgentToolExecutor {
         description: summary,
       });
 
-      await EmailService.notifyAssignment({
+      const assignmentEmailParams = {
         complaintId: complaint.id,
         departmentId: deptId,
         officerId: selectedOfficer.id,
         assignmentId: updated.assignmentId,
-        mode: 'ASSIGN_OFFICER',
+        mode: 'ASSIGN_OFFICER' as const,
+        dedupeIfNewComplaintNotified: !reassign,
+      };
+
+      if (!deferAssignmentEmail) {
+        await EmailService.notifyAssignment(assignmentEmailParams).catch(() => {});
+      }
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: nextStatus,
+        historyId: updated.assignHistId || updated.assignmentId,
+        departmentChanged: deptChanged,
+        firstAssignment: isFirstAssignment,
+        targetDepartmentId: deptId,
+        targetDepartmentName: deptExists.name,
+        skipDuringCreation: skipCitizenStatusEmail,
       }).catch(() => {});
 
-      return { success: true, data: updated.complaint };
+      return {
+        success: true,
+        data: updated.complaint,
+        ...(deferAssignmentEmail ? { pendingEmail: assignmentEmailParams } : {}),
+      };
     } catch (err: any) {
       await persistToolLog({
         toolName: 'tool_autonomous_assignment',
@@ -1082,7 +1139,10 @@ export class AgentToolExecutor {
    * MASTER PIPELINE: Executes all 4 agentic tools autonomously in sequence
    * while respecting Human Review & state-machine rules.
    */
-  static async executeAutonomousBackendPipeline(complaintId: string): Promise<{
+  static async executeAutonomousBackendPipeline(
+    complaintId: string,
+    opts?: { skipCitizenStatusEmail?: boolean; deferAssignmentEmail?: boolean }
+  ): Promise<{
     stateChange: any;
     assignment: any;
     webhook: any;
@@ -1104,12 +1164,31 @@ export class AgentToolExecutor {
           complaintId,
           toStatus: 'TRIAGED',
           remarks: 'Autonomous triage executed via Agent 06 pipeline.',
+          skipCitizenStatusEmail: true,
         });
       } else {
         stateResult = { success: true, skipped: true, currentStatus: complaint?.status };
       }
 
-      assignmentResult = await this.toolAutonomousAssignment({ complaintId });
+      assignmentResult = await this.toolAutonomousAssignment({
+        complaintId,
+        skipCitizenStatusEmail: opts?.skipCitizenStatusEmail,
+        deferAssignmentEmail: opts?.deferAssignmentEmail,
+      });
+
+      if (
+        !opts?.skipCitizenStatusEmail &&
+        !assignmentResult?.success &&
+        complaint?.status === 'REGISTERED' &&
+        stateResult?.success
+      ) {
+        await EmailService.notifyCitizenStatusChange({
+          complaintId: complaint.id,
+          fromStatus: 'REGISTERED',
+          toStatus: 'TRIAGED',
+          historyId: `PIPELINE_TRIAGE_${complaint.id}`,
+        }).catch(() => {});
+      }
     }
 
     const [webhookResult, notificationResult] = await Promise.all([

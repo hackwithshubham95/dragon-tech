@@ -201,7 +201,7 @@ export async function POST(req: NextRequest) {
     const now = new Date();
     const due = new Date(now.getTime() + slaHours * 3600000);
     const pad = String(Math.floor(10000 + Math.random() * 89999));
-    const token = `MH-MC-${now.getFullYear()}-${pad}`;
+    let token = `MH-MC-${now.getFullYear()}-${pad}`;
 
     const priorityMap: Record<string, string> = {
       low: 'LOW',
@@ -267,37 +267,49 @@ export async function POST(req: NextRequest) {
       citizenId
     );
 
-    const created = await prisma.complaint.create({
-      data: {
-        complaint_id: token,
-        citizen_id: citizenId,
-        original_text: b.description || b.title || '',
-        language: b.language || 'en',
-        category: b.category || 'other',
-        subcategory: b.landmark || null,
-        description: b.title || b.description || '',
-        location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
-        urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
-        priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
-        status: isSensitive || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
-        department_id: finalDeptResolved.id,
-        zone_id: validatedZoneId,
-        sensitive_flag: isSensitive,
-        identity_protection_flag: isSensitive || policyEval.identity_protection_required,
-        confidence_score: isSensitive ? 0.72 : 0.94,
-        sla_deadline: effectiveDue,
-        created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : createdByUserId || citizenId,
-      },
-      include: {
-        department: true,
-        zone: true,
-        citizen: { select: { id: true, name: true, phone: true } },
-        assigned_officer: { include: { user: { select: { name: true } } } },
-        inspection_reports: true,
-        approvals: true,
-        evidence: true,
-      },
-    });
+    let created: any = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        created = await prisma.complaint.create({
+          data: {
+            complaint_id: token,
+            citizen_id: citizenId,
+            original_text: b.description || b.title || '',
+            language: b.language || 'en',
+            category: b.category || 'other',
+            subcategory: b.landmark || null,
+            description: b.title || b.description || '',
+            location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
+            urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
+            priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
+            status: isSensitive || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
+            department_id: finalDeptResolved.id,
+            zone_id: validatedZoneId,
+            sensitive_flag: isSensitive,
+            identity_protection_flag: isSensitive || policyEval.identity_protection_required,
+            confidence_score: isSensitive ? 0.72 : 0.94,
+            sla_deadline: effectiveDue,
+            created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : createdByUserId || citizenId,
+          },
+          include: {
+            department: true,
+            zone: true,
+            citizen: { select: { id: true, name: true, phone: true } },
+            assigned_officer: { include: { user: { select: { name: true } } } },
+            inspection_reports: true,
+            approvals: true,
+            evidence: true,
+          },
+        });
+        break;
+      } catch (createErr: any) {
+        if (createErr?.code === 'P2002' && attempt < 7) {
+          token = `MH-MC-${now.getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+          continue;
+        }
+        throw createErr;
+      }
+    }
 
     if (b.photo_url) {
       await prisma.complaintEvidence.create({
@@ -400,9 +412,13 @@ export async function POST(req: NextRequest) {
       console.warn('Non-blocking auto-resolve verdict audit notice:', arErr);
     }
 
-    // Agent 06 & Email: Dispatch mock webhook & admin new-complaint email (non-blocking)
+    // Agent 06 & Email: Dispatch independent admin, verified officer & citizen confirmation emails concurrently
     try {
-      await EmailService.notifyNewComplaint(created.id).catch(() => {});
+      await Promise.allSettled([
+        EmailService.notifyNewComplaint(created.id).catch(() => {}),
+        EmailService.notifyNewComplaintOfficer(created.id).catch(() => {}),
+        EmailService.notifyComplaintReceivedCitizen(created.id).catch(() => {}),
+      ]);
       await AgentToolExecutor.toolDispatchWebhook({
         complaintId: created.id,
         eventType: 'GRIEVANCE_REGISTERED',
@@ -543,6 +559,20 @@ export async function PUT(req: NextRequest) {
     const nextStatus = uiStageToPrismaStatus(b.stage, b.status, b.approval_status);
     if (nextStatus) data.status = nextStatus;
 
+    const deptChanged = Boolean(data.department_id && data.department_id !== existing.department_id);
+    const officerChanged = Boolean(
+      data.assigned_officer_id && data.assigned_officer_id !== existing.assigned_officer_id
+    );
+    const priorAssignCount =
+      !deptChanged && (officerChanged || (nextStatus === 'ASSIGNED' && existing.status !== 'ASSIGNED'))
+        ? await prisma.complaintAssignment.count({ where: { complaint_id: existing.id } })
+        : 0;
+    const isFirstAssignment =
+      !deptChanged &&
+      (officerChanged || (Boolean(nextStatus) && nextStatus === 'ASSIGNED' && existing.status !== 'ASSIGNED')) &&
+      existing.assigned_officer_id === null &&
+      priorAssignCount === 0;
+
     if (b.upvotes !== undefined) {
       const store = readGovStore();
       store.upvotes[existing.id] = Number(b.upvotes);
@@ -589,8 +619,9 @@ export async function PUT(req: NextRequest) {
       });
     }
 
+    let statusHistoryId: string | null = null;
     if (nextStatus && nextStatus !== existing.status) {
-      await prisma.complaintStatusHistory.create({
+      const histRow = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: existing.id,
           from_status: existing.status,
@@ -599,6 +630,7 @@ export async function PUT(req: NextRequest) {
           remarks: b.event?.remarks || `Status updated to ${nextStatus}`,
         },
       });
+      statusHistoryId = histRow.id;
     }
 
     let createdAssignmentId: string | null = null;
@@ -700,24 +732,55 @@ export async function PUT(req: NextRequest) {
       }).catch((e) => console.warn('[PUT /api/grievances] webhook notice:', e));
     }
 
-    // Feature 3: Non-blocking assignment emails (verified department / verified officer only; CC admin)
-    if (data.department_id && data.department_id !== existing.department_id) {
-      await EmailService.notifyAssignment({
+    // Feature 3: Non-blocking assignment & citizen status emails run concurrently (no mutual log dependency)
+    // If both department and officer changed in the same request, notify ONCE via ASSIGN_OFFICER
+    // using existing recipient resolution (verified officer email, else verified department email).
+    const transitionEpoch = existing.updated_at.getTime();
+    const emailTasks: Promise<unknown>[] = [
+      EmailService.notifyCitizenStatusChange({
         complaintId: existing.id,
-        departmentId: updated.department_id,
-        assignmentId: `dept:${updated.department_id}:${updated.updated_at.getTime()}`,
-        mode: 'ASSIGN_DEPARTMENT',
-      }).catch(() => {});
+        fromStatus: existing.status,
+        toStatus: nextStatus || existing.status,
+        historyId: statusHistoryId || createdAssignmentId || String(transitionEpoch),
+        departmentChanged: deptChanged,
+        firstAssignment: isFirstAssignment,
+        targetDepartmentId: updated.department_id,
+        targetDepartmentName: updated.department?.name || null,
+      }).catch(() => {}),
+    ];
+
+    if (deptChanged && officerChanged) {
+      emailTasks.push(
+        EmailService.notifyAssignment({
+          complaintId: existing.id,
+          departmentId: updated.department_id,
+          officerId: data.assigned_officer_id,
+          assignmentId: `dept_officer:${updated.department_id}:${data.assigned_officer_id}:${transitionEpoch}`,
+          mode: 'ASSIGN_OFFICER',
+        }).catch(() => {})
+      );
+    } else if (deptChanged) {
+      emailTasks.push(
+        EmailService.notifyAssignment({
+          complaintId: existing.id,
+          departmentId: updated.department_id,
+          assignmentId: `dept:${updated.department_id}:${transitionEpoch}`,
+          mode: 'ASSIGN_DEPARTMENT',
+        }).catch(() => {})
+      );
+    } else if (officerChanged) {
+      emailTasks.push(
+        EmailService.notifyAssignment({
+          complaintId: existing.id,
+          departmentId: updated.department_id,
+          officerId: data.assigned_officer_id,
+          assignmentId: `officer:${updated.department_id}:${data.assigned_officer_id}:${transitionEpoch}`,
+          mode: 'ASSIGN_OFFICER',
+        }).catch(() => {})
+      );
     }
-    if (data.assigned_officer_id && data.assigned_officer_id !== existing.assigned_officer_id) {
-      await EmailService.notifyAssignment({
-        complaintId: existing.id,
-        departmentId: updated.department_id,
-        officerId: data.assigned_officer_id,
-        assignmentId: createdAssignmentId || `officer:${data.assigned_officer_id}:${updated.updated_at.getTime()}`,
-        mode: 'ASSIGN_OFFICER',
-      }).catch(() => {});
-    }
+
+    await Promise.allSettled(emailTasks);
 
     return NextResponse.json(mapComplaintToUiGrievance(updated));
   } catch (err: any) {

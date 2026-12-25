@@ -27,7 +27,7 @@ const DEMO_OFFICIALS = [
 ];
 
 export default function LoginView() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { login, demoMode } = useAuth();
   const router = useRouter();
   const [portal, setPortal] = useState<Portal>('citizen');
@@ -60,6 +60,7 @@ export default function LoginView() {
         password,
         signup: mode === 'up' && portal === 'citizen',
         full_name: name.trim(),
+        language: mode === 'up' && portal === 'citizen' ? lang : undefined,
       });
       if (!res.success || !res.user) {
         setErr(res.error || 'Sign in failed');

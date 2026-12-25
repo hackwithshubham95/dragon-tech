@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
 
     const countWhere = complaintId ? { complaint_id: complaintId } : undefined;
 
-    const [logs, groupedCounts] = await Promise.all([
+    const [logs, groupedCounts, capUsage] = await Promise.all([
       prisma.emailNotificationLog.findMany({
         where,
         orderBy: { created_at: 'desc' },
@@ -78,6 +78,7 @@ export async function GET(req: NextRequest) {
         ...(countWhere ? { where: countWhere } : {}),
         _count: { _all: true },
       }),
+      EmailService.getSendCapUsage(),
     ]);
 
     const counts = { SENT: 0, FAILED: 0, PENDING: 0, SIMULATED: 0, SKIPPED_NO_OFFICER: 0, TOTAL: 0 };
@@ -94,6 +95,7 @@ export async function GET(req: NextRequest) {
       logs,
       counts,
       providerStatus: getEmailProviderStatus(),
+      capUsage,
     });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Failed to load email logs' }, { status: 500 });

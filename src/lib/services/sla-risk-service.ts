@@ -8,6 +8,7 @@
 import { prisma } from '@/lib/prisma';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import { AgentToolExecutor } from './agent-tool-executor';
+import { EmailService } from './email-service';
 
 const SLA_BENCHMARK_CACHE_TTL_MS = 5 * 60_000;
 
@@ -741,6 +742,16 @@ export class SlaRiskService {
             alert_key: alertKey,
           },
         }).catch((e) => console.warn('[SLA monitoring] escalation webhook notice:', e));
+
+        if (triggerType !== 'POST_REGISTRATION') {
+          await EmailService.notifyCitizenStatusChange({
+            complaintId: item.complaint_db_id,
+            fromStatus: item.status,
+            toStatus: 'ESCALATED',
+            isSlaEscalation: true,
+            escalationEventId: `SLA_${effectiveLevel}`,
+          }).catch(() => {});
+        }
       }
 
       const completedRun = await prisma.monitoringRun.update({

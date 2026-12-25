@@ -8,6 +8,7 @@ import { prisma } from '@/lib/prisma';
 import { validateStateTransition } from '@/lib/state-machine';
 import { hasPermission, UserRole } from '@/lib/permissions';
 import { NotificationService } from './notification-service';
+import { EmailService } from './email-service';
 import {
   resolveValidActorId,
   resolveValidCitizenId,
@@ -97,33 +98,45 @@ export class ControlledToolActions {
 
       const status = params.initialStatus || 'REGISTERED';
 
-      const complaint = await prisma.complaint.create({
-        data: {
-          complaint_id: complaintId,
-          citizen_id: validCitizenId,
-          original_text: params.originalText,
-          language: params.language || 'mr',
-          category: params.category,
-          subcategory: params.subcategory || null,
-          description: params.description,
-          location: params.location,
-          latitude: params.latitude || null,
-          longitude: params.longitude || null,
-          urgency: params.urgency || 'MEDIUM',
-          priority: params.priority || categoryRecord?.default_priority || 'MEDIUM',
-          status,
-          department_id: validDeptId,
-          zone_id: validZoneId,
-          sensitive_flag: Boolean(params.sensitiveFlag),
-          identity_protection_flag: Boolean(params.identityProtectionFlag),
-          confidence_score: params.confidenceScore ?? 0.92,
-          affected_population: params.affectedPopulation || null,
-          ai_extracted_json: params.aiExtractedJson || null,
-          sla_deadline: slaDeadline,
-          created_by: validActorId,
-        },
-        include: { department: true, zone: true },
-      });
+      let complaint: any = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          complaint = await prisma.complaint.create({
+            data: {
+              complaint_id: complaintId,
+              citizen_id: validCitizenId,
+              original_text: params.originalText,
+              language: params.language || 'mr',
+              category: params.category,
+              subcategory: params.subcategory || null,
+              description: params.description,
+              location: params.location,
+              latitude: params.latitude || null,
+              longitude: params.longitude || null,
+              urgency: params.urgency || 'MEDIUM',
+              priority: params.priority || categoryRecord?.default_priority || 'MEDIUM',
+              status,
+              department_id: validDeptId,
+              zone_id: validZoneId,
+              sensitive_flag: Boolean(params.sensitiveFlag),
+              identity_protection_flag: Boolean(params.identityProtectionFlag),
+              confidence_score: params.confidenceScore ?? 0.92,
+              affected_population: params.affectedPopulation || null,
+              ai_extracted_json: params.aiExtractedJson || null,
+              sla_deadline: slaDeadline,
+              created_by: validActorId,
+            },
+            include: { department: true, zone: true },
+          });
+          break;
+        } catch (createErr: any) {
+          if (createErr?.code === 'P2002' && attempt < 7) {
+            complaintId = `MH-MC-2026-${Math.floor(100000 + Math.random() * 899999)}`;
+            continue;
+          }
+          throw createErr;
+        }
+      }
 
       // Status History
       await prisma.complaintStatusHistory.create({
@@ -245,6 +258,7 @@ export class ControlledToolActions {
       const newDept = await prisma.department.findUnique({ where: { id: params.departmentId } });
       if (!newDept) return { success: false, error: 'Department not found', message: 'Lookup failed' };
 
+      const deptChanged = params.departmentId !== complaint.department_id;
       const updated = await prisma.complaint.update({
         where: { id: complaint.id },
         data: {
@@ -254,7 +268,7 @@ export class ControlledToolActions {
         },
       });
 
-      await prisma.complaintEvent.create({
+      const deptEv = await prisma.complaintEvent.create({
         data: {
           complaint_id: complaint.id,
           event_type: 'DEPARTMENT_REASSIGNED',
@@ -263,6 +277,16 @@ export class ControlledToolActions {
           description: `Rerouted from ${complaint.department.name} to ${newDept.name}. Remarks: ${params.remarks || 'None'}`,
         },
       });
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: 'TRIAGED',
+        historyId: deptEv.id,
+        departmentChanged: deptChanged,
+        targetDepartmentId: newDept.id,
+        targetDepartmentName: newDept.name,
+      }).catch(() => {});
 
       return { success: true, message: `Rerouted to ${newDept.name}`, data: updated };
     } catch (e: any) {
@@ -284,6 +308,7 @@ export class ControlledToolActions {
 
       const complaint = await prisma.complaint.findFirst({
         where: { OR: [{ id: params.complaintId }, { complaint_id: params.complaintId }] },
+        include: { department: { select: { id: true, name: true } } },
       });
       if (!complaint) return { success: false, error: 'Complaint not found', message: 'Lookup failed' };
 
@@ -292,6 +317,12 @@ export class ControlledToolActions {
         include: { user: true },
       });
       if (!officer) return { success: false, error: 'Officer not found', message: 'Lookup failed' };
+
+      const priorAssignCount =
+        complaint.assigned_officer_id === null
+          ? await prisma.complaintAssignment.count({ where: { complaint_id: complaint.id } })
+          : 1;
+      const isFirstAssignment = complaint.assigned_officer_id === null && priorAssignCount === 0;
 
       // Transition to ASSIGNED if currently initial/triage
       const nextStatus = ['DRAFT', 'REGISTERED', 'TRIAGED', 'HUMAN_REVIEW_REQUIRED'].includes(complaint.status)
@@ -306,7 +337,7 @@ export class ControlledToolActions {
         },
       });
 
-      await prisma.complaintAssignment.create({
+      const assignRec = await prisma.complaintAssignment.create({
         data: {
           complaint_id: complaint.id,
           assigned_to_user_id: officer.user_id,
@@ -316,8 +347,9 @@ export class ControlledToolActions {
         },
       });
 
+      let assignHistId: string | null = null;
       if (nextStatus !== complaint.status) {
-        await prisma.complaintStatusHistory.create({
+        const assignHist = await prisma.complaintStatusHistory.create({
           data: {
             complaint_id: complaint.id,
             from_status: complaint.status,
@@ -326,6 +358,7 @@ export class ControlledToolActions {
             remarks: `Allocated to ${officer.designation} (${officer.user.name})`,
           },
         });
+        assignHistId = assignHist.id;
       }
 
       await prisma.complaintEvent.create({
@@ -345,6 +378,17 @@ export class ControlledToolActions {
         complaintToken: complaint.complaint_id,
         event: 'COMPLAINT_ASSIGNED',
       });
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: nextStatus,
+        historyId: assignHistId || assignRec.id,
+        departmentChanged: false,
+        firstAssignment: isFirstAssignment,
+        targetDepartmentId: complaint.department_id,
+        targetDepartmentName: complaint.department?.name || null,
+      }).catch(() => {});
 
       return { success: true, message: `Assigned to ${officer.user.name}`, data: updated };
     } catch (e: any) {
@@ -407,7 +451,7 @@ export class ControlledToolActions {
         data: { status: 'WAITING_FOR_CITIZEN_INFORMATION' },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const infoHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -435,6 +479,13 @@ export class ControlledToolActions {
         event: 'MORE_INFORMATION_REQUIRED',
         customMessage: `Please provide more details on #${complaint.complaint_id}: ${params.question}`,
       });
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: 'WAITING_FOR_CITIZEN_INFORMATION',
+        historyId: infoHist.id,
+      }).catch(() => {});
 
       return { success: true, message: 'Information request sent to citizen', data: updated };
     } catch (e: any) {
@@ -531,7 +582,7 @@ export class ControlledToolActions {
         data: { status: 'ESCALATED', priority: 'CRITICAL', urgency: 'EMERGENCY' },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const escHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -559,6 +610,14 @@ export class ControlledToolActions {
         event: 'COMPLAINT_ESCALATED',
       });
 
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: 'ESCALATED',
+        historyId: escHist.id,
+        escalationEventId: escHist.id,
+      }).catch(() => {});
+
       return { success: true, message: 'Complaint escalated successfully', data: updated };
     } catch (e: any) {
       return { success: false, error: e.message, message: 'createEscalation failed' };
@@ -569,7 +628,7 @@ export class ControlledToolActions {
    * 10. createHumanReviewTask
    */
   static async createHumanReviewTask(
-    params: { complaintId: string; reviewReason: string },
+    params: { complaintId: string; reviewReason: string; skipCitizenStatusEmail?: boolean },
     context: ActionContext
   ): Promise<ActionResult> {
     try {
@@ -591,7 +650,7 @@ export class ControlledToolActions {
         data: { status: 'HUMAN_REVIEW_REQUIRED' },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const hrHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -600,6 +659,15 @@ export class ControlledToolActions {
           remarks: `Sent to Human Review: ${params.reviewReason}`,
         },
       });
+
+      if (!params.skipCitizenStatusEmail) {
+        await EmailService.notifyCitizenStatusChange({
+          complaintId: complaint.id,
+          fromStatus: complaint.status,
+          toStatus: 'HUMAN_REVIEW_REQUIRED',
+          historyId: hrHist.id,
+        }).catch(() => {});
+      }
 
       await prisma.complaintEvent.create({
         data: {
@@ -709,7 +777,7 @@ export class ControlledToolActions {
         data: { status: targetStatus },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const inspHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -718,6 +786,13 @@ export class ControlledToolActions {
           remarks: `Inspection completed. Target status: ${targetStatus}. Cost: ₹${params.estimatedCost || 0}`,
         },
       });
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: targetStatus,
+        historyId: inspHist.id,
+      }).catch(() => {});
 
       if (params.evidenceUrl) {
         await prisma.complaintEvidence.create({
@@ -785,7 +860,7 @@ export class ControlledToolActions {
         data: { status: 'CITIZEN_NOTIFIED' },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const resHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -794,6 +869,13 @@ export class ControlledToolActions {
           remarks: `Work completed: ${params.actionsTaken}`,
         },
       });
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: 'CITIZEN_NOTIFIED',
+        historyId: resHist.id,
+      }).catch(() => {});
 
       if (params.evidenceUrl) {
         await prisma.complaintEvidence.create({
@@ -887,7 +969,7 @@ export class ControlledToolActions {
         data: { status: 'CLOSED' },
       });
 
-      await prisma.complaintStatusHistory.create({
+      const closeHist = await prisma.complaintStatusHistory.create({
         data: {
           complaint_id: complaint.id,
           from_status: complaint.status,
@@ -896,6 +978,13 @@ export class ControlledToolActions {
           remarks: params.remarks || `Closed with audit approval by ${context.actorRole}`,
         },
       });
+
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: 'CLOSED',
+        historyId: closeHist.id,
+      }).catch(() => {});
 
       await prisma.complaintEvent.create({
         data: {

@@ -6,6 +6,7 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { EmailService } from '@/lib/services/email-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,12 +113,19 @@ export async function GET(req: NextRequest) {
           ok: true,
           label: `${dept.name} (${dept.code})`,
           email: dept.officer_email,
+          verifiedAt: now,
         };
       });
 
       if (!outcome.ok) {
         return fail(outcome.status || 400, outcome.error || 'Verification failed.');
       }
+
+      await EmailService.notifyVerifiedContactBacklog({
+        targetType: 'department',
+        targetId,
+        verifiedAt: outcome.verifiedAt || now,
+      }).catch(() => {});
 
       if (wantsJson) {
         return NextResponse.json({
@@ -183,12 +191,19 @@ export async function GET(req: NextRequest) {
         ok: true,
         label: off.user?.name || off.designation,
         email: off.configured_email,
+        verifiedAt: now,
       };
     });
 
     if (!outcome.ok) {
       return fail(outcome.status || 400, outcome.error || 'Verification failed.');
     }
+
+    await EmailService.notifyVerifiedContactBacklog({
+      targetType: 'officer',
+      targetId,
+      verifiedAt: outcome.verifiedAt || now,
+    }).catch(() => {});
 
     if (wantsJson) {
       return NextResponse.json({
