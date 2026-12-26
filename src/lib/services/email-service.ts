@@ -156,14 +156,14 @@ function normalizeSmtpPassword(host: string, rawPass: string): string {
 }
 
 function resolveSmtpFromAddress(host: string, rawFrom: string, smtpUser: string): string {
-  const trimmedFrom = (rawFrom || '').trim();
-  const trimmedUser = (smtpUser || '').trim();
+  const unquoted = (rawFrom || '').trim().replace(/^["']+|["']+$/g, '').trim();
+  const trimmedUser = (smtpUser || '').trim().replace(/^["']+|["']+$/g, '').trim();
   const h = (host || '').trim().toLowerCase();
   const isGmail = h === 'smtp.gmail.com' || h === 'smtp.googlemail.com';
-  if (isGmail && trimmedUser && (!trimmedFrom || trimmedFrom.toLowerCase().includes('resend.dev'))) {
+  if (isGmail && trimmedUser && (!unquoted || unquoted.toLowerCase().includes('resend.dev'))) {
     return `JanSahayak AI <${trimmedUser}>`;
   }
-  return (trimmedFrom || trimmedUser || 'JanSahayak AI <noreply@localhost>').trim();
+  return (unquoted || trimmedUser || 'JanSahayak AI <noreply@localhost>').trim();
 }
 
 export function getEmailProviderStatus(): EmailProviderStatus {
