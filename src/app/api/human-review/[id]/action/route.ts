@@ -5,20 +5,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ControlledToolActions } from '@/lib/services/tool-actions';
 import { EmailService } from '@/lib/services/email-service';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
+import { requireMutableStaff } from '@/lib/server-auth';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
-    const sessionUser = getAuthenticatedUser(req);
-    if (!sessionUser || sessionUser.role === 'CITIZEN') {
-      return NextResponse.json(
-        { error: 'Unauthorized: Only municipal staff can execute Human Review decisions.' },
-        { status: sessionUser ? 403 : 401 }
-      );
-    }
+    const auth = requireMutableStaff(req);
+    if ('response' in auth) return auth.response;
+    const sessionUser = auth.user;
 
     const { id } = params;
     const body = await req.json();
@@ -50,6 +47,15 @@ export async function POST(
 
     if (!complaint) {
       return NextResponse.json({ error: 'Review task not found' }, { status: 404 });
+    }
+    if (
+      SecurityGuard.isSensitiveComplaintRecord(complaint) &&
+      !SecurityGuard.canAccessSensitiveDetails(sessionUser, true)
+    ) {
+      return NextResponse.json(
+        { error: 'Forbidden: Sensitive Human Review actions require Supervisor, Senior Officer, or Admin.' },
+        { status: 403 }
+      );
     }
     const context = {
       actorId: sessionUser.id,

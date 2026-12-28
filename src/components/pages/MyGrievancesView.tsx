@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { FilePlus2, Inbox, RefreshCw, Search } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
+import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
@@ -25,9 +26,11 @@ export default function MyGrievancesView() {
   const [q, setQ] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErr('');
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErr('');
+    }
     try {
       const data = await apiGet<Grievance[]>(
         'grievances',
@@ -35,15 +38,21 @@ export default function MyGrievancesView() {
       );
       setRows(data);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : t('error'));
+      if (!silent) {
+        setErr(e instanceof Error ? e.message : t('error'));
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [user, t]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
+
+  useSmartAutoRefresh(() => load(true));
 
   const counts = useMemo(
     () => ({
@@ -81,7 +90,7 @@ export default function MyGrievancesView() {
             <p className="text-sm text-muted mt-1">Every case you have filed, with its live stage and SLA clock.</p>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" onClick={load} loading={loading}>
+            <Button variant="outline" onClick={() => load(false)} loading={loading}>
               <RefreshCw className="w-4 h-4" />
             </Button>
             <Link href="/new">
@@ -111,7 +120,7 @@ export default function MyGrievancesView() {
           </div>
         </Card>
 
-        {err && <ErrorNote message={err} onRetry={load} retryLabel={t('retry')} />}
+        {err && <ErrorNote message={err} onRetry={() => load(false)} retryLabel={t('retry')} />}
 
         {loading ? (
           <SkeletonRows n={5} />

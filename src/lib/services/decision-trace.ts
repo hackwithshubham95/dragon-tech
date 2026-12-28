@@ -4,7 +4,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
-import { readRuntimeGovernanceConfig } from './policy-service';
+import { readRuntimeGovernanceStoreAsync } from '@/lib/portal-store';
 import type { AutoResolveVerdict } from './auto-resolve';
 
 export interface ExplainabilityRetrievedCase {
@@ -383,7 +383,7 @@ export class DecisionTraceService {
     }
 
     // Parse T10 Explainability Metadata (from T3 AI_SYSTEM AuditLog, RAG event & T7 Auto-Resolve Verdict)
-    const runtimeGov = readRuntimeGovernanceConfig();
+    const runtimeGov = await readRuntimeGovernanceStoreAsync();
     const parseJsonSafe = (raw?: string | null): any => {
       if (!raw) return null;
       try {

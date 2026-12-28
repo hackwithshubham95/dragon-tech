@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -19,6 +19,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
+import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 import { useMeta } from '@/context/MetaContext';
 import { useGov } from '@/context/GovContext';
 import { useI18n } from '@/lib/i18n';
@@ -40,6 +41,7 @@ import {
   cx,
 } from '@/components/gov-ui';
 import AdminShell from '@/components/AdminShell';
+import { AccessGate } from './shared';
 
 interface DeptRow {
   department_id: string;
@@ -96,19 +98,34 @@ export default function CommandCenterView() {
   const [pin, setPin] = useState<string | null>(null);
   const [mapDept, setMapDept] = useState<string>('all');
 
-  const load = () => {
-    setLoading(true);
-    setErr('');
-    Promise.all([apiGet<Analytics>('analytics'), apiGet<Grievance[]>('grievances', { limit: 400 })])
-      .then(([an, g]) => {
-        setA(an);
-        setCases(g);
-      })
-      .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load command data'))
-      .finally(() => setLoading(false));
-  };
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErr('');
+    }
+    try {
+      const [an, g] = await Promise.all([
+        apiGet<Analytics>('analytics'),
+        apiGet<Grievance[]>('grievances', { limit: 400 }),
+      ]);
+      setA(an);
+      setCases(g);
+    } catch (e) {
+      if (!silent) {
+        setErr(e instanceof Error ? e.message : 'Failed to load command data');
+      }
+    } finally {
+      if (!silent) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
-  useEffect(load, []);
+  useEffect(() => {
+    load(false);
+  }, [load]);
+
+  useSmartAutoRefresh(() => load(true));
 
   const emergencies = useMemo(() => cases.filter(isEmergency), [cases]);
 
@@ -162,6 +179,7 @@ export default function CommandCenterView() {
 
   return (
     <AdminShell>
+      <AccessGate module="command">
       {loading ? (
         <GLoading rows={6} />
       ) : (
@@ -172,7 +190,7 @@ export default function CommandCenterView() {
             icon={<Crosshair className="w-5 h-5" />}
             right={
               <>
-                <GButton variant="outline" onClick={load}>
+                <GButton variant="outline" onClick={() => load(false)}>
                   <RefreshCw className="w-3.5 h-3.5" /> Refresh
                 </GButton>
                 <Link href="/admin/grid">
@@ -184,7 +202,7 @@ export default function CommandCenterView() {
             }
           />
 
-          {err && <GError message={err} onRetry={load} />}
+          {err && <GError message={err} onRetry={() => load(false)} />}
 
           <div className="rounded-xl border border-red-200 bg-red-50 overflow-hidden">
             <div className="flex items-stretch">
@@ -461,6 +479,7 @@ export default function CommandCenterView() {
           </div>
         </div>
       )}
+      </AccessGate>
     </AdminShell>
   );
 }

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AdminShell from '@/components/AdminShell';
+import { AccessGate } from '@/components/pages/admin/shared';
 import {
   ShieldAlert,
   Database,
@@ -213,6 +214,7 @@ export default function AgentsWorkbenchPage() {
 
   return (
     <AdminShell>
+      <AccessGate module="trace">
       <div className="bg-slate-950 text-slate-100 rounded-2xl overflow-hidden pb-12 border border-slate-800">
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-slate-950 border-b border-indigo-900/50 pt-8 pb-8 px-4 sm:px-6">
@@ -935,6 +937,7 @@ export default function AgentsWorkbenchPage() {
         )}
       </div>
       </div>
+      </AccessGate>
     </AdminShell>
   );
 }

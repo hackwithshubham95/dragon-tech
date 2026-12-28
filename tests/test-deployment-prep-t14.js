@@ -138,14 +138,20 @@ async function run() {
       'Authenticated staff POST /api/sla-risks preserves MANUAL role-based execution'
     );
 
-    // 8. Verify docs/DEPLOYMENT.md and untouched SQLite default & gov-store
+    // 8. Verify docs/DEPLOYMENT.md and approved PostgreSQL + preserved SQLite schemas
     const depDoc = fs.readFileSync(path.join(ROOT_DIR, 'docs/DEPLOYMENT.md'), 'utf8');
     const schemaSrc = fs.readFileSync(path.join(ROOT_DIR, 'prisma/schema.prisma'), 'utf8');
+    const sqliteSchemaSrc = fs.readFileSync(path.join(ROOT_DIR, 'prisma/schema.sqlite.prisma'), 'utf8');
     assert(
       depDoc.includes('NOT IMPLEMENTED') && depDoc.includes('CRON_SECRET') && depDoc.includes('DEMO_MODE'),
       'docs/DEPLOYMENT.md documents CRON_SECRET, env vars, and unapproved NOT IMPLEMENTED storage/DB items'
     );
-    assert(schemaSrc.includes('provider = "sqlite"'), 'prisma/schema.prisma remains on SQLite without unapproved migration');
+    assert(
+      /provider\s*=\s*"postgresql"/.test(schemaSrc) &&
+        schemaSrc.includes('directUrl') &&
+        /provider\s*=\s*"sqlite"/.test(sqliteSchemaSrc),
+      'prisma/schema.prisma uses approved PostgreSQL with directUrl and schema.sqlite.prisma preserves SQLite schema for tests'
+    );
 
     console.log(`\n📊 T14 Results: ${passed} Passed, ${failed} Failed`);
     process.exitCode = failed > 0 ? 1 : 0;

@@ -1,4 +1,5 @@
 import { readGovStore } from './gov-store';
+import { isPostgresProvider } from './prisma';
 import {
   computeDeterministicSentiment,
   computeOfficerPriorityScore,
@@ -126,7 +127,7 @@ export function mapDesignationToRole(designation?: string | null): string {
     case 'executive':
       return 'ADMIN';
     case 'auditor':
-      return 'ADMIN';
+      return 'AUDITOR';
     default:
       return 'CITIZEN';
   }
@@ -253,7 +254,7 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     closed_at: c.status === 'CLOSED' ? new Date(c.updated_at).toISOString() : null,
     photo_url: latestEvidence?.file_url || latestInspection?.photo_url || null,
     is_public: !c.sensitive_flag,
-    upvotes: (upvotesMap ? upvotesMap[c.id] : readGovStore().upvotes[c.id]) || 0,
+    upvotes: (upvotesMap ? upvotesMap[c.id] : isPostgresProvider() ? 0 : readGovStore().upvotes[c.id]) || 0,
     estimated_cost: latestInspection?.estimated_cost ?? latestApproval?.estimated_cost ?? null,
     approval_status: approvalStatus,
     confidence_score: c.confidence_score ?? null,

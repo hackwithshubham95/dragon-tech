@@ -404,6 +404,10 @@ export function getAvailableNextStates(currentStatus: string, role: string): Com
     return allAllowed;
   }
 
+  if (role === 'AUDITOR') {
+    return [];
+  }
+
   return allAllowed;
 }
 

@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Award, BarChart3, Building2, CheckCircle2, Gauge, Landmark, Smile, Timer } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
+import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 import { useI18n } from '@/lib/i18n';
 import { Card, Progress, SkeletonRows, Stat, Tabs, cx } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
@@ -45,20 +46,31 @@ export default function TransparencyView() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>('wards');
 
-  useEffect(() => {
-    let active = true;
-    Promise.all([apiGet<Analytics>('analytics'), apiGet<Grievance[]>('grievances', { is_public: 'true', limit: 40 })])
-      .then(([an, g]) => {
-        if (!active) return;
-        setA(an);
-        setCases(g);
-      })
-      .catch(() => undefined)
-      .finally(() => active && setLoading(false));
-    return () => {
-      active = false;
-    };
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
+    try {
+      const [an, g] = await Promise.all([
+        apiGet<Analytics>('analytics'),
+        apiGet<Grievance[]>('grievances', { is_public: 'true', limit: 40 }),
+      ]);
+      setA(an);
+      setCases(g);
+    } catch {
+      // Keep existing snapshot visible on transient error
+    } finally {
+      if (!silent) {
+        setLoading(false);
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    load(false);
+  }, [load]);
+
+  useSmartAutoRefresh(() => load(true));
 
   const wardsSorted = useMemo(() => [...(a?.byWard || [])].sort((x, y) => y.rate - x.rate), [a]);
   const cats = useMemo(() => {

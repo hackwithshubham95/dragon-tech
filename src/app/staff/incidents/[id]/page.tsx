@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import AdminShell from '@/components/AdminShell';
+import { AccessGate } from '@/components/pages/admin/shared';
 import ComplaintStatusBadge from '@/components/ComplaintStatusBadge';
 import {
   ArrowLeft,
@@ -46,24 +48,32 @@ export default function RootIncidentDetailPage() {
 
   if (loading) {
     return (
-      <div className="max-w-6xl mx-auto px-4 py-16 text-center">
-        <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-indigo-500 border-t-transparent" />
-        <p className="text-xs text-slate-500 mt-2">Loading Root Incident cluster...</p>
-      </div>
+      <AdminShell>
+        <AccessGate module="agents_hub">
+          <div className="max-w-6xl mx-auto px-4 py-16 text-center">
+            <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-indigo-500 border-t-transparent" />
+            <p className="text-xs text-slate-500 mt-2">Loading Root Incident cluster...</p>
+          </div>
+        </AccessGate>
+      </AdminShell>
     );
   }
 
   if (error || !incident) {
     return (
-      <div className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
-        <p className="text-sm font-bold text-red-600">{error || 'Root incident not found'}</p>
-        <Link
-          href="/staff/agentic-tools"
-          className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:underline"
-        >
-          <ArrowLeft className="w-4 h-4" /> Back to Agentic Console
-        </Link>
-      </div>
+      <AdminShell>
+        <AccessGate module="agents_hub">
+          <div className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
+            <p className="text-sm font-bold text-red-600">{error || 'Root incident not found'}</p>
+            <Link
+              href="/staff/agentic-tools"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:underline"
+            >
+              <ArrowLeft className="w-4 h-4" /> Back to Agentic Console
+            </Link>
+          </div>
+        </AccessGate>
+      </AdminShell>
     );
   }
 
@@ -72,6 +82,8 @@ export default function RootIncidentDetailPage() {
   const latestReport = complaints[complaints.length - 1]?.created_at;
 
   return (
+    <AdminShell>
+      <AccessGate module="agents_hub">
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <Link
@@ -231,5 +243,7 @@ export default function RootIncidentDetailPage() {
         </div>
       )}
     </div>
+      </AccessGate>
+    </AdminShell>
   );
 }

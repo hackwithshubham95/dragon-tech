@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { getAuthenticatedUser, isReadOnlyStaffRole } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 
@@ -31,6 +31,13 @@ export async function POST(
     }
 
     const user = (await prisma.user.findUnique({ where: { id: sessionUser.id } })) || sessionUser;
+
+    if (isReadOnlyStaffRole(user.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${user.role}' is read-only and cannot close complaints.` },
+        { status: 403 }
+      );
+    }
 
     // Citizens may only confirm closure on their own non-sensitive CITIZEN_NOTIFIED grievance
     if (user.role === 'CITIZEN' && (complaint.citizen_id !== user.id || complaint.status !== 'CITIZEN_NOTIFIED')) {

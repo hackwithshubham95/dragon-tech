@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { readGovStore } from '@/lib/gov-store';
+import { listPortalAnnouncements } from '@/lib/portal-store';
 import { mapRoleToDesignation } from '@/lib/roles';
 import { getAuthenticatedUser, isStaffRole } from '@/lib/server-auth';
 
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     const countByOfficer = new Map(activeCounts.map((c) => [c.assigned_officer_id, c._count._all]));
-    const store = readGovStore();
+    const announcements = await listPortalAnnouncements();
 
     const wards = zones.map((z, idx) => ({
       id: z.id,
@@ -85,7 +85,7 @@ export async function GET(req: NextRequest) {
       wards,
       departments: mappedDepts,
       staff,
-      announcements: store.announcements,
+      announcements,
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });

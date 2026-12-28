@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DecisionTraceService } from '@/lib/services/decision-trace';
+import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser, isStaffRole } from '@/lib/server-auth';
 
 export async function GET(
@@ -18,7 +19,7 @@ export async function GET(
 
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id }, { complaint_id: id }] },
-      select: { id: true, citizen_id: true, sensitive_flag: true },
+      select: { id: true, citizen_id: true, sensitive_flag: true, identity_protection_flag: true },
     });
 
     if (!complaint) {
@@ -27,21 +28,23 @@ export async function GET(
 
     const sessionUser = getAuthenticatedUser(req);
     const staffAuthorized = isStaffRole(sessionUser?.role);
+    const isOwner = Boolean(sessionUser && complaint.citizen_id === sessionUser.id);
+    const canViewSensitive = Boolean(
+      sessionUser && (isOwner || SecurityGuard.canAccessSensitiveDetails(sessionUser, true))
+    );
 
-    // Protect sensitive/vigilance traces from unauthorized viewers
-    if (complaint.sensitive_flag && !staffAuthorized) {
+    // Protect sensitive/vigilance/identity-hiding traces from anonymous, non-owner citizens, and junior/read-only staff
+    if (SecurityGuard.isSensitiveComplaintRecord(complaint) && !canViewSensitive) {
       if (!sessionUser) {
         return NextResponse.json(
           { error: 'Authentication required to inspect sensitive grievance trace.' },
           { status: 401 }
         );
       }
-      if (complaint.citizen_id !== sessionUser.id) {
-        return NextResponse.json(
-          { error: 'Forbidden: Sensitive case trace restricted to complainant or authorised staff.' },
-          { status: 403 }
-        );
-      }
+      return NextResponse.json(
+        { error: 'Forbidden: Sensitive case trace restricted to complainant, Supervisor, Senior Officer, or Admin.' },
+        { status: 403 }
+      );
     }
 
     // Clamp to PUBLIC_MASKED for any caller who is not authorised municipal staff

@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { requireStaff } from '@/lib/server-auth';
+import { requireMutableStaff, requireStaff } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
 
 function computeHash(prev: string, payload: string): string {
   return crypto.createHash('sha256').update(`${prev}|${payload}`).digest('hex');
@@ -29,6 +30,18 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
+    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
+    const sensitiveIds = canViewSensitive
+      ? new Set<string>()
+      : new Set(
+          (
+            await prisma.complaint.findMany({
+              where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
+              select: { id: true, complaint_id: true },
+            })
+          ).flatMap((c) => [c.id, c.complaint_id])
+        );
+
     let prevHash = '0000000000000000000000000000000000000000000000000000000000000000';
     const chained = logs.map((l, idx) => {
       let parsed: any = {};
@@ -40,7 +53,16 @@ export async function GET(req: NextRequest) {
       const isAiSystem = l.actor_type === 'AI_SYSTEM' || parsed.actor === 'AI_SYSTEM';
       const actorName = isAiSystem ? 'AI_SYSTEM' : (parsed.actor_name || l.user?.name || 'Municipal System');
       const actorRole = isAiSystem ? (l.agent_name || parsed.agent || 'AI_SYSTEM') : (parsed.actor_role || l.user?.role || 'ADMIN');
-      const details = l.reasoning || parsed.reasoning || parsed.details || parsed.reason || l.new_values || l.action;
+      const isSensitiveEntry =
+        !canViewSensitive &&
+        (sensitiveIds.has(String(l.complaint_id || '')) ||
+          sensitiveIds.has(String(l.entity_id || '')) ||
+          sensitiveIds.has(String(parsed.complaint_id || '')) ||
+          Boolean(parsed.sensitive));
+      const rawDetails = l.reasoning || parsed.reasoning || parsed.details || parsed.reason || l.new_values || l.action;
+      const rawReasoning = l.reasoning || parsed.reasoning || null;
+      const details = isSensitiveEntry ? '[REDACTED — Sensitive Case]' : String(rawDetails);
+      const reasoning = isSensitiveEntry ? '[REDACTED — Sensitive Case]' : rawReasoning;
       const hash = computeHash(prevHash, `${l.id}:${l.action}:${l.entity_id}:${l.created_at.toISOString()}`);
       const row = {
         id: idx + 1,
@@ -53,9 +75,9 @@ export async function GET(req: NextRequest) {
         agent_name: l.agent_name || parsed.agent || null,
         model_name: l.model_name || parsed.model || null,
         confidence: l.confidence ?? parsed.confidence ?? null,
-        reasoning: l.reasoning || parsed.reasoning || null,
+        reasoning,
         complaint_id: l.complaint_id || parsed.complaint_id || null,
-        details: String(details),
+        details,
         ip_hint: isAiSystem ? 'AI_SYSTEM Runtime' : (l.ip_address || '10.24.0.14 (ULB Intranet)'),
         prev_hash: prevHash,
         hash,
@@ -73,7 +95,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = requireStaff(req);
+    const auth = requireMutableStaff(req);
     if ('response' in auth) return auth.response;
 
     const b = await req.json();

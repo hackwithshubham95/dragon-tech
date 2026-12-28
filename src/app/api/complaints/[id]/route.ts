@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
-import { getAuthenticatedUser, isStaffRole, requireStaff } from '@/lib/server-auth';
+import { getAuthenticatedUser, requireMutableStaff } from '@/lib/server-auth';
 
 export async function GET(
   req: NextRequest,
@@ -18,11 +18,20 @@ export async function GET(
         citizen: {
           select: { id: true, name: true, phone: true, email: true },
         },
-        department: true,
+        department: {
+          select: { id: true, name: true, code: true, description: true, is_active: true },
+        },
         zone: true,
         assigned_officer: {
-          include: {
-            user: { select: { id: true, name: true, phone: true, email: true } },
+          select: {
+            id: true,
+            user_id: true,
+            department_id: true,
+            designation: true,
+            employee_id: true,
+            badge_no: true,
+            is_available: true,
+            user: { select: { id: true, name: true } },
           },
         },
         events: {
@@ -91,7 +100,10 @@ export async function GET(
       }
     }
 
-    if (complaint.sensitive_flag && !['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(userRole || '')) {
+    if (
+      SecurityGuard.isSensitiveComplaintRecord(complaint) &&
+      !SecurityGuard.canAccessSensitiveDetails({ role: userRole || '' }, true)
+    ) {
       if (userRole === 'CITIZEN' && userId === complaint.citizen_id) {
         // Complainant can see their own status, but internal panchnama details remain protected
       } else {
@@ -136,7 +148,7 @@ export async function PATCH(
   { params }: { params: { id: string } }
 ) {
   try {
-    const auth = requireStaff(req);
+    const auth = requireMutableStaff(req);
     if ('response' in auth) return auth.response;
 
     const { id } = params;
@@ -150,10 +162,6 @@ export async function PATCH(
       identity_protection_flag,
       notes,
     } = body;
-
-    if (!isStaffRole(auth.user.role)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-    }
 
     const existing = await prisma.complaint.findFirst({
       where: { OR: [{ id }, { complaint_id: id }] },

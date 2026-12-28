@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import AdminShell from '@/components/AdminShell';
+import { AccessGate } from '@/components/pages/admin/shared';
 import {
   ArrowUpRight,
   BrainCircuit,
@@ -296,6 +297,7 @@ export default function AgentsHubPage() {
 
   return (
     <AdminShell>
+      <AccessGate module="agents_hub">
       <div className="space-y-6">
         {/* Header & Datasheet Summary */}
         <div className="rounded-2xl bg-slate-950 text-white p-6 border border-slate-800 shadow-lg">
@@ -910,6 +912,7 @@ export default function AgentsHubPage() {
           </section>
         )}
       </div>
+      </AccessGate>
     </AdminShell>
   );
 }

@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { RagCaseMemoryService } from '@/lib/services/rag-service';
+import { SecurityGuard } from '@/lib/security';
 import { requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
     }
 
     const includeRelations = {
-      department: true,
+      department: { select: { id: true, name: true, code: true, description: true, is_active: true } },
       zone: true,
       citizen: { select: { id: true, name: true, phone: true, email: true } },
       events: { take: 5, orderBy: { created_at: 'desc' as const } },
@@ -88,9 +89,25 @@ export async function GET(req: NextRequest) {
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
 
+    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
+
     // Augment with RAG historical cases for quick reviewer decision support
     const augmentedReviews = await Promise.all(
       combined.map(async (r) => {
+        if (SecurityGuard.isSensitiveComplaintRecord(r.complaint) && !canViewSensitive) {
+          return {
+            ...r,
+            review_reason: 'Restricted sensitive case — Supervisor, Senior Officer, or Admin review required.',
+            findings: null,
+            recommendation: null,
+            reviewer: null,
+            complaint: SecurityGuard.redactSensitivePrismaComplaint(r.complaint),
+            ai_extracted: null,
+            historical_precedents: [],
+            sensitive_redacted: true,
+          };
+        }
+
         let historicalPrecedents: any[] = [];
         try {
           historicalPrecedents = await RagCaseMemoryService.searchSimilarCases({

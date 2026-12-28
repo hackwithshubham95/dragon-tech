@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requirePermission, requireStaff } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
 
 export async function GET(req: NextRequest) {
   try {
@@ -8,6 +9,21 @@ export async function GET(req: NextRequest) {
     if ('response' in auth) return auth.response;
     const { searchParams } = new URL(req.url);
     const grievanceId = searchParams.get('grievance_id');
+
+    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
+
+    if (grievanceId && !canViewSensitive) {
+      const target = await prisma.complaint.findFirst({
+        where: { OR: [{ id: grievanceId }, { complaint_id: grievanceId }] },
+        select: { sensitive_flag: true, identity_protection_flag: true },
+      });
+      if (SecurityGuard.isSensitiveComplaintRecord(target)) {
+        return NextResponse.json(
+          { error: 'Forbidden: Sensitive approval records are restricted to Supervisor, Senior Officer, or Admin.' },
+          { status: 403 }
+        );
+      }
+    }
 
     const where: any = {};
     if (grievanceId) where.complaint_id = grievanceId;
@@ -18,6 +34,8 @@ export async function GET(req: NextRequest) {
         approver: { select: { name: true, role: true } },
         complaint: {
           select: {
+            sensitive_flag: true,
+            identity_protection_flag: true,
             inspection_reports: { orderBy: { created_at: 'desc' }, take: 1, select: { estimated_cost: true } },
           },
         },
@@ -25,7 +43,11 @@ export async function GET(req: NextRequest) {
       orderBy: { created_at: 'desc' },
     });
 
-    const mapped = approvals.map((a) => {
+    const visibleApprovals = canViewSensitive
+      ? approvals
+      : approvals.filter((a) => !SecurityGuard.isSensitiveComplaintRecord(a.complaint));
+
+    const mapped = visibleApprovals.map((a) => {
       const estCost = a.complaint?.inspection_reports?.[0]?.estimated_cost ?? 0;
       return {
         id: a.id,

@@ -4,7 +4,7 @@ export interface UserSession {
   id: string;
   name: string;
   email: string;
-  role: 'CITIZEN' | 'CFC_CLERK' | 'GRIEVANCE_DESK_OPERATOR' | 'DEPARTMENT_SUPERVISOR' | 'FIELD_OFFICER' | 'SENIOR_OFFICER' | 'ADMIN';
+  role: 'CITIZEN' | 'CFC_CLERK' | 'GRIEVANCE_DESK_OPERATOR' | 'DEPARTMENT_SUPERVISOR' | 'FIELD_OFFICER' | 'SENIOR_OFFICER' | 'ADMIN' | 'AUDITOR';
   phone?: string | null;
   department_id?: string | null;
 }
@@ -96,6 +96,11 @@ export const ROLE_LABELS: Record<string, { en: string; mr: string; desc: string 
     en: 'System Administrator',
     mr: 'प्रणाली प्रशासक',
     desc: 'Department, category, role, SLA rule, and system configuration management',
+  },
+  AUDITOR: {
+    en: 'Auditor (Read-Only)',
+    mr: 'लेखापरीक्षक (केवळ वाचन)',
+    desc: 'Read-only audit trail, charter, AI governance, and RTI compliance inspection',
   },
 };
 

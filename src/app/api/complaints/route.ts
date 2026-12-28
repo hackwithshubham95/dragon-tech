@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, containsInsensitive } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
-import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { getAuthenticatedUser, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { EmailService } from '@/lib/services/email-service';
 import {
   resolveValidCitizenId,
@@ -78,11 +78,11 @@ export async function GET(req: NextRequest) {
 
     if (search) {
       where.OR = [
-        { complaint_id: { contains: search } },
-        { original_text: { contains: search } },
-        { description: { contains: search } },
-        { location: { contains: search } },
-        { category: { contains: search } },
+        { complaint_id: containsInsensitive(search) },
+        { original_text: containsInsensitive(search) },
+        { description: containsInsensitive(search) },
+        { location: containsInsensitive(search) },
+        { category: containsInsensitive(search) },
       ];
     }
 
@@ -93,8 +93,15 @@ export async function GET(req: NextRequest) {
         zone: { select: { id: true, name: true, zone_code: true } },
         citizen: { select: { id: true, name: true, phone: true, email: true } },
         assigned_officer: {
-          include: {
-            user: { select: { id: true, name: true, phone: true } },
+          select: {
+            id: true,
+            user_id: true,
+            department_id: true,
+            designation: true,
+            employee_id: true,
+            badge_no: true,
+            is_available: true,
+            user: { select: { id: true, name: true } },
           },
         },
       },
@@ -102,6 +109,9 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
+    const canViewSensitive = Boolean(
+      sessionUser && SecurityGuard.canAccessSensitiveDetails(sessionUser, true)
+    );
     const sanitizedComplaints = !sessionUser
       ? complaints.map((c) => {
           if (!c.citizen) return c;
@@ -120,7 +130,13 @@ export async function GET(req: NextRequest) {
             },
           };
         })
-      : complaints;
+      : complaints.map((c) => {
+          const isOwner = Boolean(sessionUser && c.citizen_id === sessionUser.id);
+          if (!isOwner && SecurityGuard.isSensitiveComplaintRecord(c) && !canViewSensitive) {
+            return SecurityGuard.redactSensitivePrismaComplaint(c);
+          }
+          return c;
+        });
 
     return NextResponse.json({ complaints: sanitizedComplaints, total: sanitizedComplaints.length });
   } catch (error: any) {
@@ -133,6 +149,13 @@ export async function POST(req: NextRequest) {
   try {
     const auth = requireAuth(req);
     if ('response' in auth) return auth.response;
+
+    if (isReadOnlyStaffRole(auth.user.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${auth.user.role}' is read-only and cannot create complaints.` },
+        { status: 403 }
+      );
+    }
 
     const body = await req.json();
     const {
@@ -247,7 +270,7 @@ export async function POST(req: NextRequest) {
             created_by: citizenUserId,
           },
           include: {
-            department: true,
+            department: { select: { id: true, name: true, code: true, description: true, is_active: true } },
             zone: true,
           },
         });

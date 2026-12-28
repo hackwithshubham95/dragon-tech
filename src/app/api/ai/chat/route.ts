@@ -509,10 +509,10 @@ export async function POST(req: NextRequest) {
             ],
           },
           include: {
-            department: true,
+            department: { select: { id: true, name: true, code: true } },
             status_history: { orderBy: { created_at: 'desc' }, take: 3 },
             assignments: {
-              include: { assigned_to: true },
+              include: { assigned_to: { select: { id: true, name: true, role: true } } },
               orderBy: { created_at: 'desc' },
               take: 1,
             },

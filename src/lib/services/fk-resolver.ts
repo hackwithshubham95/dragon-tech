@@ -6,7 +6,7 @@
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
 
-export type MunicipalDeptCode = 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE';
+export type MunicipalDeptCode = 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE' | 'GENERAL';
 
 const MASTER_DEPT_TO_CODE: Record<string, MunicipalDeptCode> = {
   D001: 'PWD', // Public Works Department
@@ -14,21 +14,21 @@ const MASTER_DEPT_TO_CODE: Record<string, MunicipalDeptCode> = {
   D003: 'SWM', // Sanitation & Waste Department (C008 overridden to SAN below)
   D004: 'SAN', // Public Health & Sanitation Risks
   D005: 'ELE', // Electricity Distribution / Streetlights
-  D006: 'PWD', // Revenue / Land Administration
-  D007: 'PWD', // Rural Infrastructure
-  D008: 'PWD', // Municipal Administration / Parks & Assets
-  D009: 'SWM', // Women & Child Welfare
-  D010: 'SWM', // Social Justice
-  D011: 'PWD', // Education Infrastructure
-  D012: 'PWD', // Transport / Bus Stops
-  D013: 'WTR', // Agriculture / Canal Irrigation
-  D014: 'SWM', // Animal Husbandry / Strays
-  D015: 'SWM', // Food & Civil Supplies
-  D016: 'ELE', // Public Safety Liaison
-  D017: 'SWM', // Women Support Cell (Confidential)
-  D018: 'SWM', // Child Protection Unit (Confidential)
-  D019: 'PWD', // Disaster Management / Storm Flooding
-  D020: 'SWM', // District Grievance Coordination Cell
+  D006: 'GENERAL', // Revenue / Land Administration
+  D007: 'GENERAL', // Rural Infrastructure
+  D008: 'PWD', // Municipal Administration / Parks & Assets (partial match approved)
+  D009: 'GENERAL', // Women & Child Welfare
+  D010: 'GENERAL', // Social Justice
+  D011: 'GENERAL', // Education Infrastructure
+  D012: 'PWD', // Transport / Bus Stops (partial match approved)
+  D013: 'GENERAL', // Agriculture / Canal Irrigation
+  D014: 'SWM', // Animal Husbandry / Strays (partial match approved)
+  D015: 'GENERAL', // Food & Civil Supplies
+  D016: 'GENERAL', // Public Safety Liaison
+  D017: 'GENERAL', // Women Support Cell (Confidential)
+  D018: 'GENERAL', // Child Protection Unit (Confidential)
+  D019: 'PWD', // Disaster Management / Storm Flooding (partial match approved)
+  D020: 'GENERAL', // District Grievance Coordination Cell
 };
 
 const CATEGORY_ID_DEPT_OVERRIDE: Record<string, MunicipalDeptCode> = {
@@ -71,7 +71,7 @@ export function resolveMasterDeptCodeStrict(
   if (upperId in MASTER_DEPT_TO_CODE) {
     return MASTER_DEPT_TO_CODE[upperId];
   }
-  if (['SWM', 'SAN', 'WTR', 'PWD', 'ELE'].includes(upperId)) {
+  if (['SWM', 'SAN', 'WTR', 'PWD', 'ELE', 'GENERAL'].includes(upperId)) {
     return upperId as MunicipalDeptCode;
   }
 
@@ -193,6 +193,14 @@ export async function resolveValidDepartment(
         select: { id: true, code: true, name: true },
       });
       if (mappedDept) return mappedDept;
+      // Graceful pre-cutover fallback if GENERAL is not yet seeded (e.g., existing SQLite dev/test DB)
+      if (mappedCode === 'GENERAL') {
+        const swmFallback = await prisma.department.findFirst({
+          where: { code: 'SWM' },
+          select: { id: true, code: true, name: true },
+        });
+        if (swmFallback) return swmFallback;
+      }
     }
 
     return { error: `Invalid department_id '${candidate}': referenced department does not exist.` };
@@ -207,6 +215,13 @@ export async function resolveValidDepartment(
       select: { id: true, code: true, name: true },
     });
     if (byFallback) return byFallback;
+    if (codeUpper === 'GENERAL') {
+      const swmFallback = await prisma.department.findFirst({
+        where: { code: 'SWM' },
+        select: { id: true, code: true, name: true },
+      });
+      if (swmFallback) return swmFallback;
+    }
   }
 
   const defaultDept = await prisma.department.findFirst({

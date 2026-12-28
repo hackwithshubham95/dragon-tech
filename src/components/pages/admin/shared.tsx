@@ -11,14 +11,14 @@ import { Button, Card, EmptyState, ErrorNote, SkeletonRows } from '@/components/
 
 export function AccessGate({ module, children }: { module: ModuleId; children: ReactNode }) {
   const { designation } = useAuth();
-  const effective = designation === 'citizen' ? 'admin' : designation;
-  if (!canAccess(effective, module)) {
+  if (designation === 'citizen' || !canAccess(designation, module)) {
+    const label = designation === 'citizen' ? 'Citizen' : canonicalRole(designation).label;
     return (
       <Panel>
         <GEmpty
           icon={<Lock className="w-5 h-5" />}
           title="This module is outside your role scope"
-          hint={`The ${canonicalRole(effective).label} role does not carry rights for this console. Request elevation from the Administrator.`}
+          hint={`The ${label} role does not carry rights for this console. Request elevation from the Administrator.`}
           action={
             <Link href="/admin">
               <GButton variant="outline">Back to Command Center</GButton>

@@ -5,6 +5,61 @@ import { hasPermission } from '@/lib/permissions';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 
+const SAFE_DEPARTMENT_SELECT = {
+  id: true,
+  code: true,
+  name: true,
+} as const;
+
+const SAFE_OFFICER_SELECT = {
+  id: true,
+  user_id: true,
+  department_id: true,
+  designation: true,
+  employee_id: true,
+  badge_no: true,
+  is_available: true,
+  user: {
+    select: {
+      id: true,
+      name: true,
+      role: true,
+    },
+  },
+  department: {
+    select: SAFE_DEPARTMENT_SELECT,
+  },
+} as const;
+
+const SAFE_COMPLAINT_SELECT = {
+  id: true,
+  complaint_id: true,
+  citizen_id: true,
+  category: true,
+  subcategory: true,
+  description: true,
+  location: true,
+  urgency: true,
+  priority: true,
+  status: true,
+  department_id: true,
+  zone_id: true,
+  assigned_officer_id: true,
+  sensitive_flag: true,
+  identity_protection_flag: true,
+  needs_officer: true,
+  reopen_count: true,
+  sla_deadline: true,
+  created_at: true,
+  updated_at: true,
+  department: {
+    select: SAFE_DEPARTMENT_SELECT,
+  },
+  assigned_officer: {
+    select: SAFE_OFFICER_SELECT,
+  },
+} as const;
+
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
@@ -26,34 +81,36 @@ export async function POST(
       return NextResponse.json({ error: 'officer_id is required' }, { status: 400 });
     }
 
-    const complaint = await prisma.complaint.findFirst({
-      where: { OR: [{ id }, { complaint_id: id }] },
-      include: {
-        citizen: true,
-        department: true,
-        assigned_officer: { include: { user: true } },
-      },
-    });
+    // Parallel pre-reads (1 RTT instead of 3 serial RTTs) with explicit safe selects only
+    const [complaint, officer] = await Promise.all([
+      prisma.complaint.findFirst({
+        where: { OR: [{ id }, { complaint_id: id }] },
+        select: SAFE_COMPLAINT_SELECT,
+      }),
+      prisma.officer.findUnique({
+        where: { id: String(officer_id) },
+        select: SAFE_OFFICER_SELECT,
+      }),
+    ]);
 
     if (!complaint) {
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    const officer = await prisma.officer.findUnique({
-      where: { id: officer_id },
-      include: { user: true, department: true },
-    });
-
     if (!officer) {
       return NextResponse.json({ error: 'Officer record not found' }, { status: 404 });
     }
 
-    // Determine target status
-    const previousStatus = complaint.status;
-    const newStatus = ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(previousStatus) ? 'ASSIGNED' : previousStatus;
+    const targetStatusFor = (s: string) =>
+      ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(s) ? 'ASSIGNED' : s;
 
-    // Sequential repeat: already assigned to the exact same officer in the same status
-    if (complaint.assigned_officer_id === officer.id && previousStatus === newStatus) {
+    const initialNewStatus = targetStatusFor(complaint.status);
+    // Fast-path idempotent repeat: already assigned to exact same officer, department & status
+    if (
+      complaint.assigned_officer_id === officer.id &&
+      complaint.department_id === officer.department_id &&
+      complaint.status === initialNewStatus
+    ) {
       return NextResponse.json({
         success: true,
         unchanged: true,
@@ -62,32 +119,64 @@ export async function POST(
       });
     }
 
+    // Pre-read assignment count outside interactive tx to keep tx minimal (<= 4 RTTs total)
+    const priorAssignCount = await prisma.complaintAssignment.count({
+      where: { complaint_id: complaint.id },
+    });
     const assignerId = sessionUser.id;
-    let preChangeUpdatedAt = complaint.updated_at;
-    let effectivePrevStatus = previousStatus;
-    let effectiveNewStatus = newStatus;
+    let currentSnapshot: {
+      status: string;
+      department_id: string;
+      assigned_officer_id: string | null;
+      updated_at: Date;
+    } = {
+      status: complaint.status,
+      department_id: complaint.department_id,
+      assigned_officer_id: complaint.assigned_officer_id,
+      updated_at: complaint.updated_at,
+    };
 
-    const txResult = await prisma.$transaction(async (tx) => {
-      // Optimistic concurrency guard on complaint's pre-read updated_at (retry once only if a different state won)
-      let currentSnapshot: typeof complaint | null = complaint;
-      let updatedComplaint: any = null;
+    type TxOutcome =
+      | { kind: 'NOT_FOUND' }
+      | { kind: 'UNCHANGED'; updated_at: Date; status: string; department_id: string; assigned_officer_id: string | null }
+      | { kind: 'RETRY'; next: typeof currentSnapshot }
+      | {
+          kind: 'ASSIGNED';
+          preChangeUpdatedAt: Date;
+          nextUpdatedAt: Date;
+          fromStatus: string;
+          toStatus: string;
+          fromDepartmentId: string;
+          isFirstAssignment: boolean;
+        };
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        preChangeUpdatedAt = currentSnapshot.updated_at;
-        effectivePrevStatus = currentSnapshot.status;
-        effectiveNewStatus = ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(effectivePrevStatus)
-          ? 'ASSIGNED'
-          : effectivePrevStatus;
+    let finalOutcome: TxOutcome | null = null;
 
-        if (currentSnapshot.assigned_officer_id === officer.id && effectivePrevStatus === effectiveNewStatus) {
-          const existingWithOfficer = await tx.complaint.findUnique({
-            where: { id: complaint.id },
-            include: { assigned_officer: { include: { user: true } } },
-          });
-          return { kind: 'UNCHANGED' as const, complaint: existingWithOfficer };
+    // Max 2 lean atomic transaction attempts (retry only if another concurrent write mutated to a different state)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const outcome = await prisma.$transaction(async (tx): Promise<TxOutcome> => {
+        const preChangeUpdatedAt = currentSnapshot.updated_at;
+        const effectivePrevStatus = currentSnapshot.status;
+        const effectivePrevDeptId = currentSnapshot.department_id;
+        const effectiveNewStatus = targetStatusFor(effectivePrevStatus);
+
+        if (
+          currentSnapshot.assigned_officer_id === officer.id &&
+          effectivePrevDeptId === officer.department_id &&
+          effectivePrevStatus === effectiveNewStatus
+        ) {
+          return {
+            kind: 'UNCHANGED',
+            updated_at: preChangeUpdatedAt,
+            status: effectivePrevStatus,
+            department_id: effectivePrevDeptId,
+            assigned_officer_id: currentSnapshot.assigned_officer_id,
+          };
         }
 
         const nextUpdatedAt = new Date(Math.max(Date.now(), preChangeUpdatedAt.getTime() + 1));
+
+        // Atomic conditional write keeping complaint.department_id consistent with officer.department_id
         const guard = await tx.complaint.updateMany({
           where: {
             id: complaint.id,
@@ -95,136 +184,175 @@ export async function POST(
           },
           data: {
             assigned_officer_id: officer.id,
+            department_id: officer.department_id,
             status: effectiveNewStatus,
             updated_at: nextUpdatedAt,
           },
         });
 
-        if (guard.count === 1) {
-          updatedComplaint = await tx.complaint.findUnique({
+        if (guard.count === 0) {
+          // Lost optimistic race: read minimal 4 scalar columns only (no heavy joins inside tx)
+          const latest = await tx.complaint.findUnique({
             where: { id: complaint.id },
-            include: { assigned_officer: { include: { user: true } } },
+            select: {
+              status: true,
+              department_id: true,
+              assigned_officer_id: true,
+              updated_at: true,
+            },
           });
-          break;
+          if (!latest) return { kind: 'NOT_FOUND' };
+          const latestTargetStatus = targetStatusFor(latest.status);
+          if (
+            latest.assigned_officer_id === officer.id &&
+            latest.department_id === officer.department_id &&
+            latest.status === latestTargetStatus
+          ) {
+            return {
+              kind: 'UNCHANGED',
+              updated_at: latest.updated_at,
+              status: latest.status,
+              department_id: latest.department_id,
+              assigned_officer_id: latest.assigned_officer_id,
+            };
+          }
+          return { kind: 'RETRY', next: latest };
         }
 
-        // Lost optimistic race: inspect latest committed row inside transaction
-        currentSnapshot = await tx.complaint.findUnique({
-          where: { id: complaint.id },
-          include: {
-            citizen: true,
-            department: true,
-            assigned_officer: { include: { user: true } },
-          },
-        });
-        if (!currentSnapshot) {
-          return { kind: 'NOT_FOUND' as const };
-        }
-        if (currentSnapshot.assigned_officer_id === officer.id && currentSnapshot.status === effectiveNewStatus) {
-          return { kind: 'UNCHANGED' as const, complaint: currentSnapshot };
-        }
-      }
-
-      if (!updatedComplaint) {
-        const latest = await tx.complaint.findUnique({
-          where: { id: complaint.id },
-          include: { assigned_officer: { include: { user: true } } },
-        });
-        return { kind: 'UNCHANGED' as const, complaint: latest };
-      }
-
-      const priorAssignCount = await tx.complaintAssignment.count({ where: { complaint_id: complaint.id } });
-      const isFirstAssignment = priorAssignCount === 0;
-
-      await tx.complaintAssignment.create({
-        data: {
-          complaint_id: complaint.id,
-          assigned_to_user_id: officer.user_id,
-          assigned_by_user_id: assignerId,
-          role: officer.designation,
-          notes: notes || 'Assigned for field action',
-        },
-      });
-
-      if (effectiveNewStatus !== effectivePrevStatus) {
-        await tx.complaintStatusHistory.create({
+        await tx.complaintAssignment.create({
           data: {
             complaint_id: complaint.id,
-            from_status: effectivePrevStatus,
-            to_status: effectiveNewStatus,
-            changed_by_id: assignerId,
-            remarks: `Assigned to ${officer.designation} (${officer.user.name}). ${notes || ''}`,
+            assigned_to_user_id: officer.user_id,
+            assigned_by_user_id: assignerId,
+            role: officer.designation,
+            notes: notes || 'Assigned for field action',
           },
         });
+
+        if (effectiveNewStatus !== effectivePrevStatus) {
+          await tx.complaintStatusHistory.create({
+            data: {
+              complaint_id: complaint.id,
+              from_status: effectivePrevStatus,
+              to_status: effectiveNewStatus,
+              changed_by_id: assignerId,
+              remarks: `Assigned to ${officer.designation} (${officer.user.name}). ${notes || ''}`,
+            },
+          });
+        }
+
+        await tx.complaintEvent.create({
+          data: {
+            complaint_id: complaint.id,
+            event_type: 'OFFICER_ASSIGNED',
+            actor_id: assignerId,
+            description: `Assigned to ${officer.user.name} (${officer.designation}). Badge: ${officer.badge_no}${
+              effectivePrevDeptId !== officer.department_id
+                ? ` [Department aligned to ${officer.department.code}]`
+                : ''
+            }`,
+          },
+        });
+
+        // Batched single round-trip insert for both IN_APP notifications (instead of 2 serial creates)
+        await tx.notification.createMany({
+          data: [
+            {
+              user_id: officer.user_id,
+              complaint_id: complaint.id,
+              channel: 'IN_APP',
+              title: `New Case Assigned: #${complaint.complaint_id}`,
+              message: `You have been allocated grievance for "${complaint.category}" at ${complaint.location}.`,
+              is_read: false,
+            },
+            {
+              user_id: complaint.citizen_id,
+              complaint_id: complaint.id,
+              channel: 'IN_APP',
+              title: `Officer Assigned to #${complaint.complaint_id}`,
+              message: `Field Officer ${officer.user.name} (${officer.designation}) has been assigned to your grievance.`,
+              is_read: false,
+            },
+          ],
+        });
+
+        return {
+          kind: 'ASSIGNED',
+          preChangeUpdatedAt,
+          nextUpdatedAt,
+          fromStatus: effectivePrevStatus,
+          toStatus: effectiveNewStatus,
+          fromDepartmentId: effectivePrevDeptId,
+          isFirstAssignment: priorAssignCount === 0,
+        };
+      });
+
+      if (outcome.kind === 'RETRY') {
+        currentSnapshot = outcome.next;
+        continue;
       }
+      finalOutcome = outcome;
+      break;
+    }
 
-      await tx.complaintEvent.create({
-        data: {
-          complaint_id: complaint.id,
-          event_type: 'OFFICER_ASSIGNED',
-          actor_id: assignerId,
-          description: `Assigned to ${officer.user.name} (${officer.designation}). Badge: ${officer.badge_no}`,
-        },
-      });
+    if (!finalOutcome) {
+      return NextResponse.json(
+        { error: 'Concurrent assignment conflict. Please retry.' },
+        { status: 409 }
+      );
+    }
 
-      await tx.notification.create({
-        data: {
-          user_id: officer.user_id,
-          complaint_id: complaint.id,
-          channel: 'IN_APP',
-          title: `New Case Assigned: #${complaint.complaint_id}`,
-          message: `You have been allocated grievance for "${complaint.category}" at ${complaint.location}.`,
-          is_read: false,
-        },
-      });
-
-      await tx.notification.create({
-        data: {
-          user_id: complaint.citizen_id,
-          complaint_id: complaint.id,
-          channel: 'IN_APP',
-          title: `Officer Assigned to #${complaint.complaint_id}`,
-          message: `Field Officer ${officer.user.name} (${officer.designation}) has been assigned to your grievance.`,
-          is_read: false,
-        },
-      });
-
-      return {
-        kind: 'ASSIGNED' as const,
-        complaint: updatedComplaint,
-        isFirstAssignment,
-        preChangeUpdatedAt,
-        fromStatus: effectivePrevStatus,
-        toStatus: effectiveNewStatus,
-      };
-    });
-
-    if (txResult.kind === 'NOT_FOUND') {
+    if (finalOutcome.kind === 'NOT_FOUND') {
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
-    if (txResult.kind === 'UNCHANGED') {
+    if (finalOutcome.kind === 'UNCHANGED') {
+      const safeCurrent = {
+        ...complaint,
+        status: finalOutcome.status,
+        department_id: finalOutcome.department_id,
+        assigned_officer_id: finalOutcome.assigned_officer_id,
+        updated_at: finalOutcome.updated_at,
+        ...(finalOutcome.assigned_officer_id === officer.id
+          ? {
+              assigned_officer: officer,
+              department: officer.department,
+            }
+          : {}),
+      };
       return NextResponse.json({
         success: true,
         unchanged: true,
         message: `Assigned to ${officer.user.name}`,
-        complaint: txResult.complaint,
+        complaint: safeCurrent,
       });
     }
 
-    const updated = txResult.complaint;
+    const updated = {
+      ...complaint,
+      assigned_officer_id: officer.id,
+      department_id: officer.department_id,
+      department: officer.department,
+      assigned_officer: officer,
+      status: finalOutcome.toStatus,
+      updated_at: finalOutcome.nextUpdatedAt,
+    };
 
-    await AgentToolExecutor.toolDispatchWebhook({
-      complaintId: complaint.id,
-      eventType: 'MANUAL_ASSIGNED',
-      webhookTarget: 'mock',
-      idempotencyKey: `WH:${complaint.id}:MANUAL_ASSIGNED:${officer.id}:${txResult.preChangeUpdatedAt.getTime()}:mock`,
-      customPayload: { assigned_officer_id: officer.id, assigned_by: sessionUser.id },
-    }).catch((e) => console.warn('[POST assign] webhook notice:', e));
-
-    const assignTransitionKey = `${officer.department_id}:${officer.id}:${txResult.preChangeUpdatedAt.getTime()}`;
+    const departmentChanged = finalOutcome.fromDepartmentId !== officer.department_id;
+    const assignTransitionKey = `${officer.department_id}:${officer.id}:${finalOutcome.preChangeUpdatedAt.getTime()}`;
 
     await Promise.allSettled([
+      AgentToolExecutor.toolDispatchWebhook({
+        complaintId: complaint.id,
+        eventType: 'MANUAL_ASSIGNED',
+        webhookTarget: 'mock',
+        idempotencyKey: `WH:${complaint.id}:MANUAL_ASSIGNED:${officer.id}:${finalOutcome.preChangeUpdatedAt.getTime()}:mock`,
+        customPayload: {
+          assigned_officer_id: officer.id,
+          department_id: officer.department_id,
+          assigned_by: sessionUser.id,
+        },
+      }).catch((e) => console.warn('[POST assign] webhook notice:', e)),
       EmailService.notifyAssignment({
         complaintId: complaint.id,
         departmentId: officer.department_id,
@@ -234,13 +362,13 @@ export async function POST(
       }).catch(() => {}),
       EmailService.notifyCitizenStatusChange({
         complaintId: complaint.id,
-        fromStatus: txResult.fromStatus,
-        toStatus: txResult.toStatus,
+        fromStatus: finalOutcome.fromStatus,
+        toStatus: finalOutcome.toStatus,
         historyId: assignTransitionKey,
-        departmentChanged: false,
-        firstAssignment: txResult.isFirstAssignment,
-        targetDepartmentId: complaint.department_id,
-        targetDepartmentName: complaint.department?.name || officer.department?.name || null,
+        departmentChanged,
+        firstAssignment: finalOutcome.isFirstAssignment,
+        targetDepartmentId: officer.department_id,
+        targetDepartmentName: officer.department.name,
       }).catch(() => {}),
     ]);
 
@@ -254,4 +382,3 @@ export async function POST(
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
-

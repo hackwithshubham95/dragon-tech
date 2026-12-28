@@ -36,6 +36,7 @@ const VALID_ROLES: UserRole[] = [
   'FIELD_OFFICER',
   'SENIOR_OFFICER',
   'ADMIN',
+  'AUDITOR',
 ];
 
 const globalForAuth = globalThis as unknown as {
@@ -165,6 +166,7 @@ export function getConfiguredJudgeAccounts(): EnvJudgeAccount[] {
     ['FIELD', 'FIELD_OFFICER', 'Judge Field Officer'],
     ['SENIOR', 'SENIOR_OFFICER', 'Judge Senior Officer'],
     ['ADMIN', 'ADMIN', 'Judge Administrator'],
+    ['AUDITOR', 'AUDITOR', 'Judge Auditor'],
   ];
 
   for (const [prefix, role, defaultName] of roleEnvPairs) {
@@ -243,6 +245,14 @@ export function isStaffRole(role: string | undefined | null): boolean {
   return Boolean(role && role !== 'CITIZEN' && VALID_ROLES.includes(role as UserRole));
 }
 
+export function isReadOnlyStaffRole(role: string | undefined | null): boolean {
+  return role === 'AUDITOR';
+}
+
+export function isMutableStaffRole(role: string | undefined | null): boolean {
+  return isStaffRole(role) && !isReadOnlyStaffRole(role);
+}
+
 export function requireAuth(
   req: NextRequest
 ): { user: ServerSessionUser } | { response: NextResponse } {
@@ -264,6 +274,22 @@ export function requireStaff(
     return {
       response: NextResponse.json(
         { error: 'Forbidden: Municipal staff authorization required.' },
+        { status: 403 }
+      ),
+    };
+  }
+  return auth;
+}
+
+export function requireMutableStaff(
+  req: NextRequest
+): { user: ServerSessionUser } | { response: NextResponse } {
+  const auth = requireStaff(req);
+  if ('response' in auth) return auth;
+  if (isReadOnlyStaffRole(auth.user.role)) {
+    return {
+      response: NextResponse.json(
+        { error: `Forbidden: Role '${auth.user.role}' is read-only and cannot modify records.` },
         { status: 403 }
       ),
     };

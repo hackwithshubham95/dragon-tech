@@ -4,7 +4,7 @@
 // complaints refer to the same underlying incident."
 // Never silently drops, deletes, or merges citizen complaint records.
 
-import { prisma } from '@/lib/prisma';
+import { prisma, containsInsensitive } from '@/lib/prisma';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import {
   generateDenseEmbedding,
@@ -316,7 +316,7 @@ export class DuplicateService {
       prisma.mockGrievanceHistory
         .findMany({
           where: {
-            OR: [{ category: { contains: category } }, { subcategory: { contains: category } }],
+            OR: [{ category: containsInsensitive(category) }, { subcategory: containsInsensitive(category) }],
           },
           take: 60,
         })

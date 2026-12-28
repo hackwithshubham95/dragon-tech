@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAiIntakeAdapter, IntakeInput } from '@/lib/services/ai-intake';
 import { PolicyService } from '@/lib/services/policy-service';
 import { RagCaseMemoryService } from '@/lib/services/rag-service';
-import { prisma } from '@/lib/prisma';
+import { prisma, containsInsensitive } from '@/lib/prisma';
 import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export async function POST(req: NextRequest) {
@@ -90,8 +90,8 @@ export async function POST(req: NextRequest) {
         where: {
           OR: [
             { category_id: policyResult.category_id || undefined },
-            { subcategory: { contains: intakeResult.subcategory || intakeResult.category } },
-            { category: { contains: intakeResult.category } },
+            { subcategory: containsInsensitive(intakeResult.subcategory || intakeResult.category) },
+            { category: containsInsensitive(intakeResult.category) },
           ],
         },
         include: {

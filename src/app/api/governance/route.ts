@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import {
+  createPolicyKeyword,
+  createRagDocument,
+  deletePolicyKeyword,
+  deleteRagDocument,
+  getGovernanceStore,
+  updateAiGovernanceSettings,
+  updateRagDocument,
+} from '@/lib/portal-store';
 import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
@@ -8,12 +16,8 @@ export async function GET(req: NextRequest) {
   const auth = requireStaff(req);
   if ('response' in auth) return auth.response;
 
-  const store = readGovStore();
-  return NextResponse.json({
-    settings: store.ai_settings,
-    documents: store.rag_documents,
-    keywords: store.keywords,
-  });
+  const data = await getGovernanceStore();
+  return NextResponse.json(data);
 }
 
 export async function PUT(req: NextRequest) {
@@ -22,37 +26,29 @@ export async function PUT(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
 
     if (b.kind === 'document') {
-      const idx = store.rag_documents.findIndex((d) => String(d.id) === String(b.id));
-      if (idx >= 0) {
-        store.rag_documents[idx] = {
-          ...store.rag_documents[idx],
-          ...(b.status !== undefined ? { status: b.status } : {}),
-          ...(b.chunks !== undefined ? { chunks: Number(b.chunks) } : {}),
-          ...(b.version !== undefined ? { version: b.version } : {}),
-          ...(b.title !== undefined ? { title: b.title } : {}),
-          indexed_at: new Date().toISOString(),
-        };
-        writeGovStore(store);
-        return NextResponse.json(store.rag_documents[idx]);
+      const updated = await updateRagDocument(b.id, {
+        ...(b.status !== undefined ? { status: b.status } : {}),
+        ...(b.chunks !== undefined ? { chunks: Number(b.chunks) } : {}),
+        ...(b.version !== undefined ? { version: b.version } : {}),
+        ...(b.title !== undefined ? { title: b.title } : {}),
+      });
+      if (updated) {
+        return NextResponse.json(updated);
       }
       return NextResponse.json({ error: 'Document not found' }, { status: 404 });
     }
 
-    store.ai_settings = {
-      ...store.ai_settings,
+    const updated = await updateAiGovernanceSettings({
       ...(b.confidence_threshold !== undefined ? { confidence_threshold: Number(b.confidence_threshold) } : {}),
       ...(b.auto_close_enabled !== undefined ? { auto_close_enabled: !!b.auto_close_enabled } : {}),
       ...(b.auto_triage_enabled !== undefined ? { auto_triage_enabled: !!b.auto_triage_enabled } : {}),
       ...(b.rag_citations_required !== undefined ? { rag_citations_required: !!b.rag_citations_required } : {}),
       ...(b.fallback_role !== undefined ? { fallback_role: b.fallback_role } : {}),
       ...(b.updated_by !== undefined ? { updated_by: b.updated_by } : {}),
-      updated_at: new Date().toISOString(),
-    };
-    writeGovStore(store);
-    return NextResponse.json(store.ai_settings);
+    });
+    return NextResponse.json(updated);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -64,35 +60,24 @@ export async function POST(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
 
     if (b.kind === 'keyword') {
-      const entry = {
-        id: Date.now(),
+      const entry = await createPolicyKeyword({
         keyword: String(b.keyword || '').trim().toLowerCase(),
         category: b.category || 'vigilance',
         blocks_auto_close: b.blocks_auto_close !== false,
-      };
-      store.keywords.push(entry);
-      writeGovStore(store);
+      });
       return NextResponse.json(entry, { status: 201 });
     }
 
-    const doc = {
-      id: Date.now(),
+    const doc = await createRagDocument({
       title: b.title || 'Untitled Document',
       doc_type: b.doc_type || 'bylaw',
       version: b.version || 'v1.0',
       pages: Number(b.pages) || 1,
-      chunks: 0,
-      status: 'uploaded',
       file_url: b.file_url || null,
       uploaded_by: b.uploaded_by || 'Administrator',
-      created_at: new Date().toISOString(),
-      indexed_at: null,
-    };
-    store.rag_documents.unshift(doc);
-    writeGovStore(store);
+    });
     return NextResponse.json(doc, { status: 201 });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -105,13 +90,11 @@ export async function DELETE(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
     if (b.kind === 'keyword') {
-      store.keywords = store.keywords.filter((k) => String(k.id) !== String(b.id));
+      await deletePolicyKeyword(b.id);
     } else {
-      store.rag_documents = store.rag_documents.filter((d) => String(d.id) !== String(b.id));
+      await deleteRagDocument(b.id);
     }
-    writeGovStore(store);
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });

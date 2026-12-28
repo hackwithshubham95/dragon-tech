@@ -1,15 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, containsInsensitive } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
-import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import {
+  getGovernanceStore,
+  getUpvotesMap,
+  setComplaintUpvoteCount,
+  toggleComplaintUpvote,
+} from '@/lib/portal-store';
 import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
 import { PolicyService } from '@/lib/services/policy-service';
 import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { EmailService } from '@/lib/services/email-service';
-import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
 import {
   UI_CATEGORY_MAP,
@@ -143,10 +148,16 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
-    const store = readGovStore();
+    const upvotesMap = await getUpvotesMap(complaints.map((c) => c.id));
+    const canViewSensitive = Boolean(
+      sessionUser && SecurityGuard.canAccessSensitiveDetails(sessionUser, true)
+    );
     const mapped = complaints.map((c) => {
-      const ui = mapComplaintToUiGrievance(c, store.upvotes);
+      const ui = mapComplaintToUiGrievance(c, upvotesMap);
       const isOwner = Boolean(sessionUser && c.citizen_id === sessionUser.id);
+      if (staffAuthorized && !isOwner && SecurityGuard.isSensitiveComplaintRecord(c) && !canViewSensitive) {
+        return SecurityGuard.redactSensitiveUiGrievance(ui);
+      }
       if (!staffAuthorized && !isOwner) {
         const pii = SecurityGuard.maskPii({ name: ui.citizen_name });
         ui.citizen_name = pii.maskedName;
@@ -169,6 +180,13 @@ export async function POST(req: NextRequest) {
 
     const b = await req.json();
     const sessionUser = auth.user;
+
+    if (isReadOnlyStaffRole(sessionUser.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${sessionUser.role}' is read-only and cannot lodge grievances.` },
+        { status: 403 }
+      );
+    }
 
     if (sessionUser.role === 'CITIZEN' && b.citizen_user_id && b.citizen_user_id !== sessionUser.id) {
       return NextResponse.json(
@@ -216,10 +234,12 @@ export async function POST(req: NextRequest) {
       critical: 'EMERGENCY',
     };
 
-    const store = readGovStore();
+    const govData = await getGovernanceStore();
     const rawText = `${b.title || ''} ${b.description || ''}`.trim();
     const textLower = rawText.toLowerCase();
-    const keywordSensitive = store.keywords.some((k) => k.blocks_auto_close && textLower.includes(k.keyword));
+    const keywordSensitive = govData.keywords.some(
+      (k) => k.blocks_auto_close && textLower.includes(k.keyword.toLowerCase())
+    );
 
     // Agent 02: Evaluate sensitivity & SLA policy without overriding citizen's manually selected category/department
     const policyEval = await PolicyService.evaluateFromMaster(
@@ -445,7 +465,8 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json(mapComplaintToUiGrievance(refreshed, store.upvotes), { status: 201 });
+    const createdUpvotesMap = await getUpvotesMap([created.id]);
+    return NextResponse.json(mapComplaintToUiGrievance(refreshed, createdUpvotesMap), { status: 201 });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -459,7 +480,14 @@ export async function PUT(req: NextRequest) {
     const b = await req.json();
     if (!b.id) return NextResponse.json({ error: 'id required' }, { status: 400 });
 
-    const staffAuthorized = isStaffRole(auth.user.role);
+    if (isReadOnlyStaffRole(auth.user.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${auth.user.role}' is read-only and cannot modify grievances.` },
+        { status: 403 }
+      );
+    }
+
+    const staffAuthorized = isMutableStaffRole(auth.user.role);
     const mutatingWorkflowFields = Boolean(
       b.department_id ||
         b.ward_id ||
@@ -541,12 +569,12 @@ export async function PUT(req: NextRequest) {
         (await prisma.officer.findFirst({
           where: {
             department_id: targetDeptId,
-            user: { name: { contains: cleanName || rawAssignee } },
+            user: { name: containsInsensitive(cleanName || rawAssignee) },
           },
           include: { user: { select: { name: true } } },
         })) ||
         (await prisma.officer.findFirst({
-          where: { user: { name: { contains: cleanName || rawAssignee } } },
+          where: { user: { name: containsInsensitive(cleanName || rawAssignee) } },
           include: { user: { select: { name: true } } },
         }));
 
@@ -573,10 +601,15 @@ export async function PUT(req: NextRequest) {
       existing.assigned_officer_id === null &&
       priorAssignCount === 0;
 
-    if (b.upvotes !== undefined) {
-      const store = readGovStore();
-      store.upvotes[existing.id] = Number(b.upvotes);
-      writeGovStore(store);
+    let updatedUpvotesMap: Record<string, number>;
+    if (b.toggle_upvote === true) {
+      const upvoteRes = await toggleComplaintUpvote(existing.id, auth.user.id);
+      updatedUpvotesMap = { [existing.id]: upvoteRes.upvotes };
+    } else if (b.upvotes !== undefined) {
+      const totalUpvotes = await setComplaintUpvoteCount(existing.id, Number(b.upvotes));
+      updatedUpvotesMap = { [existing.id]: totalUpvotes };
+    } else {
+      updatedUpvotesMap = await getUpvotesMap([existing.id]);
     }
 
     const updated = await prisma.complaint.update({
@@ -782,7 +815,7 @@ export async function PUT(req: NextRequest) {
 
     await Promise.allSettled(emailTasks);
 
-    return NextResponse.json(mapComplaintToUiGrievance(updated));
+    return NextResponse.json(mapComplaintToUiGrievance(updated, updatedUpvotesMap));
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
