@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import CitizenShell from '@/components/CitizenShell';
@@ -97,29 +97,47 @@ export default function ComplaintTracePage() {
   const [viewMode, setViewMode] = useState<'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED'>('PUBLIC_MASKED');
   const [showJson, setShowJson] = useState(false);
   const [copied, setCopied] = useState(false);
+  const hasInitialLiveSyncRef = useRef(false);
 
-  const fetchTrace = async (mode: 'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED') => {
-    setLoading(true);
-    setError('');
+  const fetchTrace = useCallback(async (mode: 'OFFICER' | 'ADMIN' | 'PUBLIC_MASKED', opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
-      const res = await fetch(`/api/complaints/${id}/trace?view=${mode}`);
+      const res = await fetch(`/api/complaints/${id}/trace?view=${mode}`, { cache: 'no-store' });
       if (!res.ok) {
         throw new Error('Failed to load decision trace and audit package');
       }
       const data = await res.json();
       setAuditPkg(data.audit);
     } catch (e: any) {
-      setError(e.message);
+      if (!silent) {
+        setError(e.message);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  };
+  }, [id]);
 
   useEffect(() => {
+    hasInitialLiveSyncRef.current = false;
     if (id) {
       fetchTrace(viewMode);
     }
-  }, [id, viewMode]);
+  }, [id, viewMode, fetchTrace]);
+
+  const handleLiveSync = useCallback(() => {
+    if (!id) return;
+    if (!hasInitialLiveSyncRef.current) {
+      hasInitialLiveSyncRef.current = true;
+      return;
+    }
+    fetchTrace(viewMode, { silent: true });
+  }, [id, viewMode, fetchTrace]);
 
   const handleCopyJson = () => {
     if (!auditPkg) return;
@@ -331,6 +349,7 @@ export default function ComplaintTracePage() {
         rawStatus={auditPkg.current_status}
         departmentName={auditPkg.department_selected?.name}
         events={auditPkg.decision_trace}
+        onLiveSync={handleLiveSync}
       />
 
       {/* Supporting Evidence Panels */}

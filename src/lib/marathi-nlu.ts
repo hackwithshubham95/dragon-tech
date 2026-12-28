@@ -157,16 +157,16 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
       lower
     );
 
-  const sensitive = isIllegalDumping || isCorruption || isEnforcementOrTownPlanning;
-  const legal_or_enforcement_flag = sensitive;
-  const public_safety_flag =
+  let sensitive = isIllegalDumping || isCorruption || isEnforcementOrTownPlanning;
+  let legal_or_enforcement_flag = sensitive;
+  let public_safety_flag =
     isHarassmentOrSafety || /leaning pole|open manhole|उघड.*मॅनहोल|खुला.*मैनहोल|उघड.*गटार/i.test(lower);
 
   // Master Marathi + Minglish + Hindi + English Department Regex Patterns
   const sanRegex =
     /सांडपाणी|गंदा पानी|गटार|गटारे|गटारी|गटर|नाली|नालिया|नाल्या|मॅनहोल|मैनहोल|चेंबर|चैंबर|मोरी|ड्रेनेज|मलनिस्सारण|सीवर|शौचालय|संडास|स्वच्छतागृह|तुंब|जाम|ओव्हरफ्लो|बह रहा|दुर्गंधी|बदबू|डास|मच्छर|gutter|drain|sewage|drainage|manhole|toilet|gatar|nali|sandpani|chamber|tumble|durgandhi/i;
   const waterRegex =
-    /पिण्या|पीने का|नळ|नल|नळा|पाणीपुरवठा|जलापूर्ति|पाइप|पाईप|जलवाहिनी|टाकी|टंकी|जलकुंभ|बोरवेल|टंचाई|किल्लत|गढूळ|गंदा और|मटमैला|दुषित पाणी|दूषित पाणी|दूषित पानी|गळती|गळत|रिसाव|फुटल|फूट|टूट|water|pipeline|leakage|borewell|shortage|contaminated|pani|panyachi|panyacha|nalala|galati|tutli|futli|(?<!सांड|गंदा\s)पाणी|(?<!गंदा\s|गंदे\s)पानी|(?<!सांड)पाण्या/i;
+    /पिण्या|पीने का|नळ|नल|नळा|पाणीपुरवठा|जलापूर्ति|पाइप|पाईप|जलवाहिनी|टाकी|टंकी|जलकुंभ|बोरवेल|टंचाई|किल्लत|गढूळ|गंदा और|मटमैला|दुषित पाणी|दूषित पाणी|दूषित पानी|गळती|गळत|रिसाव|फुटल|फूट|टूट|\bwater\b|\bpipeline\b|\bleakage\b|\bborewell\b|\bshortage\b|\bcontaminated\b|\bpani\b|\bpanyachi\b|\bpanyacha\b|\bnalala\b|\bgalati\b|\btutli\b|\bfutli\b|(?<!सांड|गंदा\s)पाणी|(?<!गंदा\s|गंदे\s)पानी|(?<!सांड)पाण्या/i;
   const eleRegex =
     /light|streetlight|lamp|bulb|pole|electric|electricity|wire|transformer|dark|दिवा|दिवे|पथदिव|स्ट्रीटलाईट|स्ट्रीट लाइट|बत्ती|लाईट|लाइट|बल्ब|खांब|खंभा|खंभे|पोल|वीज|विद्युत|बिजली|विजे|तारा|तार|वायर|ट्रान्सफॉर्मर|ट्रांसफार्मर|अंधार|अंधेरा|काळोख|शॉक|करंट|चिंगारी|स्पार्क|झुकल|झुका|diva|dive|pathdive|khamb|vij|andhar|kalokh/i;
   const pwdRegex =
@@ -181,7 +181,176 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   let affectedPopulation = 'Neighborhood residents (10-50 households)';
   let matchedCivicKeyword = false;
 
-  if (sanRegex.test(lower) && !/पिण्याचे पाणी|पीने का पानी|नळाला|नळाचे|नल में.*पानी|drinking water|pipeline|tap water/i.test(lower)) {
+  // Directory-backed statutory categories (D004, D006–D020) checked BEFORE generic infra regexes
+  // so e.g. "school roof leaking rainwater" routes to Education (C020/D011), not Water Supply.
+  const isWomenSafety =
+    /women\s+(?:safety|harassment)|eve\s*teasing|stalking|molestation|domestic\s+violence|महिला\s*सुरक्षा|छेडछाड|छेड़छाड़|महिला\s*उत्पीड़न|महिलांशी\s*गैरवर्तन/i.test(lower);
+  const isChildSafety =
+    /child\s+(?:labour|labor|safety|abuse|protection|marriage)|missing\s+child|बालकामगार|बाल\s*श्रम|बाल\s*संरक्षण|बाल\s*विवाह/i.test(lower);
+  const isPublicSafetyThreat =
+    /\b(?:violent\s+threat|death\s+threat|life\s+threat|armed\s+threat|assault\s+danger|robbery|weapon|knife|gun|gang\s+threat)\b|धमकी|मारहाण|जीवाला\s*धोका|जान\s*का\s*खतरा/i.test(lower);
+  const isConfidentialMedical =
+    /confidential\s+medical|denied\s+treatment|refused\s+treatment|medical\s+negligence|उपचार\s*नाकारले|इलाज\s*से\s*मना|गोपनीय\s*वैद्यकीय/i.test(lower);
+  const isEducation =
+    /\b(?:zp\s+school|government\s+school|school|classroom|mid.?day\s+meal|teacher\s+absent|students['’]?\s+safety)\b|शाळा|शाळेच|वर्गखोली|जिल्हा\s*परिषद\s*शाळा|स्कूल|विद्यालय/i.test(lower) &&
+    !/\b(?:near|opposite|outside|behind)\s+(?:the\s+)?[a-z\s]{0,20}school\b/i.test(lower);
+  const isDisasterFlood =
+    /\b(?:waterlogging|waterlogged|fallen\s+tree|tree\s+fallen|wall\s+collapse|storm\s+damage|flooded|flooding|cyclone|heavy\s+storm)\b|वादळ|झाड\s*पडले|पूर\s*आला|जलभराव|बाढ़|पेड़\s*गिर/i.test(lower);
+  const isRationPds =
+    /\b(?:ration\s+shop|ration\s+card|fair\s+price\s+shop|pds\s+dealer|ration|pds)\b|रेशन|राशन|रास्त\s*भाव/i.test(lower);
+  const isRevenueLand =
+    /\b(?:7\/12|satbara|ferfar|mutation|land\s+record|khasra)\b|सातबारा|७\/१२|फेरफार|भूमि\s*अभिलेख/i.test(lower);
+  const isRevenueCert =
+    /\b(?:income\s+certificate|caste\s+certificate|domicile\s+certificate|birth\s+certificate|death\s+certificate|certificate\s+(?:delay|delayed|pending)|tehsil\s+office)\b|दाखला|प्रमाणपत्र|तहसील|तलाठी/i.test(lower);
+  const isPublicHealthClinic =
+    /\b(?:phc|primary\s+health\s+centre|medicine\s+shortage|doctor\s+absent|dispensary)\b|आरोग्य\s*केंद्र|दवाखाना/i.test(lower);
+  const isTransportBus =
+    /\b(?:bus\s+stop|bus\s+shelter|bus\s+service|public\s+transport|msrtc)\b|बस\s*स्थानक|बस\s*स्टॉप|बस\s*सेवा|बस\s*अड्डा/i.test(lower);
+  const isAgriculture =
+    /\b(?:krishi|seed\s+quality|fertilizer|crop\s+loss|agricultural|farmer|irrigation|canal)\b|कृषी|बियाणे|खते|शेतकरी|कालवा|सिंचन|नहर|सिंचाई|किसान|खाद/i.test(lower);
+  const isAnimalHusbandry =
+    /\b(?:stray\s+dogs?|dog\s+bite|veterinary|animal\s+hospital|livestock|stray\s+cattle)\b|भटके\s*कुत्रे|पशुवैद्यकीय|कुत्रा\s*चावला|आवारा\s*कुत्ते|पशु\s*चिकित्सालय/i.test(lower);
+  const isSocialJustice =
+    /\b(?:old.?age\s+pension|widow\s+pension|welfare\s+scheme|scholarship|samaj\s+kalyan|pension)\b|पेन्शन|पेंशन|शिष्यवृत्ती|छात्रवृत्ति|कल्याण\s*योजना/i.test(lower);
+  const isRuralDev =
+    /\b(?:gram\s+panchayat|gramsevak|sarpanch)\b|ग्रामपंचायत|ग्रामसेवक|सरपंच/i.test(lower);
+  const isPublicPark =
+    /\b(?:public\s+park|park\s+bench|walking\s+track|nehru\s+garden|playground|garden\s+maintenance)\b|उद्यान|बगीचा|खेळाचे\s*मैदान/i.test(lower);
+  const isMisroutedOrEscalated =
+    /\b(?:wrong\s+department|misrouted|repeatedly\s+unresolved|multiple\s+complaints)\b|चुकीचा\s*विभाग|गलत\s*विभाग|वारंवार\s*तक्रार/i.test(lower);
+
+  if (isWomenSafety) {
+    matchedCivicKeyword = true;
+    deptCode = 'SWM';
+    category = 'Women and Child Welfare';
+    subcategory = 'Women safety / harassment concern';
+    urgency = 'EMERGENCY';
+    sensitive = true;
+    public_safety_flag = true;
+    affectedPopulation = 'Women & public safety — confidential urgent case';
+  } else if (isChildSafety) {
+    matchedCivicKeyword = true;
+    deptCode = 'SWM';
+    category = 'Women and Child Welfare';
+    subcategory = 'Child safety / protection concern';
+    urgency = 'EMERGENCY';
+    sensitive = true;
+    public_safety_flag = true;
+    affectedPopulation = 'Child protection — confidential urgent case';
+  } else if (isPublicSafetyThreat) {
+    matchedCivicKeyword = true;
+    deptCode = 'ELE';
+    category = 'Public Safety';
+    subcategory = 'Threat / immediate public safety concern';
+    urgency = 'EMERGENCY';
+    sensitive = true;
+    public_safety_flag = true;
+    affectedPopulation = 'Public safety — immediate authorised review required';
+  } else if (isConfidentialMedical) {
+    matchedCivicKeyword = true;
+    deptCode = 'SAN';
+    category = 'Public Health Services';
+    subcategory = 'Confidential medical-service access concern';
+    urgency = 'HIGH';
+    sensitive = true;
+    affectedPopulation = 'Confidential medical-service access';
+  } else if (isEducation) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Education';
+    subcategory = 'Government school infrastructure issue';
+    urgency = /safety|धोका|roof|छत|collapse|leaking/i.test(lower) ? 'HIGH' : 'MEDIUM';
+    affectedPopulation = 'School students and teaching staff';
+  } else if (isDisasterFlood) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Disaster Management';
+    subcategory = 'Localised flooding / storm damage';
+    urgency = 'EMERGENCY';
+    public_safety_flag = true;
+    affectedPopulation = 'Affected locality & emergency access routes';
+  } else if (isRationPds) {
+    matchedCivicKeyword = true;
+    deptCode = 'SWM';
+    category = 'Food and Civil Supplies';
+    subcategory = 'Ration shop service grievance';
+    urgency = 'MEDIUM';
+    affectedPopulation = 'Ration card holding households';
+  } else if (isRevenueLand) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Revenue and Land Records';
+    subcategory = 'Land record correction request';
+    urgency = 'MEDIUM';
+    affectedPopulation = 'Property / land record applicant';
+  } else if (isRevenueCert) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Revenue and Land Records';
+    subcategory = 'Delayed certificate / record service';
+    urgency = 'LOW';
+    affectedPopulation = 'Citizen certificate applicant';
+  } else if (isPublicHealthClinic) {
+    matchedCivicKeyword = true;
+    deptCode = 'SAN';
+    category = 'Public Health Services';
+    subcategory = 'Public health centre facility issue';
+    urgency = 'HIGH';
+    affectedPopulation = 'Local patients & families';
+  } else if (isTransportBus) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Transport';
+    subcategory = 'Bus stop / public transport facility issue';
+    urgency = 'MEDIUM';
+    affectedPopulation = 'Daily public transport commuters';
+  } else if (isAgriculture) {
+    matchedCivicKeyword = true;
+    deptCode = 'WTR';
+    category = 'Agriculture';
+    subcategory = /canal|irrigation|कालवा|सिंचन|नहर|सिंचाई/i.test(lower)
+      ? 'Irrigation support / canal maintenance'
+      : 'Agricultural extension service request';
+    urgency = /canal|irrigation|कालवा|सिंचन/i.test(lower) ? 'HIGH' : 'MEDIUM';
+    affectedPopulation = 'Local farmers & agricultural households';
+  } else if (isAnimalHusbandry) {
+    matchedCivicKeyword = true;
+    deptCode = 'SWM';
+    category = 'Animal Husbandry';
+    subcategory = 'Veterinary service access issue';
+    urgency = /bite|चावला/i.test(lower) ? 'HIGH' : 'MEDIUM';
+    affectedPopulation = 'Neighborhood residents & livestock owners';
+  } else if (isSocialJustice) {
+    matchedCivicKeyword = true;
+    deptCode = 'SWM';
+    category = 'Social Welfare';
+    subcategory = 'Welfare scheme application delay';
+    urgency = 'MEDIUM';
+    affectedPopulation = 'Eligible welfare beneficiaries';
+  } else if (isRuralDev) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Rural Civic Services';
+    subcategory = 'Gram panchayat service issue';
+    urgency = 'MEDIUM';
+    affectedPopulation = 'Village residents';
+  } else if (isPublicPark) {
+    matchedCivicKeyword = true;
+    deptCode = 'PWD';
+    category = 'Municipal Civic Services';
+    subcategory = 'Public park / public space maintenance';
+    urgency = 'LOW';
+    affectedPopulation = 'Local park visitors & families';
+  } else if (isMisroutedOrEscalated) {
+    matchedCivicKeyword = true;
+    deptCode = 'SWM';
+    category = 'District Coordination';
+    subcategory = /wrong\s+department|misrouted|चुकीचा\s*विभाग|गलत\s*विभाग/i.test(lower)
+      ? 'Complaint routed to wrong department'
+      : 'Repeated unresolved civic issue';
+    urgency = /wrong\s+department|misrouted/i.test(lower) ? 'LOW' : 'HIGH';
+    affectedPopulation = 'Complainant & unresolved grievance queue';
+  } else if (sanRegex.test(lower) && !/पिण्याचे पाणी|पीने का पानी|नळाला|नळाचे|नल में.*पानी|drinking water|pipeline|tap water/i.test(lower)) {
     matchedCivicKeyword = true;
     deptCode = 'SAN';
     if (/overflow|उतू|ओव्हरफ्लो|तुंब|जाम|बह रहा|उघडा मॅनहोल|खुला मैनहोल|उघडी गटार|चेंबर|चैंबर|सांडपाणी|वाहत|manhole|घरात पाणी|घर में पानी|tumble/i.test(lower)) {
