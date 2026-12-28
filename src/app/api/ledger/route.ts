@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import { createExpenditureRecord, getLedgerStore, updateExpenditureRecord } from '@/lib/portal-store';
 import { requirePermission, requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
   try {
     const auth = requireStaff(req);
     if ('response' in auth) return auth.response;
-    const store = readGovStore();
+    const store = await getLedgerStore();
     let expenditures = store.expenditures;
 
     if (expenditures.length === 0) {
@@ -50,18 +50,13 @@ export async function POST(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
-    const entry = {
-      id: Date.now(),
+    const entry = await createExpenditureRecord({
       grievance_id: String(b.grievance_id),
       approved_amount: Number(b.approved_amount) || 0,
       actual_amount: Number(b.actual_amount) || 0,
       bill_no: b.bill_no || '',
       vendor: b.vendor || 'Municipal Contractor',
-      paid_on: new Date().toISOString(),
-    };
-    store.expenditures.unshift(entry);
-    writeGovStore(store);
+    });
     return NextResponse.json(entry, { status: 201 });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -74,16 +69,12 @@ export async function PUT(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
-    const idx = store.expenditures.findIndex((e) => String(e.id) === String(b.id));
-    if (idx >= 0) {
-      store.expenditures[idx] = {
-        ...store.expenditures[idx],
-        actual_amount: Number(b.actual_amount) || 0,
-        bill_no: b.bill_no ?? store.expenditures[idx].bill_no,
-      };
-      writeGovStore(store);
-      return NextResponse.json(store.expenditures[idx]);
+    const updated = await updateExpenditureRecord(b.id, {
+      actual_amount: Number(b.actual_amount) || 0,
+      ...(b.bill_no !== undefined ? { bill_no: b.bill_no } : {}),
+    });
+    if (updated) {
+      return NextResponse.json(updated);
     }
     return NextResponse.json({ ok: true });
   } catch (err: any) {

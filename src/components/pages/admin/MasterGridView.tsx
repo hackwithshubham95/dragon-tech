@@ -6,12 +6,14 @@ import {
   CalendarClock,
   ChevronDown,
   Download,
+  FileSpreadsheet,
   Filter,
   GitMerge,
   Layers,
   MoreHorizontal,
   Search,
   Table2,
+  Upload,
   UserCog,
   X,
 } from 'lucide-react';
@@ -42,6 +44,7 @@ import {
 } from '@/components/gov-ui';
 import SanctionDrawer from '@/components/SanctionDrawer';
 import AdminShell from '@/components/AdminShell';
+import ExcelImportModal from './ExcelImportModal';
 import { AccessGate } from './shared';
 
 type SlaFilter = 'all' | 'ok' | 'risk' | 'breached';
@@ -79,6 +82,8 @@ export default function MasterGridView() {
   const [broadcast, setBroadcast] = useState('');
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
+  const [excelOpen, setExcelOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -265,6 +270,40 @@ export default function MasterGridView() {
     flash(`${source.length} rows exported to CSV`);
   };
 
+  const doLiveExcelExport = async () => {
+    setExportBusy(true);
+    setErr('');
+    try {
+      const res = await fetch('/api/admin/excel/export', { method: 'GET', cache: 'no-store' });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        throw new Error(payload?.error || `Export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const fnMatch = /filename="([^"]+)"/.exec(cd);
+      const fileName = fnMatch?.[1] || 'JanSahayak_AI_Live_Snapshot.xlsx';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const countHeader = res.headers.get('X-Export-Complaints');
+      flash(
+        countHeader
+          ? `Live Excel snapshot downloaded (${countHeader} complaints)`
+          : 'Live Excel snapshot downloaded'
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to export live Excel snapshot');
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
   const doCluster = async () => {
     const parent = rows.find((r) => String(r.id) === String(parentId));
     if (!parent) return;
@@ -325,6 +364,21 @@ export default function MasterGridView() {
               <GButton variant="outline" onClick={doExport}>
                 <Download className="w-3.5 h-3.5" /> Export CSV
               </GButton>
+              {designation === 'admin' && (
+                <>
+                  <a href="/api/admin/excel/template" download="JanSahayak_AI_Master_Template.xlsx">
+                    <GButton variant="outline" type="button">
+                      <FileSpreadsheet className="w-3.5 h-3.5" /> Excel Template
+                    </GButton>
+                  </a>
+                  <GButton variant="outline" type="button" loading={exportBusy} onClick={doLiveExcelExport}>
+                    <Download className="w-3.5 h-3.5" /> Export Live Excel
+                  </GButton>
+                  <GButton variant="outline" onClick={() => setExcelOpen(true)}>
+                    <Upload className="w-3.5 h-3.5" /> Import Excel
+                  </GButton>
+                </>
+              )}
               <GButton
                 variant="accent"
                 onClick={() => {
@@ -857,6 +911,16 @@ export default function MasterGridView() {
             load();
           }}
         />
+        {designation === 'admin' && (
+          <ExcelImportModal
+            open={excelOpen}
+            onClose={() => setExcelOpen(false)}
+            onImported={(m) => {
+              flash(m);
+              load();
+            }}
+          />
+        )}
       </AccessGate>
     </AdminShell>
   );

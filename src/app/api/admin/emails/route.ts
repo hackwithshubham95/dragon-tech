@@ -2,7 +2,7 @@
 // Strictly restricted to authorized ADMIN users (401 anonymous, 403 non-admin).
 
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, containsInsensitive } from '@/lib/prisma';
 import { requireAuth } from '@/lib/server-auth';
 import {
   EmailService,
@@ -39,10 +39,10 @@ export async function GET(req: NextRequest) {
     if (complaintId) where.complaint_id = complaintId;
     if (q) {
       where.OR = [
-        { recipient_email: { contains: q } },
-        { cc: { contains: q } },
-        { complaint_token: { contains: q } },
-        { subject: { contains: q } },
+        { recipient_email: containsInsensitive(q) },
+        { cc: containsInsensitive(q) },
+        { complaint_token: containsInsensitive(q) },
+        { subject: containsInsensitive(q) },
       ];
     }
 

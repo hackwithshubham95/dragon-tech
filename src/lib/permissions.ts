@@ -7,7 +7,8 @@ export type UserRole =
   | 'DEPARTMENT_SUPERVISOR'
   | 'FIELD_OFFICER'
   | 'SENIOR_OFFICER'
-  | 'ADMIN';
+  | 'ADMIN'
+  | 'AUDITOR';
 
 export type PermissionAction =
   | 'COMPLAINT_CREATE'
@@ -71,6 +72,9 @@ const ROLE_PERMISSIONS: Record<UserRole, PermissionAction[]> = {
     'COMPLAINT_REOPEN',
     'CONFIG_MANAGE',
   ],
+  AUDITOR: [
+    'COMPLAINT_VIEW_ALL',
+  ],
 };
 
 export function hasPermission(role: string, action: PermissionAction): boolean {
@@ -95,6 +99,8 @@ export function getDefaultDashboardPath(role: string): string {
       return '/staff/ledger';
     case 'ADMIN':
       return '/staff/admin';
+    case 'AUDITOR':
+      return '/admin/audit';
     default:
       return '/';
   }

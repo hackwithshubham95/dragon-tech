@@ -573,9 +573,9 @@ export default function AiChatbot({
   const resolveMunicipalDeptForMaster = (masterDeptId?: string, categoryId?: string) => {
     const codeMap: Record<string, string> = {
       D001: 'PWD', D002: 'WTR', D003: 'SWM', D004: 'SAN', D005: 'ELE',
-      D006: 'PWD', D007: 'PWD', D008: 'PWD', D009: 'SWM', D010: 'SWM',
-      D011: 'PWD', D012: 'PWD', D013: 'WTR', D014: 'SWM', D015: 'SWM',
-      D016: 'ELE', D017: 'SWM', D018: 'SWM', D019: 'PWD', D020: 'SWM',
+      D006: 'GENERAL', D007: 'GENERAL', D008: 'PWD', D009: 'GENERAL', D010: 'GENERAL',
+      D011: 'GENERAL', D012: 'PWD', D013: 'GENERAL', D014: 'SWM', D015: 'GENERAL',
+      D016: 'GENERAL', D017: 'GENERAL', D018: 'GENERAL', D019: 'PWD', D020: 'GENERAL',
     };
     const catOverride: Record<string, string> = { C006: 'SWM', C007: 'SWM', C008: 'SAN' };
     const code = (categoryId && catOverride[categoryId]) || (masterDeptId && codeMap[masterDeptId]) || '';

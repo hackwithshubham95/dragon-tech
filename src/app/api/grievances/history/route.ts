@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, containsInsensitive } from '@/lib/prisma';
 import { requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
@@ -19,10 +19,10 @@ export async function GET(req: NextRequest) {
     if (departmentId) where.department_id = departmentId;
     if (q) {
       where.OR = [
-        { complaint_text: { contains: q } },
-        { category: { contains: q } },
-        { broad_location_locality: { contains: q } },
-        { broad_location_taluka: { contains: q } },
+        { complaint_text: containsInsensitive(q) },
+        { category: containsInsensitive(q) },
+        { broad_location_locality: containsInsensitive(q) },
+        { broad_location_taluka: containsInsensitive(q) },
       ];
     }
 

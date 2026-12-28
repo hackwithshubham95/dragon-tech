@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requirePermission, requireStaff } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
 
 export async function GET(req: NextRequest) {
   try {
@@ -9,6 +10,21 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const grievanceId = searchParams.get('grievance_id');
     const status = searchParams.get('status');
+
+    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
+
+    if (grievanceId && !canViewSensitive) {
+      const target = await prisma.complaint.findFirst({
+        where: { OR: [{ id: grievanceId }, { complaint_id: grievanceId }] },
+        select: { sensitive_flag: true, identity_protection_flag: true },
+      });
+      if (SecurityGuard.isSensitiveComplaintRecord(target)) {
+        return NextResponse.json(
+          { error: 'Forbidden: Sensitive inspection records are restricted to Supervisor, Senior Officer, or Admin.' },
+          { status: 403 }
+        );
+      }
+    }
 
     const where: any = {};
     if (grievanceId) where.complaint_id = grievanceId;
@@ -20,6 +36,8 @@ export async function GET(req: NextRequest) {
         complaint: {
           select: {
             status: true,
+            sensitive_flag: true,
+            identity_protection_flag: true,
             evidence: { orderBy: { created_at: 'desc' }, take: 1 },
           },
         },
@@ -27,7 +45,11 @@ export async function GET(req: NextRequest) {
       orderBy: { created_at: 'desc' },
     });
 
-    let mapped = reports.map((r) => ({
+    const visibleReports = canViewSensitive
+      ? reports
+      : reports.filter((r) => !SecurityGuard.isSensitiveComplaintRecord(r.complaint));
+
+    let mapped = visibleReports.map((r) => ({
       id: r.id,
       grievance_id: r.complaint_id,
       engineer_name: r.inspector?.name || 'Junior Engineer',

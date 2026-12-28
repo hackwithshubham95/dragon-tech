@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AdminShell from '@/components/AdminShell';
+import { AccessGate } from '@/components/pages/admin/shared';
 import {
   Wrench,
   Bot,
@@ -108,6 +109,7 @@ export default function AgenticToolsPage() {
 
   return (
     <AdminShell>
+      <AccessGate module="agentic">
       <div className="space-y-6">
       {/* Header with Hackathon Spec Card 06 */}
       <div className="bg-slate-950 text-white rounded-3xl p-6 sm:p-8 border border-slate-800 shadow-xl space-y-5">
@@ -504,6 +506,7 @@ export default function AgenticToolsPage() {
         </div>
       </div>
       </div>
+      </AccessGate>
     </AdminShell>
   );
 }

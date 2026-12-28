@@ -1,13 +1,16 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { readGovStore } from '@/lib/gov-store';
+import { getUpvotesMap, listCitizenFeedbacks } from '@/lib/portal-store';
 import { mapCategoryToUiKey, mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
+import { requireStaff } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const [complaints, zones, departments, approvals, inspections] = await Promise.all([
+    const auth = requireStaff(req);
+    if ('response' in auth) return auth.response;
+    const [complaints, zones, departments, approvals, inspections, upvotesMap, feedbacks] = await Promise.all([
       prisma.complaint.findMany({
         include: {
           department: true,
@@ -23,10 +26,11 @@ export async function GET() {
       prisma.department.findMany({ where: { is_active: true }, orderBy: { code: 'asc' } }),
       prisma.approval.findMany(),
       prisma.inspectionReport.findMany(),
+      getUpvotesMap(),
+      listCitizenFeedbacks(),
     ]);
 
-    const store = readGovStore();
-    const uiList = complaints.map((c) => mapComplaintToUiGrievance(c, store.upvotes));
+    const uiList = complaints.map((c) => mapComplaintToUiGrievance(c, upvotesMap));
     const now = Date.now();
 
     const total = uiList.length;
@@ -119,7 +123,7 @@ export async function GET() {
       };
     });
 
-    const fbRatings = store.feedbacks.map((f) => f.rating).filter((r) => r > 0);
+    const fbRatings = feedbacks.map((f) => f.rating).filter((r) => r > 0);
     const satisfaction = fbRatings.length
       ? Math.round((fbRatings.reduce((a, b) => a + b, 0) / fbRatings.length) * 10) / 10
       : 4.3;

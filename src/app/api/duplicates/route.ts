@@ -4,7 +4,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DuplicateService } from '@/lib/services/duplicate-service';
-import { getAuthenticatedUser, requireStaff } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
+import { requireMutableStaff, requireStaff } from '@/lib/server-auth';
 
 export async function GET(req: NextRequest) {
   try {
@@ -20,6 +21,15 @@ export async function GET(req: NextRequest) {
       });
       if (!target) {
         return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
+      }
+      if (
+        SecurityGuard.isSensitiveComplaintRecord(target) &&
+        !SecurityGuard.canAccessSensitiveDetails(auth.user, true)
+      ) {
+        return NextResponse.json(
+          { error: 'Forbidden: Sensitive duplicate analysis restricted to Supervisor, Senior Officer, or Admin.' },
+          { status: 403 }
+        );
       }
       const analysis = await DuplicateService.detectDuplicates({
         department_id: target.department_id,
@@ -53,6 +63,8 @@ export async function GET(req: NextRequest) {
               status: true,
               urgency: true,
               priority: true,
+              sensitive_flag: true,
+              identity_protection_flag: true,
               created_at: true,
               sla_deadline: true,
               department: { select: { name: true, code: true } },
@@ -96,11 +108,20 @@ export async function GET(req: NextRequest) {
       }),
     ]);
 
+    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
     const enrichedIncidents = incidents.map((inc) => {
-      const dates = inc.complaints.map((c) => new Date(c.created_at).getTime()).sort((a, b) => a - b);
+      const visibleComplaints = canViewSensitive
+        ? inc.complaints
+        : inc.complaints.map((c) =>
+            SecurityGuard.isSensitiveComplaintRecord(c)
+              ? SecurityGuard.redactSensitivePrismaComplaint(c)
+              : c
+          );
+      const dates = visibleComplaints.map((c) => new Date(c.created_at).getTime()).sort((a, b) => a - b);
       return {
         ...inc,
-        related_count: inc.complaints.length,
+        complaints: visibleComplaints,
+        related_count: visibleComplaints.length,
         first_reported_at: dates.length ? new Date(dates[0]).toISOString() : inc.created_at,
         most_recent_report_at: dates.length ? new Date(dates[dates.length - 1]).toISOString() : inc.created_at,
       };
@@ -124,13 +145,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const sessionUser = getAuthenticatedUser(req);
-    if (!sessionUser || sessionUser.role === 'CITIZEN') {
-      return NextResponse.json(
-        { error: 'Authorization required: Only municipal staff can execute duplicate review or scans.' },
-        { status: sessionUser ? 403 : 401 }
-      );
-    }
+    const auth = requireMutableStaff(req);
+    if ('response' in auth) return auth.response;
+    const sessionUser = auth.user;
 
     const body = await req.json();
     const { action } = body;

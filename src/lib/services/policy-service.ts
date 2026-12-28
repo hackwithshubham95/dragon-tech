@@ -11,6 +11,7 @@
 import { AiIntakeResult } from './ai-intake';
 import { prisma } from '@/lib/prisma';
 import { readGovStore } from '@/lib/gov-store';
+import { readRuntimeGovernanceStoreAsync } from '@/lib/portal-store';
 import { mapMasterDeptToCode, resolveMasterDeptCodeStrict } from './fk-resolver';
 import { cosineSimilarityDense } from './vector-store';
 import { generateDenseEmbedding } from './embedding-service';
@@ -233,7 +234,7 @@ export class PolicyService {
       }
     }
 
-    const runtimeConfig = readRuntimeGovernanceConfig();
+    const runtimeConfig = await readRuntimeGovernanceStoreAsync();
     return this.evaluatePolicy(intake, departments, categoryMasterRows, targetCategoryId, {
       runtimeConfig,
       embeddingScoresByCategoryId: embScores,
@@ -392,7 +393,8 @@ export class PolicyService {
       );
       const dMatch =
         exactDept ||
-        (strictCode ? departments.find((d) => d.code.toUpperCase() === strictCode) : undefined);
+        (strictCode ? departments.find((d) => d.code.toUpperCase() === strictCode) : undefined) ||
+        (strictCode === 'GENERAL' ? departments.find((d) => d.code.toUpperCase() === 'SWM') : undefined);
 
       if (dMatch) {
         deptId = dMatch.id;

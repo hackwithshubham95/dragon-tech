@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import { createHoliday, deleteHoliday, getSlaConfigStore, updateEscalationTier } from '@/lib/portal-store';
 import { mapCategoryToUiKey } from '@/lib/prisma-mappers';
 import { requirePermission, requireStaff } from '@/lib/server-auth';
 
@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
       include: { department: true },
       orderBy: { name: 'asc' },
     });
-    const store = readGovStore();
+    const { tiers, holidays } = await getSlaConfigStore();
 
     const rules = categories.map((c) => ({
       id: c.id,
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
       updated_at: c.updated_at.toISOString(),
     }));
 
-    return NextResponse.json({ rules, tiers: store.tiers, holidays: store.holidays });
+    return NextResponse.json({ rules, tiers, holidays });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -41,14 +41,11 @@ export async function PUT(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
 
     if (b.kind === 'tier') {
-      const idx = store.tiers.findIndex((t) => String(t.id) === String(b.id));
-      if (idx >= 0) {
-        store.tiers[idx] = { ...store.tiers[idx], ...b };
-        writeGovStore(store);
-        return NextResponse.json(store.tiers[idx]);
+      const updatedTier = await updateEscalationTier(b.id, b);
+      if (updatedTier) {
+        return NextResponse.json(updatedTier);
       }
       return NextResponse.json({ error: 'Tier not found' }, { status: 404 });
     }
@@ -72,19 +69,15 @@ export async function POST(req: NextRequest) {
     if ('response' in auth) return auth.response;
 
     const b = await req.json();
-    const store = readGovStore();
 
     if (b.kind === 'holiday') {
-      const entry = {
-        id: Date.now(),
+      const entry = await createHoliday({
         name_en: b.name_en,
         name_mr: b.name_mr || b.name_en,
         holiday_date: b.holiday_date,
         pauses_sla: b.pauses_sla !== false,
-        kind: b.kind_label || 'public',
-      };
-      store.holidays.push(entry);
-      writeGovStore(store);
+        kind_label: b.kind_label || 'public',
+      });
       return NextResponse.json(entry, { status: 201 });
     }
 
@@ -109,11 +102,12 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = requirePermission(req, 'CONFIG_MANAGE');
+    if ('response' in auth) return auth.response;
+
     const b = await req.json();
-    const store = readGovStore();
     if (b.kind === 'holiday') {
-      store.holidays = store.holidays.filter((h) => String(h.id) !== String(b.id));
-      writeGovStore(store);
+      await deleteHoliday(b.id);
     }
     return NextResponse.json({ ok: true });
   } catch (err: any) {

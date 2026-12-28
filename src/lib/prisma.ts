@@ -5,8 +5,23 @@ const globalForPrisma = globalThis as unknown as {
   prismaSqliteConfigured: boolean | undefined;
 };
 
+export function isPostgresProvider(): boolean {
+  const url = (process.env.DATABASE_URL || '').trim().toLowerCase();
+  return url.startsWith('postgres://') || url.startsWith('postgresql://');
+}
+
+/**
+ * Provider-aware case-insensitive substring filter.
+ * SQLite rejects `mode: 'insensitive'`, while PostgreSQL requires it for case-insensitive matching.
+ */
+export function containsInsensitive(value: string): any {
+  return isPostgresProvider()
+    ? { contains: value, mode: 'insensitive' }
+    : { contains: value };
+}
+
 function buildPrismaOptions(): ConstructorParameters<typeof PrismaClient>[0] {
-  const baseUrl = process.env.DATABASE_URL || '';
+  const baseUrl = (process.env.DATABASE_URL || '').trim();
   const log: ('warn' | 'error')[] =
     process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'];
 
@@ -19,6 +34,18 @@ function buildPrismaOptions(): ConstructorParameters<typeof PrismaClient>[0] {
     const tunedUrl = extras.length > 0 ? `${baseUrl}${sep}${extras.join('&')}` : baseUrl;
     return { log, datasourceUrl: tunedUrl };
   }
+
+  const lower = baseUrl.toLowerCase();
+  if (lower.startsWith('postgres://') || lower.startsWith('postgresql://')) {
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    const extras: string[] = [];
+    if (!lower.includes('connect_timeout=')) extras.push('connect_timeout=30');
+    if (!lower.includes('pool_timeout=')) extras.push('pool_timeout=30');
+    if (lower.includes('-pooler') && !lower.includes('pgbouncer=')) extras.push('pgbouncer=true');
+    const tunedUrl = extras.length > 0 ? `${baseUrl}${sep}${extras.join('&')}` : baseUrl;
+    return { log, datasourceUrl: tunedUrl };
+  }
+
   return { log };
 }
 
@@ -26,7 +53,7 @@ export const prisma = globalForPrisma.prisma ?? new PrismaClient(buildPrismaOpti
 
 if (
   !globalForPrisma.prismaSqliteConfigured &&
-  (!process.env.DATABASE_URL || process.env.DATABASE_URL.startsWith('file:'))
+  Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('file:'))
 ) {
   globalForPrisma.prismaSqliteConfigured = true;
   prisma

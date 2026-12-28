@@ -36,6 +36,8 @@ import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/
 import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
+import { AccessGate } from './shared';
+import { isReadOnly } from '@/lib/roles';
 
 export default function CaseFileView({ id }: { id: string }) {
   const { t, pick, tCategory, tDesignation } = useI18n();
@@ -62,10 +64,10 @@ export default function CaseFileView({ id }: { id: string }) {
     try {
       const [rows, ev, ins, ap, f, traceRes, emailsRes] = await Promise.all([
         apiGet<Grievance[]>('grievances', { id }),
-        apiGet<GEvent[]>('events', { grievance_id: id }),
-        apiGet<Inspection[]>('inspections', { grievance_id: id }),
-        apiGet<Approval[]>('approvals', { grievance_id: id }),
-        apiGet<Feedback[]>('feedback', { grievance_id: id }),
+        apiGet<GEvent[]>('events', { grievance_id: id }).catch(() => []),
+        apiGet<Inspection[]>('inspections', { grievance_id: id }).catch(() => []),
+        apiGet<Approval[]>('approvals', { grievance_id: id }).catch(() => []),
+        apiGet<Feedback[]>('feedback', { grievance_id: id }).catch(() => []),
         fetch(`/api/complaints/${encodeURIComponent(id)}/trace?view=OFFICER`)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
@@ -133,14 +135,47 @@ export default function CaseFileView({ id }: { id: string }) {
     );
   }
 
+  const readOnly = isReadOnly(designation);
+  const restricted = Boolean(g.sensitive_redacted);
+
   return (
     <AdminShell>
+      <AccessGate module="grid">
       <div className="max-w-6xl mx-auto space-y-5">
         <Link href="/admin" className="inline-flex items-center gap-1.5 text-[13px] font-bold text-muted hover:text-brand">
           <ArrowLeft className="w-4 h-4" /> {t('navOverview')}
         </Link>
 
         {err && <ErrorNote message={err} onRetry={load} />}
+
+        {restricted ? (
+          <Card className="p-5 sm:p-7 space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[12px] font-bold text-brand bg-brand-50 px-2.5 py-1 rounded-lg">{g.token}</span>
+              <StatusBadge status={g.status} />
+              <PriorityBadge priority={g.priority} />
+              <StateBadge tone={redressalState(g).tone}>{redressalState(g).label}</StateBadge>
+            </div>
+            <h1 className="font-display text-[22px] sm:text-[26px] leading-tight">Restricted sensitive case</h1>
+            <p className="text-[13.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3.5">
+              Detailed grievance text, citizen identity, evidence, timeline notes, and trace details are restricted to Department Supervisor, Senior Officer, or Admin roles.
+            </p>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-line p-3">
+                <p className="text-[10.5px] uppercase tracking-wider text-muted font-bold flex items-center gap-1.5">
+                  <CalendarClock className="w-3.5 h-3.5" /> {t('slaPromise')}
+                </p>
+                <p className="text-[13px] font-semibold mt-1">{fmtDate(g.due_at)}</p>
+              </div>
+              <div className="rounded-xl border border-line p-3">
+                <p className="text-[10.5px] uppercase tracking-wider text-muted font-bold">Policy status</p>
+                <p className="text-[13px] font-semibold mt-1">Restricted oversight</p>
+              </div>
+            </div>
+            <SlaBar g={g} />
+          </Card>
+        ) : (
+        <>
 
         <Card className="p-5 sm:p-7">
           <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -260,15 +295,17 @@ export default function CaseFileView({ id }: { id: string }) {
             <h2 className="font-display text-xl mb-5">{t('timeline')}</h2>
             {events.length === 0 ? <p className="text-sm text-muted">{t('noData')}</p> : <TimelineList events={events} />}
 
-            <div className="mt-6 pt-5 border-t border-line">
-              <p className="text-[13px] font-bold mb-2 flex items-center gap-1.5">
-                <MessageSquarePlus className="w-4 h-4 text-brand" /> {t('addNote')}
-              </p>
-              <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('remarks')} className="min-h-[72px]" />
-              <Button className="mt-3" size="sm" loading={busy} onClick={addNote} disabled={note.trim().length < 3}>
-                {t('post')}
-              </Button>
-            </div>
+            {!readOnly && (
+              <div className="mt-6 pt-5 border-t border-line">
+                <p className="text-[13px] font-bold mb-2 flex items-center gap-1.5">
+                  <MessageSquarePlus className="w-4 h-4 text-brand" /> {t('addNote')}
+                </p>
+                <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('remarks')} className="min-h-[72px]" />
+                <Button className="mt-3" size="sm" loading={busy} onClick={addNote} disabled={note.trim().length < 3}>
+                  {t('post')}
+                </Button>
+              </div>
+            )}
           </Card>
 
           <div className="space-y-5">
@@ -434,7 +471,10 @@ export default function CaseFileView({ id }: { id: string }) {
             </Card>
           </div>
         </div>
+        </>
+        )}
       </div>
+      </AccessGate>
     </AdminShell>
   );
 }

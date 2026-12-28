@@ -7,7 +7,7 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SlaRiskService } from '@/lib/services/sla-risk-service';
-import { requireStaff } from '@/lib/server-auth';
+import { requireMutableStaff, requireStaff } from '@/lib/server-auth';
 import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 function verifyCronSecretHeader(req: NextRequest): { provided: boolean; valid: boolean } {
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       }
       isCronCaller = true;
     } else {
-      const auth = requireStaff(req);
+      const auth = requireMutableStaff(req);
       if ('response' in auth) return auth.response;
       sessionUser = auth.user;
     }

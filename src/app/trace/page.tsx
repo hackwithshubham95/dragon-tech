@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
+import { AccessGate } from '@/components/pages/admin/shared';
 import {
   Layers,
   Search,
@@ -114,6 +115,7 @@ export default function GlobalTraceHubPage() {
 
   return (
     <AdminShell>
+      <AccessGate module="trace">
       <div className="bg-slate-950 text-slate-100 rounded-2xl overflow-hidden pb-12 border border-slate-800">
       {/* Header */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-indigo-900/40 py-8 px-4 sm:px-6">
@@ -415,6 +417,7 @@ export default function GlobalTraceHubPage() {
         </div>
       </div>
       </div>
+      </AccessGate>
     </AdminShell>
   );
 }

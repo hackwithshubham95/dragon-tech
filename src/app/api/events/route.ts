@@ -3,7 +3,8 @@ import { prisma } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 import { mapPrismaStatusToStage } from '@/lib/prisma-mappers';
-import { getAuthenticatedUser, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { getAuthenticatedUser, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
 
 export async function GET(req: NextRequest) {
   try {
@@ -17,11 +18,13 @@ export async function GET(req: NextRequest) {
     if (!complaint) return NextResponse.json([]);
 
     const sessionUser = getAuthenticatedUser(req);
-    const staff = isStaffRole(sessionUser?.role);
     const owner = Boolean(sessionUser && sessionUser.id === complaint.citizen_id);
-    if (complaint.sensitive_flag && !staff && !owner) {
+    const canViewSensitive = Boolean(
+      sessionUser && (owner || SecurityGuard.canAccessSensitiveDetails(sessionUser, true))
+    );
+    if (SecurityGuard.isSensitiveComplaintRecord(complaint) && !canViewSensitive) {
       return NextResponse.json(
-        { error: 'Unauthorized: sensitive case events require owner or staff authentication.' },
+        { error: 'Unauthorized: sensitive case events require owner, Supervisor, Senior Officer, or Admin authentication.' },
         { status: sessionUser ? 403 : 401 }
       );
     }
@@ -62,6 +65,13 @@ export async function POST(req: NextRequest) {
   try {
     const auth = requireAuth(req);
     if ('response' in auth) return auth.response;
+
+    if (isReadOnlyStaffRole(auth.user.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${auth.user.role}' is read-only and cannot add case notes.` },
+        { status: 403 }
+      );
+    }
 
     const b = await req.json();
     const complaint = await prisma.complaint.findFirst({

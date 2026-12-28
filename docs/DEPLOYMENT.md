@@ -1,6 +1,6 @@
 # JanSahayak AI — Deployment Preparation & Hosting Guide (T14)
 
-> **Status Summary:** External scheduler `CRON_SECRET` endpoint authentication is **IMPLEMENTED** in `src/app/api/sla-risks/route.ts`. PostgreSQL database switch, migration of `data/gov-store.json` into SQLite/PostgreSQL, and external object-storage upload for base64 photos remain **NOT IMPLEMENTED** in this repository by design until a production hosting target is explicitly approved.
+> **Status Summary:** External scheduler `CRON_SECRET` endpoint authentication is **IMPLEMENTED** in `src/app/api/sla-risks/route.ts`. PostgreSQL (`Neon`) shared schema/data migration and `data/gov-store.json` PostgreSQL model migration (`portal-store.ts`) are **IMPLEMENTED**. External object-storage upload for base64 photos remains **NOT IMPLEMENTED** in this repository.
 
 ---
 
@@ -25,23 +25,20 @@ Configure these in your hosting platform secret manager (never commit `.env`):
 
 ## 2. Database Migration & PostgreSQL Parity
 
-`prisma/schema.postgresql.prisma` maintains field-for-field schema parity with `prisma/schema.prisma` (including `AuditLog` T3 fields, `TextEmbedding` T4 table, and `Complaint.reopen_count` / `auto_resolve_verdict_json`).
+`prisma/schema.prisma` now targets **PostgreSQL** (with `directUrl = env("DIRECT_URL")`), `prisma/migrations/0_init_postgresql/` holds the PostgreSQL baseline migration, and `prisma/schema.sqlite.prisma` preserves the SQLite schema for isolated local test suites.
 
-**Current State (`NOT IMPLEMENTED` awaiting hosting approval):**
-- The workspace intentionally remains on local zero-dependency SQLite (`prisma/dev.db`) during evaluation.
-- Switching to PostgreSQL requires:
-  1. Copying `prisma/schema.postgresql.prisma` over `prisma/schema.prisma`.
-  2. Setting `DATABASE_URL` to your managed PostgreSQL instance (e.g. Neon, Supabase, RDS, Cloud SQL).
-  3. Running `npx prisma migrate deploy` and seeding initial directory/category master records (`node prisma/seed.js` & `node prisma/import-synthetic-dataset.js --apply`).
-  4. Backfilling embeddings via `node scripts/backfill-embeddings.js`.
+**Current State (`IMPLEMENTED` for Neon PostgreSQL):**
+- Active application runtime connects to Neon PostgreSQL via pooled `DATABASE_URL` and direct `DIRECT_URL` (`connect_timeout=30` added automatically in `src/lib/prisma.ts`).
+- `scripts/migrate-sqlite-to-pg.js` provides repeatable strict transfer + field-by-field parity verification from SQLite snapshots.
+- All `data/gov-store.json` sections run on PostgreSQL models via `src/lib/portal-store.ts` when `DATABASE_URL` is PostgreSQL.
 
 ---
 
 ## 3. Ephemeral Filesystem & Photo Storage Considerations
 
-Hosting platforms with ephemeral or read-only containers (e.g. Vercel Serverless, Cloud Run without persistent volumes) require two deferred storage migrations before horizontal scaling (**marked `NOT IMPLEMENTED` until approved**):
+Hosting platforms with ephemeral or read-only containers (e.g. Vercel Serverless, Cloud Run without persistent volumes) are ready for shared DB/governance persistence, with binary photo storage deferred:
 
-1. **`data/gov-store.json` Migration (`NOT IMPLEMENTED`):** Currently stores announcements, `/admin/ai` runtime settings (`ai_settings`, `keywords`), feedback/upvotes mirror, and UI event mirrors on local disk. On multi-instance serverless hosts, disk writes do not persist across cold starts; move these tables into Prisma models before multi-replica production rollout.
+1. **`data/gov-store.json` Migration (`IMPLEMENTED` on PostgreSQL):** Replaced on PostgreSQL by the 12 portal Prisma models via `src/lib/portal-store.ts` (keeping local `gov-store.json` fallback only on isolated SQLite tests).
 2. **Evidence Photo Storage (`NOT IMPLEMENTED`):** Currently uploaded complaint/inspection photos are stored inline as base64 data URLs (`file_url`) or local paths. In production, upload binary assets to S3 / GCS / Cloudflare R2 via pre-signed URLs and persist only CDN object keys in `ComplaintEvidence`.
 
 ---

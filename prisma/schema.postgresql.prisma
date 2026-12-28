@@ -9,8 +9,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model User {
@@ -37,6 +38,7 @@ model User {
   approvals           Approval[]
   human_reviews       HumanReview[]
   email_logs          EmailNotificationLog[]
+  upvotes             ComplaintUpvote[]
 
   @@map("users")
 }
@@ -68,14 +70,20 @@ model UserRole {
 }
 
 model Department {
-  id            String             @id @default(uuid())
-  name          String
-  code          String             @unique
-  description   String
-  contact_email String
-  is_active     Boolean            @default(true)
-  created_at    DateTime           @default(now())
-  updated_at    DateTime           @updatedAt
+  id                      String             @id @default(uuid())
+  name                    String
+  code                    String             @unique // SWM, SAN, WTR, PWD, ELE, GENERAL
+  description             String
+  contact_email           String
+  officer_name            String?
+  officer_email           String?
+  verified_at             DateTime?
+  verification_token_hash String?
+  token_expires_at        DateTime?
+  updated_by              String?
+  is_active               Boolean            @default(true)
+  created_at              DateTime           @default(now())
+  updated_at              DateTime           @updatedAt
 
   zones          DepartmentZone[]
   officers       Officer[]
@@ -105,16 +113,21 @@ model DepartmentZone {
 }
 
 model Officer {
-  id            String   @id @default(uuid())
-  user_id       String   @unique
-  department_id String
-  designation   String
-  employee_id   String   @unique
-  phone         String
-  badge_no      String
-  is_available  Boolean  @default(true)
-  created_at    DateTime @default(now())
-  updated_at    DateTime @updatedAt
+  id                      String    @id @default(uuid())
+  user_id                 String    @unique
+  department_id           String
+  designation             String
+  employee_id             String    @unique
+  phone                   String
+  badge_no                String
+  configured_email        String?
+  verified_at             DateTime?
+  verification_token_hash String?
+  token_expires_at        DateTime?
+  updated_by              String?
+  is_available            Boolean   @default(true)
+  created_at              DateTime  @default(now())
+  updated_at              DateTime  @updatedAt
 
   user       User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
   department Department @relation(fields: [department_id], references: [id], onDelete: Cascade)
@@ -192,6 +205,9 @@ model Complaint {
   assigned_officer_id      String?
   sensitive_flag           Boolean   @default(false)
   identity_protection_flag Boolean   @default(false)
+  needs_officer            Boolean   @default(false)
+  content_fingerprint      String?   @unique
+  legacy_upvote_offset     Int       @default(0)
   confidence_score         Float?
   reopen_count             Int       @default(0)
   affected_population      String?
@@ -224,6 +240,8 @@ model Complaint {
   duplicate_source_reviews   DuplicateCandidateReview[] @relation("DuplicateSource")
   duplicate_target_reviews   DuplicateCandidateReview[] @relation("DuplicateCandidate")
   email_logs                 EmailNotificationLog[]
+  upvotes                    ComplaintUpvote[]
+  feedbacks                  CitizenFeedback[]
 
   @@index([department_id, status, created_at])
   @@index([root_incident_id])
@@ -687,13 +705,14 @@ model EmailNotificationLog {
   complaint_token     String?
   recipient_user_id   String?
   recipient_email     String
+  cc                  String?
   recipient_role      String?
-  notification_type   String    // REGISTRATION_CONFIRMATION | STATUS_UPDATE | OFFICER_ASSIGNMENT | RESOLUTION_NOTIFICATION
+  notification_type   String    // NEW_COMPLAINT | NEW_COMPLAINT_OFFICER | REGISTRATION_CITIZEN | COMPLAINT_RECEIVED_CITIZEN | COMPLAINT_STATUS_CITIZEN | ASSIGN_DEPARTMENT | ASSIGN_OFFICER | OFFICER_VERIFY | OFFICER_BACKLOG_SUMMARY
   subject             String
   html_preview        String?
-  provider            String    // resend | simulated
+  provider            String    // smtp | resend | simulated
   provider_message_id String?
-  status              String    @default("PENDING") // PENDING | SENT | FAILED | SIMULATED
+  status              String    @default("PENDING") // PENDING | SENT | FAILED | SIMULATED | SKIPPED_NO_OFFICER | SKIPPED_NO_RECIPIENT
   idempotency_key     String    @unique
   attempt_count       Int       @default(1)
   error_message       String?
@@ -708,5 +727,186 @@ model EmailNotificationLog {
   @@index([complaint_id, created_at])
   @@index([recipient_user_id, created_at])
   @@map("email_notification_logs")
+}
+
+// ============================================================================
+// SHARED PORTAL GOVERNANCE, WORKFORCE, LEDGER, FEEDBACK & UPVOTE MODELS
+// Replaces local data/gov-store.json for multi-laptop Neon PostgreSQL sharing
+// ============================================================================
+
+model SlaEscalationTier {
+  id            Int      @id @default(autoincrement())
+  tier          Int      @unique
+  threshold_pct Int
+  action_label  String
+  notify_role   String
+  channel       String
+  active        Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  @@map("sla_escalation_tiers")
+}
+
+model Holiday {
+  id           Int      @id @default(autoincrement())
+  name_en      String
+  name_mr      String
+  holiday_date String
+  pauses_sla   Boolean  @default(true)
+  kind         String   @default("public")
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  @@unique([holiday_date, name_en])
+  @@map("holidays")
+}
+
+model AiGovernanceSetting {
+  id                     Int      @id @default(1)
+  confidence_threshold   Float    @default(0.85)
+  auto_close_enabled     Boolean  @default(false)
+  auto_triage_enabled    Boolean  @default(true)
+  rag_citations_required Boolean  @default(true)
+  fallback_role          String   @default("desk_operator")
+  updated_by             String
+  updated_at             DateTime @updatedAt
+
+  @@map("ai_governance_settings")
+}
+
+model RagDocument {
+  id          Int       @id @default(autoincrement())
+  title       String
+  doc_type    String
+  version     String
+  pages       Int       @default(1)
+  chunks      Int       @default(0)
+  status      String    @default("uploaded")
+  file_url    String?
+  uploaded_by String
+  created_at  DateTime  @default(now())
+  indexed_at  DateTime?
+
+  @@unique([title, version])
+  @@map("rag_documents")
+}
+
+model PolicyKeyword {
+  id                Int      @id @default(autoincrement())
+  keyword           String   @unique
+  category          String
+  blocks_auto_close Boolean  @default(true)
+  created_at        DateTime @default(now())
+
+  @@map("policy_keywords")
+}
+
+model StaffBeat {
+  id         Int      @id @default(autoincrement())
+  staff_id   String
+  staff_name String
+  ward_id    String
+  beat_note  String
+  created_at DateTime @default(now())
+
+  @@unique([staff_id, ward_id])
+  @@map("staff_beats")
+}
+
+model StaffHandover {
+  id            Int      @id @default(autoincrement())
+  staff_id      String
+  staff_name    String
+  delegate_id   String
+  delegate_name String
+  from_date     String
+  to_date       String
+  reason        String
+  pending_count Int      @default(0)
+  active        Boolean  @default(true)
+  created_at    DateTime @default(now())
+
+  @@unique([staff_id, delegate_id, from_date, to_date])
+  @@map("staff_handovers")
+}
+
+model VendorQuote {
+  id            Int      @id @default(autoincrement())
+  grievance_id  String
+  vendor        String
+  amount        Float
+  gst_pct       Float    @default(18)
+  validity_days Int      @default(30)
+  remarks       String
+  shortlisted   Boolean  @default(false)
+  legacy_key    String?  @unique
+  created_at    DateTime @default(now())
+
+  @@index([grievance_id])
+  @@map("vendor_quotes")
+}
+
+model ExpenditureRecord {
+  id              Int      @id @default(autoincrement())
+  grievance_id    String
+  approved_amount Float
+  actual_amount   Float
+  bill_no         String   @default("")
+  vendor          String
+  paid_on         DateTime @default(now())
+  legacy_key      String?  @unique
+
+  @@index([grievance_id])
+  @@map("expenditure_records")
+}
+
+model CitizenFeedback {
+  id              Int        @id @default(autoincrement())
+  grievance_id    String
+  complaint_id    String?
+  citizen_user_id String?
+  citizen_name    String
+  rating          Int
+  comment         String
+  reopened        Boolean    @default(false)
+  legacy_key      String?    @unique
+  created_at      DateTime   @default(now())
+
+  complaint Complaint? @relation(fields: [complaint_id], references: [id], onDelete: SetNull)
+
+  @@index([grievance_id, created_at])
+  @@index([complaint_id])
+  @@map("citizen_feedbacks")
+}
+
+model PortalAnnouncement {
+  id         Int      @id @default(autoincrement())
+  title_en   String
+  title_mr   String
+  title_hi   String
+  body_en    String
+  body_mr    String
+  body_hi    String
+  category   String
+  ward_id    String?
+  legacy_key String?  @unique
+  created_at DateTime @default(now())
+
+  @@map("portal_announcements")
+}
+
+model ComplaintUpvote {
+  id           String   @id @default(uuid())
+  complaint_id String
+  user_id      String
+  created_at   DateTime @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([complaint_id, user_id])
+  @@index([complaint_id])
+  @@map("complaint_upvotes")
 }
 

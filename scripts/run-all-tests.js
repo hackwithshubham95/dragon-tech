@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { assertSafeTestDatabaseEnv } = require('../tests/test-db-helper');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = (process.env.PORT || '3101').trim() || '3101';
@@ -14,9 +15,9 @@ const PORT = (process.env.PORT || '3101').trim() || '3101';
 function detectNextUsage(filePath) {
   const src = fs.readFileSync(filePath, 'utf8');
   const usesNextStart =
-    /spawn\([\s\S]{0,240}?(?:bin\/next|['"]next['"])[\s\S]{0,100}?['"]start['"]/m.test(src);
+    /spawn\([\s\S]{0,240}?(?:bin\/next|['"]next['"]|\bnextBin\b)[\s\S]{0,100}?['"]start['"]/m.test(src);
   const usesNextDev =
-    /spawn\([\s\S]{0,240}?(?:bin\/next|['"]next['"])[\s\S]{0,100}?['"]dev['"]/m.test(src);
+    /spawn\([\s\S]{0,240}?(?:bin\/next|['"]next['"]|\bnextBin\b)[\s\S]{0,100}?['"]dev['"]/m.test(src);
   return { usesNextStart, usesNextDev };
 }
 
@@ -58,9 +59,16 @@ function parseCounts(kind, output, exitCode) {
 function runProcess(label, cmdArgs, extraEnv, kind) {
   const startMs = Date.now();
   process.stdout.write(`\n▶ Running ${label}...\n`);
+  const childEnv = {
+    ...process.env,
+    DIRECT_URL: '',
+    EMAIL_MODE: 'simulated',
+    DISABLE_SLA_SCHEDULER: 'true',
+    ...(extraEnv || {}),
+  };
   const res = spawnSync(process.execPath, cmdArgs, {
     cwd: ROOT_DIR,
-    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    env: childEnv,
     encoding: 'utf8',
     maxBuffer: 20 * 1024 * 1024,
   });
@@ -141,34 +149,97 @@ function pad(str, width, alignRight = false) {
 }
 
 function main() {
+  assertSafeTestDatabaseEnv(process.env);
   const rows = [];
   let prodBuildFresh = false;
   let buildNum = 0;
 
-  rows.push(runProcess('tsc --noEmit', ['node_modules/typescript/bin/tsc', '--noEmit'], null, 'gate'));
+  // 1. Validate active PostgreSQL schema + TypeScript compilation + i18n parity first
+  rows.push(
+    runProcess(
+      'prisma generate (PostgreSQL)',
+      ['node_modules/prisma/build/index.js', 'generate', '--schema', 'prisma/schema.prisma'],
+      { DATABASE_URL: 'postgresql://placeholder:placeholder@localhost:5432/placeholder', DIRECT_URL: 'postgresql://placeholder:placeholder@localhost:5432/placeholder' },
+      'gate'
+    )
+  );
+  rows.push(runProcess('tsc --noEmit (PostgreSQL)', ['node_modules/typescript/bin/tsc', '--noEmit'], null, 'gate'));
   rows.push(runProcess('scripts/check-i18n-parity.js', ['scripts/check-i18n-parity.js'], null, 'gate'));
 
-  const plan = buildPlan();
+  const sqliteSchemaExists = fs.existsSync(path.join(ROOT_DIR, 'prisma', 'schema.sqlite.prisma'));
+  const sqliteTestEnv = {
+    DATABASE_URL: 'file:./prisma/test-placeholder.db',
+    DIRECT_URL: '',
+  };
 
-  for (const item of plan) {
-    if (item.usesNextStart && !prodBuildFresh) {
-      buildNum++;
-      const buildRow = runProcess(
-        `next build (#${buildNum}, before ${item.relPath})`,
-        ['node_modules/next/dist/bin/next', 'build'],
-        null,
+  try {
+    // 2. Temporarily generate SQLite Prisma Client so all isolated temp SQLite test suites run safely
+    if (sqliteSchemaExists) {
+      rows.push(
+        runProcess(
+          'prisma generate (SQLite tests)',
+          ['node_modules/prisma/build/index.js', 'generate', '--schema', 'prisma/schema.sqlite.prisma'],
+          sqliteTestEnv,
+          'gate'
+        )
+      );
+      rows.push(runProcess('tsc --noEmit (SQLite)', ['node_modules/typescript/bin/tsc', '--noEmit'], null, 'gate'));
+    }
+
+    const plan = buildPlan();
+
+    for (const item of plan) {
+      if (item.usesNextStart && !prodBuildFresh) {
+        buildNum++;
+        const buildRow = runProcess(
+          `next build (#${buildNum}, before ${item.relPath})`,
+          ['node_modules/next/dist/bin/next', 'build'],
+          sqliteTestEnv,
+          'gate'
+        );
+        rows.push(buildRow);
+        prodBuildFresh = buildRow.exitCode === 0;
+      }
+
+      const row = runProcess(
+        item.label,
+        [item.relPath],
+        { ...sqliteTestEnv, ...(item.extraEnv || {}) },
+        item.kind
+      );
+      rows.push(row);
+
+      if (item.usesNextDev) {
+        prodBuildFresh = false;
+      }
+    }
+  } finally {
+    // 3. Always restore active PostgreSQL Prisma Client (wait/retry until Windows releases query_engine DLL handle)
+    let restoreRow = null;
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      try {
+        const prismaDir = path.join(ROOT_DIR, 'node_modules', '.prisma', 'client');
+        if (fs.existsSync(prismaDir)) {
+          for (const f of fs.readdirSync(prismaDir)) {
+            if (/\.tmp\d+$/i.test(f)) fs.rmSync(path.join(prismaDir, f), { force: true });
+          }
+        }
+      } catch {}
+      if (attempt === 1) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+      }
+      restoreRow = runProcess(
+        'prisma generate (Restore PG)',
+        ['node_modules/prisma/build/index.js', 'generate', '--schema', 'prisma/schema.prisma'],
+        { DATABASE_URL: 'postgresql://placeholder:placeholder@localhost:5432/placeholder', DIRECT_URL: 'postgresql://placeholder:placeholder@localhost:5432/placeholder' },
         'gate'
       );
-      rows.push(buildRow);
-      prodBuildFresh = buildRow.exitCode === 0;
+      if (restoreRow.exitCode === 0) break;
+      if (attempt < 8) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+      }
     }
-
-    const row = runProcess(item.label, [item.relPath], item.extraEnv || null, item.kind);
-    rows.push(row);
-
-    if (item.usesNextDev) {
-      prodBuildFresh = false;
-    }
+    if (restoreRow) rows.push(restoreRow);
   }
 
   console.log('\n================================================================================');

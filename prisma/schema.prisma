@@ -1,10 +1,17 @@
+// PostgreSQL Production Schema for JanSahayak AI
+// To use with PostgreSQL:
+// 1. Copy this file to prisma/schema.prisma
+// 2. Set DATABASE_URL to your PostgreSQL connection string in .env
+// 3. Run: npx prisma migrate dev --name init
+
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model User {
@@ -12,7 +19,7 @@ model User {
   name                String
   email               String                    @unique
   phone               String?
-  role                String                    @default("CITIZEN") // CITIZEN, CFC_CLERK, GRIEVANCE_DESK_OPERATOR, DEPARTMENT_SUPERVISOR, FIELD_OFFICER, SENIOR_OFFICER, ADMIN
+  role                String                    @default("CITIZEN")
   password_hash       String?
   department_id       String?
   created_at          DateTime                  @default(now())
@@ -31,13 +38,14 @@ model User {
   approvals           Approval[]
   human_reviews       HumanReview[]
   email_logs          EmailNotificationLog[]
+  upvotes             ComplaintUpvote[]
 
   @@map("users")
 }
 
 model Role {
   id          String      @id @default(uuid())
-  name        String      @unique // CITIZEN, CFC_CLERK, GRIEVANCE_DESK_OPERATOR, DEPARTMENT_SUPERVISOR, FIELD_OFFICER, SENIOR_OFFICER, ADMIN
+  name        String      @unique
   description String
   created_at  DateTime    @default(now())
   updated_at  DateTime    @updatedAt
@@ -64,7 +72,7 @@ model UserRole {
 model Department {
   id                      String             @id @default(uuid())
   name                    String
-  code                    String             @unique // SWM, SAN, WTR, PWD, ELE
+  code                    String             @unique // SWM, SAN, WTR, PWD, ELE, GENERAL
   description             String
   contact_email           String
   officer_name            String?
@@ -105,11 +113,11 @@ model DepartmentZone {
 }
 
 model Officer {
-  id                      String   @id @default(uuid())
-  user_id                 String   @unique
+  id                      String    @id @default(uuid())
+  user_id                 String    @unique
   department_id           String
   designation             String
-  employee_id             String   @unique
+  employee_id             String    @unique
   phone                   String
   badge_no                String
   configured_email        String?
@@ -117,9 +125,9 @@ model Officer {
   verification_token_hash String?
   token_expires_at        DateTime?
   updated_by              String?
-  is_available            Boolean  @default(true)
-  created_at              DateTime @default(now())
-  updated_at              DateTime @updatedAt
+  is_available            Boolean   @default(true)
+  created_at              DateTime  @default(now())
+  updated_at              DateTime  @updatedAt
 
   user       User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
   department Department @relation(fields: [department_id], references: [id], onDelete: Cascade)
@@ -149,7 +157,7 @@ model SlaRule {
   id                      String   @id @default(uuid())
   department_id           String
   category_id             String?
-  priority                String   // LOW, MEDIUM, HIGH, CRITICAL
+  priority                String
   resolution_time_hours   Int
   escalation_time_hours   Int
   reminder_interval_hours Int
@@ -179,25 +187,27 @@ model PolicyRule {
 
 model Complaint {
   id                       String    @id @default(uuid())
-  complaint_id             String    @unique // e.g. MH-MC-2026-00101
+  complaint_id             String    @unique
   citizen_id               String
   original_text            String
-  language                 String    @default("mr") // mr, hi, en
+  language                 String    @default("mr")
   category                 String
   subcategory              String?
   description              String
   location                 String
   latitude                 Float?
   longitude                Float?
-  urgency                  String    @default("MEDIUM") // LOW, MEDIUM, HIGH, EMERGENCY
-  priority                 String    @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
-  status                   String    @default("DRAFT")  // 19 state machine statuses
+  urgency                  String    @default("MEDIUM")
+  priority                 String    @default("MEDIUM")
+  status                   String    @default("DRAFT")
   department_id            String
   zone_id                  String?
   assigned_officer_id      String?
   sensitive_flag           Boolean   @default(false)
   identity_protection_flag Boolean   @default(false)
   needs_officer            Boolean   @default(false)
+  content_fingerprint      String?   @unique
+  legacy_upvote_offset     Int       @default(0)
   confidence_score         Float?
   reopen_count             Int       @default(0)
   affected_population      String?
@@ -230,6 +240,8 @@ model Complaint {
   duplicate_source_reviews   DuplicateCandidateReview[] @relation("DuplicateSource")
   duplicate_target_reviews   DuplicateCandidateReview[] @relation("DuplicateCandidate")
   email_logs                 EmailNotificationLog[]
+  upvotes                    ComplaintUpvote[]
+  feedbacks                  CitizenFeedback[]
 
   @@index([department_id, status, created_at])
   @@index([root_incident_id])
@@ -303,7 +315,7 @@ model ComplaintRelation {
   id                   String   @id @default(uuid())
   parent_complaint_id  String
   related_complaint_id String
-  relation_type        String   // DUPLICATE, DEPENDENT, CHILD
+  relation_type        String
   created_at           DateTime @default(now())
 
   parent  Complaint @relation("ParentComplaint", fields: [parent_complaint_id], references: [id], onDelete: Cascade)
@@ -341,7 +353,7 @@ model InspectionReport {
   recommended_action String
   location_verified  Boolean  @default(true)
   problem_confirmed  Boolean  @default(true)
-  severity           String   @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  severity           String   @default("MEDIUM")
   required_work      String?
   materials_required String?
   notes              String?
@@ -363,7 +375,7 @@ model WorkOrder {
   description        String
   scheduled_start    DateTime?
   scheduled_end      DateTime?
-  status             String    @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED, CANCELLED
+  status             String    @default("PENDING")
   created_at         DateTime  @default(now())
   updated_at         DateTime  @updatedAt
 
@@ -395,8 +407,8 @@ model Approval {
   id            String    @id @default(uuid())
   complaint_id  String
   approver_id   String
-  approval_type String    // WORK_ORDER, RESOLUTION, SENSITIVE_CLOSURE, ESCALATION
-  status        String    @default("PENDING") // PENDING, APPROVED, REJECTED
+  approval_type String
+  status        String    @default("PENDING")
   comments      String?
   approved_at   DateTime?
   created_at    DateTime  @default(now())
@@ -411,7 +423,7 @@ model HumanReview {
   id             String    @id @default(uuid())
   complaint_id   String
   reviewer_id    String?
-  status         String    @default("PENDING") // PENDING, APPROVED, MODIFIED, REJECTED
+  status         String    @default("PENDING")
   review_reason  String
   findings       String?
   recommendation String?
@@ -428,11 +440,11 @@ model Notification {
   id              String   @id @default(uuid())
   user_id         String
   complaint_id    String?
-  channel         String   @default("IN_APP") // IN_APP, SMS, EMAIL
+  channel         String   @default("IN_APP")
   title           String
   message         String
   is_read         Boolean  @default(false)
-  delivery_status String   @default("DELIVERED") // DELIVERED, PENDING, FAILED
+  delivery_status String   @default("DELIVERED")
   sent_at         DateTime @default(now())
   created_at      DateTime @default(now())
 
@@ -446,8 +458,8 @@ model AuditLog {
   id           String   @id @default(uuid())
   user_id      String?
   actor_type   String?  // HUMAN, AI_SYSTEM, SYSTEM
-  agent_name   String?  // INTAKE_AGENT, POLICY_AGENT, RAG_AGENT, DUPLICATE_AGENT, SLA_AGENT, TOOL_ASSIGNMENT, TOOL_WEBHOOK, TOOL_NOTIFICATION, AUTO_RESOLVE_AGENT
-  model_name   String?  // e.g. gemini-3.6-flash or deterministic-rules-v1
+  agent_name   String?
+  model_name   String?
   confidence   Float?
   reasoning    String?
   complaint_id String?
@@ -471,7 +483,7 @@ model ModelVersion {
   model_name         String
   version            String
   provider           String
-  status             String    @default("ACTIVE") // ACTIVE, CANDIDATE, DEPRECATED
+  status             String    @default("ACTIVE")
   accuracy_benchmark Float?
   deployed_at        DateTime?
   created_at         DateTime  @default(now())
@@ -579,14 +591,14 @@ model MockGrievanceHistory {
 
 model AgentToolExecutionLog {
   id                String   @id @default(uuid())
-  tool_name         String   // tool_update_database_state | tool_autonomous_assignment | tool_dispatch_webhook | tool_send_multichannel_notification
+  tool_name         String
   action_type       String   @default("AUTONOMOUS")
   complaint_id      String?
   complaint_token   String?
   root_incident_id  String?
   actor_id          String?
   actor_role        String?
-  status            String   // SUCCESS | FAILED | SIMULATED | PENDING
+  status            String
   idempotency_key   String?  @unique
   input_payload     String?
   output_payload    String?
@@ -606,14 +618,14 @@ model SlaRiskAlert {
   complaint_id       String
   complaint_token    String
   department_id      String
-  risk_level         String    // HIGH | BREACHED | PREDICTED_BREACH
+  risk_level         String
   risk_score         Float
   progress_pct       Float
   predicted_breach   Boolean   @default(false)
   reason             String
   recommended_action String
   alert_key          String    @unique
-  status             String    @default("OPEN") // OPEN | ACKNOWLEDGED | RESOLVED
+  status             String    @default("OPEN")
   acknowledged_by_id String?
   acknowledged_at    DateTime?
   created_at         DateTime  @default(now())
@@ -628,8 +640,8 @@ model SlaRiskAlert {
 
 model MonitoringRun {
   id                       String    @id @default(uuid())
-  trigger_type             String    @default("MANUAL") // SCHEDULED | MANUAL | POST_REGISTRATION
-  status                   String    @default("RUNNING") // RUNNING | COMPLETED | FAILED
+  trigger_type             String    @default("MANUAL")
+  status                   String    @default("RUNNING")
   scanned_count            Int       @default(0)
   high_risk_count          Int       @default(0)
   predicted_breach_count   Int       @default(0)
@@ -651,10 +663,10 @@ model DuplicateCandidateReview {
   candidate_complaint_id String
   root_incident_id       String?
   similarity_score       Float
-  confidence_band        String    // UNLIKELY_DUPLICATE | POSSIBLE_RELATIONSHIP | STRONG_DUPLICATE_CANDIDATE | VERY_STRONG_DUPLICATE_CANDIDATE
+  confidence_band        String
   factor_breakdown_json  String?
   explanation            String
-  status                 String    @default("PENDING_REVIEW") // PENDING_REVIEW | CONFIRMED_DUPLICATE | MARKED_SEPARATE
+  status                 String    @default("PENDING_REVIEW")
   reviewed_by_id         String?
   review_notes           String?
   reviewed_at            DateTime?
@@ -672,8 +684,8 @@ model DuplicateCandidateReview {
 model TextEmbedding {
   id          String   @id @default(uuid())
   source_type String   // HISTORY | COMPLAINT
-  source_id   String   // e.g. GRV-00001 or Complaint.id
-  model_name  String   // e.g. gemini-embedding-2 or gemini-embedding-001
+  source_id   String
+  model_name  String
   dimensions  Int
   vector_json String
   masked_text String
@@ -695,12 +707,12 @@ model EmailNotificationLog {
   recipient_email     String
   cc                  String?
   recipient_role      String?
-  notification_type   String    // NEW_COMPLAINT | ASSIGN_DEPARTMENT | ASSIGN_OFFICER | OFFICER_VERIFY
+  notification_type   String    // NEW_COMPLAINT | NEW_COMPLAINT_OFFICER | REGISTRATION_CITIZEN | COMPLAINT_RECEIVED_CITIZEN | COMPLAINT_STATUS_CITIZEN | ASSIGN_DEPARTMENT | ASSIGN_OFFICER | OFFICER_VERIFY | OFFICER_BACKLOG_SUMMARY
   subject             String
   html_preview        String?
   provider            String    // smtp | resend | simulated
   provider_message_id String?
-  status              String    @default("PENDING") // PENDING | SENT | FAILED | SIMULATED | SKIPPED_NO_OFFICER
+  status              String    @default("PENDING") // PENDING | SENT | FAILED | SIMULATED | SKIPPED_NO_OFFICER | SKIPPED_NO_RECIPIENT
   idempotency_key     String    @unique
   attempt_count       Int       @default(1)
   error_message       String?
@@ -715,5 +727,186 @@ model EmailNotificationLog {
   @@index([complaint_id, created_at])
   @@index([recipient_user_id, created_at])
   @@map("email_notification_logs")
+}
+
+// ============================================================================
+// SHARED PORTAL GOVERNANCE, WORKFORCE, LEDGER, FEEDBACK & UPVOTE MODELS
+// Replaces local data/gov-store.json for multi-laptop Neon PostgreSQL sharing
+// ============================================================================
+
+model SlaEscalationTier {
+  id            Int      @id @default(autoincrement())
+  tier          Int      @unique
+  threshold_pct Int
+  action_label  String
+  notify_role   String
+  channel       String
+  active        Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  @@map("sla_escalation_tiers")
+}
+
+model Holiday {
+  id           Int      @id @default(autoincrement())
+  name_en      String
+  name_mr      String
+  holiday_date String
+  pauses_sla   Boolean  @default(true)
+  kind         String   @default("public")
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  @@unique([holiday_date, name_en])
+  @@map("holidays")
+}
+
+model AiGovernanceSetting {
+  id                     Int      @id @default(1)
+  confidence_threshold   Float    @default(0.85)
+  auto_close_enabled     Boolean  @default(false)
+  auto_triage_enabled    Boolean  @default(true)
+  rag_citations_required Boolean  @default(true)
+  fallback_role          String   @default("desk_operator")
+  updated_by             String
+  updated_at             DateTime @updatedAt
+
+  @@map("ai_governance_settings")
+}
+
+model RagDocument {
+  id          Int       @id @default(autoincrement())
+  title       String
+  doc_type    String
+  version     String
+  pages       Int       @default(1)
+  chunks      Int       @default(0)
+  status      String    @default("uploaded")
+  file_url    String?
+  uploaded_by String
+  created_at  DateTime  @default(now())
+  indexed_at  DateTime?
+
+  @@unique([title, version])
+  @@map("rag_documents")
+}
+
+model PolicyKeyword {
+  id                Int      @id @default(autoincrement())
+  keyword           String   @unique
+  category          String
+  blocks_auto_close Boolean  @default(true)
+  created_at        DateTime @default(now())
+
+  @@map("policy_keywords")
+}
+
+model StaffBeat {
+  id         Int      @id @default(autoincrement())
+  staff_id   String
+  staff_name String
+  ward_id    String
+  beat_note  String
+  created_at DateTime @default(now())
+
+  @@unique([staff_id, ward_id])
+  @@map("staff_beats")
+}
+
+model StaffHandover {
+  id            Int      @id @default(autoincrement())
+  staff_id      String
+  staff_name    String
+  delegate_id   String
+  delegate_name String
+  from_date     String
+  to_date       String
+  reason        String
+  pending_count Int      @default(0)
+  active        Boolean  @default(true)
+  created_at    DateTime @default(now())
+
+  @@unique([staff_id, delegate_id, from_date, to_date])
+  @@map("staff_handovers")
+}
+
+model VendorQuote {
+  id            Int      @id @default(autoincrement())
+  grievance_id  String
+  vendor        String
+  amount        Float
+  gst_pct       Float    @default(18)
+  validity_days Int      @default(30)
+  remarks       String
+  shortlisted   Boolean  @default(false)
+  legacy_key    String?  @unique
+  created_at    DateTime @default(now())
+
+  @@index([grievance_id])
+  @@map("vendor_quotes")
+}
+
+model ExpenditureRecord {
+  id              Int      @id @default(autoincrement())
+  grievance_id    String
+  approved_amount Float
+  actual_amount   Float
+  bill_no         String   @default("")
+  vendor          String
+  paid_on         DateTime @default(now())
+  legacy_key      String?  @unique
+
+  @@index([grievance_id])
+  @@map("expenditure_records")
+}
+
+model CitizenFeedback {
+  id              Int        @id @default(autoincrement())
+  grievance_id    String
+  complaint_id    String?
+  citizen_user_id String?
+  citizen_name    String
+  rating          Int
+  comment         String
+  reopened        Boolean    @default(false)
+  legacy_key      String?    @unique
+  created_at      DateTime   @default(now())
+
+  complaint Complaint? @relation(fields: [complaint_id], references: [id], onDelete: SetNull)
+
+  @@index([grievance_id, created_at])
+  @@index([complaint_id])
+  @@map("citizen_feedbacks")
+}
+
+model PortalAnnouncement {
+  id         Int      @id @default(autoincrement())
+  title_en   String
+  title_mr   String
+  title_hi   String
+  body_en    String
+  body_mr    String
+  body_hi    String
+  category   String
+  ward_id    String?
+  legacy_key String?  @unique
+  created_at DateTime @default(now())
+
+  @@map("portal_announcements")
+}
+
+model ComplaintUpvote {
+  id           String   @id @default(uuid())
+  complaint_id String
+  user_id      String
+  created_at   DateTime @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([complaint_id, user_id])
+  @@index([complaint_id])
+  @@map("complaint_upvotes")
 }
 

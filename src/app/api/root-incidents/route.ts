@@ -5,7 +5,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DuplicateService } from '@/lib/services/duplicate-service';
-import { requireStaff } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
+import { requireMutableStaff, requireStaff } from '@/lib/server-auth';
 import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export const dynamic = 'force-dynamic';
@@ -25,12 +26,19 @@ export async function GET(req: NextRequest) {
       const incident = await prisma.rootIncident.findFirst({
         where: { OR: [{ id }, { incident_code: id }] },
         include: {
-          department: true,
+          department: { select: { id: true, name: true, code: true, description: true, is_active: true } },
           zone: true,
           complaints: {
             include: {
               citizen: { select: { name: true, phone: true } },
-              assigned_officer: { include: { user: { select: { name: true } } } },
+              assigned_officer: {
+                select: {
+                  id: true,
+                  designation: true,
+                  badge_no: true,
+                  user: { select: { name: true } },
+                },
+              },
               events: { orderBy: { created_at: 'desc' }, take: 5 },
             },
             orderBy: { created_at: 'asc' },
@@ -47,7 +55,18 @@ export async function GET(req: NextRequest) {
           candidate_complaint: { select: { complaint_id: true } },
         },
       });
-      return NextResponse.json({ success: true, incident, reviews });
+      const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
+      const sanitizedIncident = canViewSensitive
+        ? incident
+        : {
+            ...incident,
+            complaints: incident.complaints.map((c) =>
+              SecurityGuard.isSensitiveComplaintRecord(c)
+                ? SecurityGuard.redactSensitivePrismaComplaint(c)
+                : c
+            ),
+          };
+      return NextResponse.json({ success: true, incident: sanitizedIncident, reviews });
     }
 
     const where: any = {};
@@ -58,12 +77,19 @@ export async function GET(req: NextRequest) {
     const incidents = await prisma.rootIncident.findMany({
       where,
       include: {
-        department: true,
+        department: { select: { id: true, name: true, code: true, description: true, is_active: true } },
         zone: true,
         complaints: {
           include: {
             citizen: { select: { name: true, phone: true } },
-            assigned_officer: { include: { user: { select: { name: true } } } },
+            assigned_officer: {
+              select: {
+                id: true,
+                designation: true,
+                badge_no: true,
+                user: { select: { name: true } },
+              },
+            },
           },
           orderBy: { created_at: 'asc' },
         },
@@ -81,10 +107,22 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
+    const sanitizedIncidents = canViewSensitive
+      ? incidents
+      : incidents.map((inc) => ({
+          ...inc,
+          complaints: inc.complaints.map((c) =>
+            SecurityGuard.isSensitiveComplaintRecord(c)
+              ? SecurityGuard.redactSensitivePrismaComplaint(c)
+              : c
+          ),
+        }));
+
     return NextResponse.json({
       success: true,
-      incidents,
-      total: incidents.length,
+      incidents: sanitizedIncidents,
+      total: sanitizedIncidents.length,
       liveScan,
     });
   } catch (error: any) {
@@ -95,7 +133,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = requireStaff(req);
+    const auth = requireMutableStaff(req);
     if ('response' in auth) return auth.response;
 
     const body = await req.json();

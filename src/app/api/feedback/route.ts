@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { readGovStore, writeGovStore } from '@/lib/gov-store';
+import { createCitizenFeedback, listCitizenFeedbacks } from '@/lib/portal-store';
 import { validateStateTransition } from '@/lib/state-machine';
-import { isStaffRole, requireAuth } from '@/lib/server-auth';
+import { isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
+import { SecurityGuard } from '@/lib/security';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 
@@ -23,17 +24,33 @@ export async function GET(req: NextRequest) {
       }
       const complaint = await prisma.complaint.findFirst({
         where: { OR: [{ id: String(grievanceId) }, { complaint_id: String(grievanceId) }] },
-        select: { id: true, citizen_id: true, sensitive_flag: true },
+        select: { id: true, citizen_id: true, sensitive_flag: true, identity_protection_flag: true },
       });
-      if (complaint && complaint.citizen_id !== auth.user.id && complaint.sensitive_flag) {
+      if (complaint && complaint.citizen_id !== auth.user.id && SecurityGuard.isSensitiveComplaintRecord(complaint)) {
+        return NextResponse.json({ error: 'Forbidden: access denied to sensitive feedback.' }, { status: 403 });
+      }
+    } else if (grievanceId && !SecurityGuard.canAccessSensitiveDetails(auth.user, true)) {
+      const complaint = await prisma.complaint.findFirst({
+        where: { OR: [{ id: String(grievanceId) }, { complaint_id: String(grievanceId) }] },
+        select: { sensitive_flag: true, identity_protection_flag: true },
+      });
+      if (SecurityGuard.isSensitiveComplaintRecord(complaint)) {
         return NextResponse.json({ error: 'Forbidden: access denied to sensitive feedback.' }, { status: 403 });
       }
     }
 
-    const store = readGovStore();
-    const list = grievanceId
-      ? store.feedbacks.filter((f) => String(f.grievance_id) === String(grievanceId))
-      : store.feedbacks;
+    let list = await listCitizenFeedbacks(grievanceId);
+    if (isStaffRole(auth.user.role) && !grievanceId && !SecurityGuard.canAccessSensitiveDetails(auth.user, true)) {
+      const sensitiveIds = new Set(
+        (
+          await prisma.complaint.findMany({
+            where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
+            select: { id: true, complaint_id: true },
+          })
+        ).flatMap((c) => [c.id, c.complaint_id])
+      );
+      list = list.filter((f) => !sensitiveIds.has(String(f.grievance_id)));
+    }
     return NextResponse.json(list);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -44,6 +61,13 @@ export async function POST(req: NextRequest) {
   try {
     const auth = requireAuth(req);
     if ('response' in auth) return auth.response;
+
+    if (isReadOnlyStaffRole(auth.user.role)) {
+      return NextResponse.json(
+        { error: `Forbidden: Role '${auth.user.role}' is read-only.` },
+        { status: 403 }
+      );
+    }
 
     const b = await req.json();
     const targetId = String(b.grievance_id || b.complaint_id || '').trim();
@@ -83,8 +107,8 @@ export async function POST(req: NextRequest) {
 
     // Idempotent handling if case is already in target outcome
     if (!isDispute && complaint.status === 'CLOSED') {
-      const store = readGovStore();
-      const latestFb = store.feedbacks.find((f) => String(f.grievance_id) === complaint.id || String(f.grievance_id) === targetId);
+      const latestRows = await listCitizenFeedbacks([complaint.id, targetId]);
+      const latestFb = latestRows[0];
       return NextResponse.json({
         ...(latestFb || {}),
         idempotent: true,
@@ -100,8 +124,8 @@ export async function POST(req: NextRequest) {
           complaint.status === 'HUMAN_REVIEW_REQUIRED' &&
           complaint.status_history.some((h) => h.to_status === 'REOPENED')))
     ) {
-      const store = readGovStore();
-      const latestFb = store.feedbacks.find((f) => String(f.grievance_id) === complaint.id || String(f.grievance_id) === targetId);
+      const latestRows = await listCitizenFeedbacks([complaint.id, targetId]);
+      const latestFb = latestRows[0];
       return NextResponse.json({
         ...(latestFb || {}),
         idempotent: true,
@@ -285,19 +309,15 @@ export async function POST(req: NextRequest) {
       historyId: txResult.finalHistoryId,
     }).catch(() => {});
 
-    const store = readGovStore();
-    const entry = {
-      id: Date.now(),
+    const entry = await createCitizenFeedback({
       grievance_id: String(b.grievance_id || complaint.id),
+      complaint_id: complaint.id,
       citizen_user_id: auth.user.id,
       citizen_name: auth.user.name || 'Citizen',
       rating: isDispute ? 1 : Number(b.rating) || 5,
       comment: reasonText,
       reopened: isDispute,
-      created_at: new Date().toISOString(),
-    };
-    store.feedbacks.unshift(entry);
-    writeGovStore(store);
+    });
 
     if (isDispute) {
       await AgentToolExecutor.toolDispatchWebhook({

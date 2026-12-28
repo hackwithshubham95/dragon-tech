@@ -40,6 +40,7 @@ import {
   cx,
 } from '@/components/gov-ui';
 import AdminShell from '@/components/AdminShell';
+import { AccessGate } from './shared';
 
 interface DeptRow {
   department_id: string;
@@ -162,6 +163,7 @@ export default function CommandCenterView() {
 
   return (
     <AdminShell>
+      <AccessGate module="command">
       {loading ? (
         <GLoading rows={6} />
       ) : (
@@ -461,6 +463,7 @@ export default function CommandCenterView() {
           </div>
         </div>
       )}
+      </AccessGate>
     </AdminShell>
   );
 }

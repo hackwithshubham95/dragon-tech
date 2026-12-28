@@ -1,21 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { prisma } from '@/lib/prisma';
-import { getAuthenticatedUser } from '@/lib/server-auth';
+import { requireMutableStaff } from '@/lib/server-auth';
 import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export async function POST(req: NextRequest) {
   try {
-    const sessionUser = getAuthenticatedUser(req);
-    if (!sessionUser || sessionUser.role === 'CITIZEN') {
-      return NextResponse.json(
-        {
-          error:
-            'Authorization required: Citizens cannot invoke autonomous backend tools. Switch to a Municipal Staff or Admin role.',
-        },
-        { status: sessionUser ? 403 : 401 }
-      );
-    }
+    const auth = requireMutableStaff(req);
+    if ('response' in auth) return auth.response;
+    const sessionUser = auth.user;
 
     const body = await req.json();
     const { action, complaintId, params = {} } = body;

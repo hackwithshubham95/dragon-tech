@@ -85,6 +85,7 @@ export interface Grievance {
   approval_status: string;
   confidence_score?: number | null;
   sensitive_flag?: boolean;
+  sensitive_redacted?: boolean;
   needs_officer?: boolean;
   ai_summary?: string;
   ai_sentiment?: string;

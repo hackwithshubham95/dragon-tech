@@ -2,14 +2,9 @@
 // Enforces server-side role-based access control, citizen data isolation,
 // PII masking for public audit trails, file upload validation, and prompt injection defense.
 
-export type UserRole =
-  | 'CITIZEN'
-  | 'CFC_CLERK'
-  | 'GRIEVANCE_DESK_OPERATOR'
-  | 'DEPARTMENT_SUPERVISOR'
-  | 'FIELD_OFFICER'
-  | 'SENIOR_OFFICER'
-  | 'ADMIN';
+import type { UserRole as AppUserRole } from './permissions';
+
+export type UserRole = AppUserRole;
 
 export interface SecurityUser {
   id: string;
@@ -37,9 +32,86 @@ export class SecurityGuard {
    * Whistleblower, corruption, and sensitive enforcement reports are masked
    * from unauthorized viewers and cannot be closed without Senior Officer review.
    */
-  static canAccessSensitiveDetails(user: SecurityUser, sensitiveFlag: boolean): boolean {
+  static canAccessSensitiveDetails(
+    user: Pick<SecurityUser, 'role'> | { role: string },
+    sensitiveFlag: boolean
+  ): boolean {
     if (!sensitiveFlag) return true;
     return ['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(user.role);
+  }
+
+  static isSensitiveComplaintRecord(
+    c: { sensitive_flag?: boolean | null; identity_protection_flag?: boolean | null } | null | undefined
+  ): boolean {
+    return Boolean(c?.sensitive_flag || c?.identity_protection_flag);
+  }
+
+  /**
+   * Redacts a UI-mapped grievance for staff roles without sensitive-case clearance
+   * (returns token, status, SLA, and non-identifying priority only).
+   */
+  static redactSensitiveUiGrievance<T extends Record<string, any>>(ui: T): T {
+    return {
+      ...ui,
+      title: 'Restricted sensitive case',
+      title_mr: null,
+      title_hi: null,
+      description: '[REDACTED — Authorized senior review required]',
+      category: 'restricted',
+      raw_category: 'Restricted',
+      ward_id: null,
+      citizen_user_id: '',
+      citizen_name: 'Restricted',
+      citizen_phone: '',
+      location_text: '[REDACTED]',
+      landmark: '',
+      assigned_to: null,
+      photo_url: null,
+      estimated_cost: null,
+      ai_summary: '[REDACTED]',
+      policy_gate_reason: 'Restricted sensitive case — access limited to Supervisor, Senior Officer, or Admin.',
+      duplicate_group: null,
+      sla_alerts: [],
+      priority_score_breakdown: undefined,
+      is_public: false,
+      sensitive_flag: true,
+      sensitive_redacted: true,
+    };
+  }
+
+  /**
+   * Redacts a Prisma Complaint payload for staff roles without sensitive-case clearance.
+   */
+  static redactSensitivePrismaComplaint<T extends Record<string, any>>(c: T): T {
+    return {
+      ...c,
+      citizen_id: '',
+      original_text: '[REDACTED]',
+      category: 'Restricted',
+      subcategory: null,
+      description: '[REDACTED — Authorized senior review required]',
+      location: '[REDACTED]',
+      latitude: null,
+      longitude: null,
+      zone_id: null,
+      zone: null,
+      assigned_officer_id: null,
+      assigned_officer: null,
+      ai_extracted_json: null,
+      auto_resolve_verdict_json: null,
+      citizen: c.citizen ? { id: '', name: 'Restricted', phone: '', email: '' } : undefined,
+      department: c.department ? { id: c.department.id, name: 'Restricted', code: c.department.code } : c.department,
+      events: Array.isArray(c.events) ? [] : c.events,
+      evidence: Array.isArray(c.evidence) ? [] : c.evidence,
+      inspection_reports: Array.isArray(c.inspection_reports) ? [] : c.inspection_reports,
+      approvals: Array.isArray(c.approvals) ? [] : c.approvals,
+      human_reviews: Array.isArray(c.human_reviews) ? [] : c.human_reviews,
+      resolution_reports: Array.isArray(c.resolution_reports) ? [] : c.resolution_reports,
+      work_orders: Array.isArray(c.work_orders) ? [] : c.work_orders,
+      status_history: Array.isArray(c.status_history) ? [] : c.status_history,
+      sensitive_flag: true,
+      sensitive_redacted: true,
+    };
   }
 
   /**

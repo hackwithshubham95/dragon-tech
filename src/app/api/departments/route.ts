@@ -8,13 +8,28 @@ export async function GET(_req: NextRequest) {
     const [departments, directory] = await Promise.all([
       prisma.department.findMany({
         where: { is_active: true },
-        include: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          description: true,
+          contact_email: true,
+          is_active: true,
+          created_at: true,
+          updated_at: true,
           zones: true,
           categories: true,
           officers: {
-            include: {
+            select: {
+              id: true,
+              user_id: true,
+              department_id: true,
+              designation: true,
+              employee_id: true,
+              badge_no: true,
+              is_available: true,
               user: {
-                select: { id: true, name: true, email: true },
+                select: { id: true, name: true },
               },
             },
           },

@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const http = require('http');
+const path = require('path');
 const { createIsolatedTestDb } = require('./tests/test-db-helper');
 
 function checkUrl(url, cookie = '', timeoutMs = 8000) {
@@ -79,8 +80,8 @@ async function run() {
   console.log(`🌐 Starting JanSahayak Next.js Server on port ${port}...`);
 
   const ephemeralJudgePass = crypto.randomBytes(16).toString('hex');
-  const isWindows = process.platform === 'win32';
-  const child = spawn(isWindows ? 'npx.cmd' : 'npx', ['next', 'dev', '-p', port], {
+  const nextBin = path.join(__dirname, 'node_modules', 'next', 'dist', 'bin', 'next');
+  const child = spawn(process.execPath, [nextBin, 'dev', '-p', port], {
     env: {
       ...process.env,
       DATABASE_URL: isolatedDb.dbUrl,
@@ -91,7 +92,6 @@ async function run() {
       JUDGE_ROLE: 'ADMIN',
     },
     stdio: 'pipe',
-    shell: isWindows,
   });
 
   child.stdout.on('data', (d) => {
