@@ -38,6 +38,7 @@ import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import { AccessGate } from './shared';
 import { isReadOnly } from '@/lib/roles';
+import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 
 export default function CaseFileView({ id }: { id: string }) {
   const { t, pick, tCategory, tDesignation } = useI18n();
@@ -58,16 +59,18 @@ export default function CaseFileView({ id }: { id: string }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErr('');
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErr('');
+    }
     try {
       const [rows, ev, ins, ap, f, traceRes, emailsRes] = await Promise.all([
         apiGet<Grievance[]>('grievances', { id }),
-        apiGet<GEvent[]>('events', { grievance_id: id }).catch(() => []),
-        apiGet<Inspection[]>('inspections', { grievance_id: id }).catch(() => []),
-        apiGet<Approval[]>('approvals', { grievance_id: id }).catch(() => []),
-        apiGet<Feedback[]>('feedback', { grievance_id: id }).catch(() => []),
+        apiGet<GEvent[]>('events', { grievance_id: id }).catch(() => (silent ? null : [])),
+        apiGet<Inspection[]>('inspections', { grievance_id: id }).catch(() => (silent ? null : [])),
+        apiGet<Approval[]>('approvals', { grievance_id: id }).catch(() => (silent ? null : [])),
+        apiGet<Feedback[]>('feedback', { grievance_id: id }).catch(() => (silent ? null : [])),
         fetch(`/api/complaints/${encodeURIComponent(id)}/trace?view=OFFICER`)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
@@ -75,23 +78,32 @@ export default function CaseFileView({ id }: { id: string }) {
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
-      setG(rows[0] || null);
-      setEvents(ev);
-      setInspections(ins);
-      setApprovals(ap);
-      setFb(f);
-      setTracePkg(traceRes?.audit || null);
-      setEmailLogs(emailsRes?.logs || []);
+      if (rows[0] || !silent) setG(rows[0] || null);
+      if (ev !== null) setEvents(ev);
+      if (ins !== null) setInspections(ins);
+      if (ap !== null) setApprovals(ap);
+      if (f !== null) setFb(f);
+      if (traceRes?.audit || !silent) setTracePkg(traceRes?.audit || null);
+      if (emailsRes?.logs || !silent) setEmailLogs(emailsRes?.logs || []);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : t('error'));
+      if (!silent) {
+        setErr(e instanceof Error ? e.message : t('error'));
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [id, t]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
+
+  useSmartAutoRefresh(() => load(true), {
+    enabled: Boolean(id),
+    paused: busy || Boolean(emailBusyId),
+  });
 
   const addNote = async () => {
     if (!g || note.trim().length < 3) return;
@@ -146,7 +158,7 @@ export default function CaseFileView({ id }: { id: string }) {
           <ArrowLeft className="w-4 h-4" /> {t('navOverview')}
         </Link>
 
-        {err && <ErrorNote message={err} onRetry={load} />}
+        {err && <ErrorNote message={err} onRetry={() => load(false)} />}
 
         {restricted ? (
           <Card className="p-5 sm:p-7 space-y-4">

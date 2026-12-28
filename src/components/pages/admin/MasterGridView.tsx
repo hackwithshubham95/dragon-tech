@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiGet, apiSend, type Grievance } from '@/lib/ui-api';
+import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useGov } from '@/context/GovContext';
@@ -85,21 +86,31 @@ export default function MasterGridView() {
   const [excelOpen, setExcelOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErr('');
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErr('');
+    }
     try {
       setRows(await apiGet<Grievance[]>('grievances', { limit: 400 }));
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to load the grievance register');
+      if (!silent) {
+        setErr(e instanceof Error ? e.message : 'Failed to load the grievance register');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
+
+  useSmartAutoRefresh(() => load(true), {
+    paused: busy || exportBusy || reassign || extend || cluster || excelOpen || Boolean(sanction),
+  });
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();

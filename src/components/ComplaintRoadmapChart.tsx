@@ -17,6 +17,10 @@ import {
   type GEvent,
   type Grievance,
 } from '@/lib/ui-api';
+import {
+  AUTO_REFRESH_INTERVAL_MS,
+  useSmartAutoRefresh,
+} from '@/lib/use-smart-auto-refresh';
 
 export interface RoadmapTraceEvent {
   step?: string;
@@ -830,7 +834,7 @@ export default function ComplaintRoadmapChart({
   compact = false,
   variant = 'compact4',
   estimatedCost = null,
-  pollIntervalMs = 3000,
+  pollIntervalMs = AUTO_REFRESH_INTERVAL_MS,
   onLiveSync,
 }: ComplaintRoadmapChartProps) {
   const { lang } = useI18n();
@@ -903,30 +907,22 @@ export default function ComplaintRoadmapChart({
     }
   }, [grievanceId, token]);
 
-  // Automatic live updates without page refresh (polling + cross-tab BroadcastChannel + tab focus)
+  // Initial silent fetch so dates/events populate even when parent only had summary list row
   useEffect(() => {
     if (!grievanceId && !token) return;
-    let active = true;
+    syncNow();
+  }, [grievanceId, token, syncNow]);
 
-    const runSync = () => {
-      if (!active) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      syncNow();
-    };
+  // Smart background refresh every 30s (paused when hidden or idle for 3 minutes)
+  useSmartAutoRefresh(syncNow, {
+    intervalMs: pollIntervalMs,
+    enabled: Boolean(grievanceId || token),
+  });
 
-    // Initial silent fetch so dates/events populate even when parent only had summary list row
-    runSync();
-
-    const timer = pollIntervalMs > 0 ? setInterval(runSync, pollIntervalMs) : null;
-    const onFocusOrVisible = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        syncNow();
-      }
-    };
+  // Immediate cross-tab sync via custom event / BroadcastChannel
+  useEffect(() => {
+    if (!grievanceId && !token) return;
     const onCustomEvent = () => syncNow();
-
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener(GRIEVANCE_LIVE_EVENT, onCustomEvent);
 
     let bc: BroadcastChannel | null = null;
@@ -938,14 +934,10 @@ export default function ComplaintRoadmapChart({
     }
 
     return () => {
-      active = false;
-      if (timer) clearInterval(timer);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener(GRIEVANCE_LIVE_EVENT, onCustomEvent);
       bc?.close();
     };
-  }, [grievanceId, token, pollIntervalMs, syncNow]);
+  }, [grievanceId, token, syncNow]);
 
   const currentStep10 = useMemo(
     () => resolveActiveRoadmapStep(effectiveStage, effectiveStatus, effectiveEvents),
