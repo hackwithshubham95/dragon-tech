@@ -451,7 +451,7 @@ function parseDraftLocation(
 ): { wardId: string; address: string; landmark: string } {
   const loc = (locationText || '').trim();
   const wardNumMatch = loc.match(
-    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*([0-9०-९]{1,3})/i
+    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*([0-9०-९]{1,3})/i
   );
   let matchedWardId = '';
   if (wardNumMatch?.[1]) {
@@ -468,7 +468,7 @@ function parseDraftLocation(
   }
   const addressOnly = loc
     .replace(
-      /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*[0-9०-९]{1,3}/gi,
+      /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}/gi,
       ''
     )
     .replace(/^[\s,.\-:/]+|[\s,.\-:/]+$/g, '')
@@ -483,9 +483,13 @@ function parseDraftLocation(
 export default function AiChatbot({
   isInline = false,
   onClose,
+  onHeaderPointerDown,
+  onHeaderDoubleClick,
 }: {
   isInline?: boolean;
   onClose?: () => void;
+  onHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onHeaderDoubleClick?: () => void;
 }) {
   const { user, loading: authLoading } = useAuth();
   const meta = useMeta();
@@ -583,7 +587,44 @@ export default function AiChatbot({
   };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<any>(null);
+  const userStoppedVoiceRef = useRef(true);
+  const voiceBaseTextRef = useRef('');
+  const latestInputTextRef = useRef('');
+  const voiceRestartTimestampsRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    latestInputTextRef.current = inputText;
+    const el = textareaRef.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    }
+  }, [inputText]);
+
+  const stopVoiceRecognition = () => {
+    userStoppedVoiceRef.current = true;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    setIsRecording(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      userStoppedVoiceRef.current = true;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
 
   // Restore per-account 48h chat history whenever auth settles or the signed-in account switches
   useEffect(() => {
@@ -642,32 +683,26 @@ export default function AiChatbot({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, editingDraftId, isSending]);
 
-  const toggleRecording = () => {
-    setVoiceError('');
-    if (isRecording) {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
-      }
-      setIsRecording(false);
-      return;
-    }
-
+  const startRecognitionSession = (preserveCurrentAsBase: boolean) => {
     const SpeechRecognition =
       typeof window !== 'undefined'
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
         : null;
 
     if (!SpeechRecognition) {
+      userStoppedVoiceRef.current = true;
       setIsRecording(false);
       setVoiceError(t('voiceUnsupportedMsg') || copy.voiceUnsupportedText);
       return;
     }
 
+    if (preserveCurrentAsBase) {
+      voiceBaseTextRef.current = latestInputTextRef.current.trimEnd();
+    }
+
     try {
       const recognition = new SpeechRecognition();
-      recognition.continuous = false;
+      recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
 
@@ -676,25 +711,68 @@ export default function AiChatbot({
         setIsRecording(true);
       };
       recognition.onresult = (event: any) => {
-        const transcript = Array.from(event.results)
+        const sessionTranscript = Array.from(event.results)
           .map((r: any) => r[0].transcript)
-          .join('');
-        setInputText(transcript);
+          .join('')
+          .replace(/\s+/g, ' ');
+        const base = voiceBaseTextRef.current;
+        const merged = base
+          ? `${base}${sessionTranscript.trimStart() ? ' ' + sessionTranscript.trimStart() : ''}`
+          : sessionTranscript;
+        latestInputTextRef.current = merged;
+        setInputText(merged);
         setVoiceError('');
       };
-      recognition.onerror = () => {
+      recognition.onerror = (event: any) => {
+        const errCode = event?.error || '';
+        // Ignore silence/abort events while user wants the mic to stay open
+        if ((errCode === 'no-speech' || errCode === 'aborted') && !userStoppedVoiceRef.current) {
+          return;
+        }
+        userStoppedVoiceRef.current = true;
+        recognitionRef.current = null;
         setIsRecording(false);
         setVoiceError(t('voiceFailedMsg') || copy.voiceErrorText);
       };
-      recognition.onend = () => setIsRecording(false);
+      recognition.onend = () => {
+        if (userStoppedVoiceRef.current) {
+          recognitionRef.current = null;
+          setIsRecording(false);
+          return;
+        }
+        // Browser auto-stopped after a pause; keep listening seamlessly without erasing words
+        const now = Date.now();
+        voiceRestartTimestampsRef.current = voiceRestartTimestampsRef.current.filter((ts) => now - ts < 3000);
+        if (voiceRestartTimestampsRef.current.length >= 5) {
+          userStoppedVoiceRef.current = true;
+          recognitionRef.current = null;
+          setIsRecording(false);
+          return;
+        }
+        voiceRestartTimestampsRef.current.push(now);
+        startRecognitionSession(true);
+      };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch (e) {
       console.warn('SpeechRecognition failed to initialize:', e);
+      userStoppedVoiceRef.current = true;
+      recognitionRef.current = null;
       setIsRecording(false);
       setVoiceError(t('voiceFailedMsg') || copy.voiceErrorText);
     }
+  };
+
+  const toggleRecording = () => {
+    setVoiceError('');
+    if (isRecording) {
+      stopVoiceRecognition();
+      return;
+    }
+    voiceRestartTimestampsRef.current = [];
+    userStoppedVoiceRef.current = false;
+    startRecognitionSession(true);
   };
 
   const speakText = (text: string) => {
@@ -735,6 +813,9 @@ export default function AiChatbot({
       ? messages.filter((m) => m.id === 'welcome-msg')
       : messages;
 
+    stopVoiceRecognition();
+    voiceBaseTextRef.current = '';
+    latestInputTextRef.current = '';
     setMessages([...activeBaseMessages, userMessage]);
     setInputText('');
     setIsSending(true);
@@ -742,7 +823,15 @@ export default function AiChatbot({
     try {
       const history = activeBaseMessages
         .filter((m) => m.id !== 'welcome-msg')
-        .map((m) => ({ role: m.role, content: m.content }));
+        .map((m) => {
+          let content = m.content || '';
+          if (m.confirmedTicket?.complaint_id) {
+            content = `Grievance Registered Successfully: ${m.confirmedTicket.complaint_id}`;
+          } else if (m.structuredDraft && !/(?:Confirmation Card|Confirmation Draft|सत्यापन कार्ड|सत्यापन ड्राफ्ट)/i.test(content)) {
+            content = `${content}\nConfirmation Card`.trim();
+          }
+          return { role: m.role, content };
+        });
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -885,11 +974,18 @@ export default function AiChatbot({
       className={`flex flex-col bg-surface overflow-hidden ${
         isInline
           ? 'h-[720px] rounded-2xl border border-line shadow-sm'
-          : 'h-[580px] max-h-[calc(100dvh-7rem)] w-full sm:w-[430px] rounded-2xl border border-line shadow-2xl ring-1 ring-ink/10'
+          : 'h-full w-full rounded-2xl border border-line shadow-2xl ring-1 ring-ink/10'
       }`}
     >
       {/* Institutional Chatbot Header */}
-      <div className="bg-night text-white px-4 py-3 flex items-center justify-between shrink-0 border-b-2 border-accent">
+      <div
+        onPointerDown={!isInline ? onHeaderPointerDown : undefined}
+        onDoubleClick={!isInline ? onHeaderDoubleClick : undefined}
+        title={!isInline ? 'Drag to move · Double-click to reset position & size' : undefined}
+        className={`bg-night text-white px-4 py-3 flex items-center justify-between shrink-0 border-b-2 border-accent select-none ${
+          !isInline ? 'cursor-move touch-none' : ''
+        }`}
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-brand border border-accent/60 flex items-center justify-center shrink-0">
             <Bot className="w-5 h-5 text-white" />
@@ -1642,12 +1738,12 @@ export default function AiChatbot({
             e.preventDefault();
             handleSendMessage();
           }}
-          className="flex items-center gap-2"
+          className="flex items-end gap-2"
         >
           <button
             type="button"
             onClick={toggleRecording}
-            className={`p-2.5 rounded-xl border transition flex items-center justify-center cursor-pointer ${
+            className={`p-2.5 rounded-xl border transition flex items-center justify-center shrink-0 cursor-pointer ${
               isRecording
                 ? 'bg-danger text-white border-danger'
                 : 'bg-paper-2 hover:bg-brand-50 text-ink hover:text-brand border-line'
@@ -1658,19 +1754,28 @@ export default function AiChatbot({
             {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           </button>
 
-          <input
-            type="text"
+          <textarea
+            ref={textareaRef}
+            rows={1}
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (inputText.trim() && !isSending) {
+                  handleSendMessage();
+                }
+              }
+            }}
             placeholder={copy.placeholder}
-            className="flex-1 text-xs bg-paper-2 border border-line rounded-xl px-3 py-2.5 text-ink placeholder:text-muted font-medium focus:bg-surface focus:ring-2 focus:ring-brand focus:border-brand focus:outline-none transition"
+            className="flex-1 min-h-[38px] max-h-[132px] resize-none overflow-y-auto text-xs leading-relaxed bg-paper-2 border border-line rounded-xl px-3 py-2.5 text-ink placeholder:text-muted font-medium break-words focus:bg-surface focus:ring-2 focus:ring-brand focus:border-brand focus:outline-none transition"
             disabled={isSending}
           />
 
           <button
             type="submit"
             disabled={!inputText.trim() || isSending}
-            className="p-2.5 rounded-xl bg-brand hover:bg-brand-600 text-white font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed shadow-xs cursor-pointer flex items-center justify-center"
+            className="p-2.5 rounded-xl bg-brand hover:bg-brand-600 text-white font-semibold transition shrink-0 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs cursor-pointer flex items-center justify-center"
             title={copy.sendTitle}
             aria-label={copy.sendTitle}
           >

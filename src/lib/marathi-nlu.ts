@@ -65,12 +65,12 @@ export function extractMarathiLocation(raw: string, explicitLocation?: string): 
   const combined = `${provided} ${raw}`.trim();
 
   const hasWardNumber =
-    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*[0-9०-९]{1,3}/i.test(
+    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}/i.test(
       combined
     );
 
   const hasLandmark =
-    /(?:near|opp|opposite|behind|beside|chowk|chauk|mandir|temple|school|college|hospital|station|stand|naka|road|marg|nagar|colony|lane|galli|mohalla|market|bazar|bazaar|sector|phase|plot|flat|house|building|society|complex|gate|bridge|flyover|circle|square|corner|cross|avenue|park|garden|ground|bus|railway|metro|petrol|pump|bank|office|mall|tower|block|main|street|st\.?|बस्ती|मोहल्ला|मोहल्ले|गल्ली|गली|चौक|मंदिर|शाळा|स्कूल|महाविद्यालय|हॉस्पिटल|दवाखाना|अस्पताल|स्टेशन|स्टँड|नाका|रोड|सड़क|मार्ग|नगर|कॉलनी|बाजार|मार्केट|सेक्टर|जवळ|पास|सामने|समोर|समोरील|शेजारी|बगल|मागे|पीछे|येथे|परिसरात|क्षेत्र)/i.test(
+    /(?:near|opp|opposite|behind|beside|back\s*side|front\s*of|side\s*of|chowk|chauk|mandir|temple|school|skool|scool|college|hospital|hosp|station|stand|depot|naka|road|marg|nag[ae]r|neg[ae]r|ngar|col(?:o)?ny|lane|galli|gali|mohalla|mohla|market|bazar|bazaar|bjar|mandi|sector|phase|plot|flat|house|building|society|socity|complex|gate|bridge|flyover|circle|square|corner|cross|avenue|park|garden|ground|bus|railway|metro|petrol|pump|bank|office|mall|tower|block|main|street|st\.?|बस्ती|मोहल्ला|मोहल्ले|गल्ली|गली|चौक|मंदिर|शाळा|स्कूल|महाविद्यालय|हॉस्पिटल|दवाखाना|अस्पताल|स्टेशन|स्टँड|नाका|रोड|सड़क|मार्ग|नगर|कॉलनी|बाजार|मार्केट|सेक्टर|जवळ|पास|सामने|समोर|समोरील|शेजारी|बगल|मागे|पीछे|येथे|परिसरात|क्षेत्र)/i.test(
       combined
     );
 
@@ -80,7 +80,7 @@ export function extractMarathiLocation(raw: string, explicitLocation?: string): 
 
   // Try matching rich Marathi/Minglish/English ward + locality phrases
   const wardMatch = raw.match(
-    /(?:प्रभाग|वार्ड|वॉर्ड|ward|prabhag)\s*(?:क्र\.?|नं\.?|no\.?|क्रमांक)?\s*[-:#]?\s*[0-9०-९]{1,3}(?:\s*[,/-]?\s*[A-Za-z0-9\u0900-\u097F\s.-]{2,35})?/i
+    /(?:प्रभाग|वार्ड|वॉर्ड|ward|prabhag)\s*(?:क्र\.?|नं\.?|number|num|no\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}(?:\s*[,/-]?\s*[A-Za-z0-9\u0900-\u097F\s.-]{2,35})?/i
   );
 
   const placeMatch = raw.match(
@@ -168,7 +168,7 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   const waterRegex =
     /पिण्या|पीने का|नळ|नल|नळा|पाणीपुरवठा|जलापूर्ति|पाइप|पाईप|जलवाहिनी|टाकी|टंकी|जलकुंभ|बोरवेल|टंचाई|किल्लत|गढूळ|गंदा और|मटमैला|दुषित पाणी|दूषित पाणी|दूषित पानी|गळती|गळत|रिसाव|फुटल|फूट|टूट|\bwater\b|\bpipeline\b|\bleakage\b|\bborewell\b|\bshortage\b|\bcontaminated\b|\bpani\b|\bpanyachi\b|\bpanyacha\b|\bnalala\b|\bgalati\b|\btutli\b|\bfutli\b|(?<!सांड|गंदा\s)पाणी|(?<!गंदा\s|गंदे\s)पानी|(?<!सांड)पाण्या/i;
   const eleRegex =
-    /light|streetlight|lamp|bulb|pole|electric|electricity|wire|transformer|dark|दिवा|दिवे|पथदिव|स्ट्रीटलाईट|स्ट्रीट लाइट|बत्ती|लाईट|लाइट|बल्ब|खांब|खंभा|खंभे|पोल|वीज|विद्युत|बिजली|विजे|तारा|तार|वायर|ट्रान्सफॉर्मर|ट्रांसफार्मर|अंधार|अंधेरा|काळोख|शॉक|करंट|चिंगारी|स्पार्क|झुकल|झुका|diva|dive|pathdive|khamb|vij|andhar|kalokh/i;
+    /\blights?\b|\bstreetlights?\b|\blamps?\b|\bbulbs?\b|\bpoles?\b|\belectric(?:ity|al)?\b|\bwires?\b|\btransformers?\b|\bdark(?:ness)?\b|दिवा|दिवे|पथदिव|स्ट्रीटलाईट|स्ट्रीट लाइट|बत्ती|लाईट|लाइट|बल्ब|खांब|खंभा|खंभे|पोल|वीज|विद्युत|बिजली|विजे|तारा|तार|वायर|ट्रान्सफॉर्मर|ट्रांसफार्मर|अंधार|अंधेरा|काळोख|शॉक|करंट|चिंगारी|स्पार्क|झुकल|झुका|\bdiva\b|\bdive\b|\bpathdive\b|\bkhamb\b|\bvij\b|\bandhar\b|\bkalokh\b/i;
   const pwdRegex =
     /road|pothole|footpath|pavement|asphalt|bridge|speed\s*breaker|रस्ता|रस्ते|रस्त्या|सड़क|रोड|खड्डा|खड्डे|खड्ड्या|गड्ढा|गड्ढे|पादचारी|फूटपाथ|फुटपाथ|डांबर|खचला|धंस|गतीरोधक|स्पीड ब्रेकर|बांधकाम|पूल|पुल|rasta|raste|rastyavar|khadda|khadde|damar/i;
   const swmRegex =
@@ -209,7 +209,10 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   const isAgriculture =
     /\b(?:krishi|seed\s+quality|fertilizer|crop\s+loss|agricultural|farmer|irrigation|canal)\b|कृषी|बियाणे|खते|शेतकरी|कालवा|सिंचन|नहर|सिंचाई|किसान|खाद/i.test(lower);
   const isAnimalHusbandry =
-    /\b(?:stray\s+dogs?|dog\s+bite|veterinary|animal\s+hospital|livestock|stray\s+cattle)\b|भटके\s*कुत्रे|पशुवैद्यकीय|कुत्रा\s*चावला|आवारा\s*कुत्ते|पशु\s*चिकित्सालय/i.test(lower);
+    !/\bdead\s+animals?\b|मृत\s*जनावर/i.test(lower) &&
+    /\b(?:stray\s+dogs?|street\s+dogs?|dogs?|dog\s+bites?|pupp(?:y|ies)|veterinary|vet|animal\s+hospital|livestock|stray\s+cattle|cattle|cows?|bulls?|buffalo(?:es)?|monkeys?|pigs?)\b|भटके\s*कुत्रे|पशुवैद्यकीय|कुत्रा\s*चावला|आवारा\s*कुत्ते|पशु\s*चिकित्सालय/i.test(
+      lower
+    );
   const isSocialJustice =
     /\b(?:old.?age\s+pension|widow\s+pension|welfare\s+scheme|scholarship|samaj\s+kalyan|pension)\b|पेन्शन|पेंशन|शिष्यवृत्ती|छात्रवृत्ति|कल्याण\s*योजना/i.test(lower);
   const isRuralDev =
@@ -558,11 +561,21 @@ export function detectChatbotConversationalReply(
   }
 
   // 4. Non-grievance short unclear remark (less than 4 words, zero civic keywords, e.g. "धन्यवाद", "ओके", "test", "काय बोलू?")
+  // Never swallow a short ward/address follow-up reply (e.g., "ward number 1", "Ward 4", "Shivaji Nagar")!
+  const looksLikeLocationOrWardFollowup =
+    /(?:ward|prabhag|प्रभाग|वार्ड|वॉर्ड|no\.?|number|num|near|opp|behind|back\s*side|chowk|chauk|road|marg|nag[ae]r|neg[ae]r|col(?:o)?ny|bank|school|hospital|station|stand|market|bazar|bazaar|sector|lane|galli|gali)\b/i.test(
+      lower
+    ) || /\b[0-9०-९]{1,3}\b/.test(trimmed);
+
   if (
     /^(?:ok|okay|thanks|thank you|dhanyawad|धन्यवाद|शुक्रिया|आभारी|ठीक आहे|ठीक है|बरोबर|ओके|अच्छा|समजले|समझ गया|हो|नाही|नहीं|काय|test|testing)$/i.test(
       trimmed
     ) ||
-    (trimmed.split(/\s+/).length <= 3 && !/[\u0900-\u097F]/.test(trimmed) && !MINGLISH_RE.test(lower))
+    (!hasDraftInHistory &&
+      !looksLikeLocationOrWardFollowup &&
+      trimmed.split(/\s+/).length <= 3 &&
+      !/[\u0900-\u097F]/.test(trimmed) &&
+      !MINGLISH_RE.test(lower))
   ) {
     return {
       intent: 'NEED_DETAILS',
