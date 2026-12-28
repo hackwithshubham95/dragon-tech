@@ -65,12 +65,12 @@
   "ai_settings": {
     "id": 1,
     "confidence_threshold": 0.85,
-    "auto_close_enabled": false,
+    "auto_close_enabled": true,
     "auto_triage_enabled": true,
     "rag_citations_required": true,
     "fallback_role": "desk_operator",
-    "updated_by": "Sachin Thorat (Municipal IT Admin)",
-    "updated_at": "2026-12-08T20:12:54.614Z"
+    "updated_by": "Evaluator (ADMIN)",
+    "updated_at": "2026-12-26T12:06:09.274Z"
   },
   "rag_documents": [
     {
@@ -158,19 +158,203 @@
     }
   ],
   "beats": [],
-  "handovers": [],
+  "handovers": [
+    {
+      "id": 1798096338687,
+      "staff_id": "924906cf-65f9-43d3-80bb-e34ce1a0ed3a",
+      "staff_name": "Vijay Shinde (CFC Clerk)",
+      "delegate_id": "8fe53793-a65b-4fb4-b657-c069f5357084",
+      "delegate_name": "Sanjay More (Sanitary Inspector)",
+      "from_date": "0666-06-05",
+      "to_date": "0999-06-08",
+      "reason": "no",
+      "pending_count": 0,
+      "active": false,
+      "created_at": "2026-12-24T07:12:18.687Z"
+    }
+  ],
   "quotes": [],
   "expenditures": [],
   "feedbacks": [
     {
-      "id": 1798391699983,
-      "grievance_id": "7f50d1c6-5286-423e-8c03-a530ed5dab45",
-      "citizen_user_id": "f6bcf26d-de7d-452b-98ba-b94907c5aa06",
+      "id": 1798386506121,
+      "grievance_id": "56320996-df33-48bf-a158-d7414d3f97c2",
+      "citizen_user_id": "e463d2c4-b248-4dc5-829b-20965866c1cd",
       "citizen_name": "Kavita Sawant",
       "rating": 1,
       "comment": "Still leaking after repair",
       "reopened": true,
-      "created_at": "2026-12-27T17:14:59.983Z"
+      "created_at": "2026-12-27T15:48:26.121Z"
+    },
+    {
+      "id": 1798383114232,
+      "grievance_id": "7048e35f-12dd-4f60-9ed2-fe6ba0427568",
+      "citizen_user_id": "5a038590-5544-4e28-99dc-5cf7b6288887",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-27T14:51:54.232Z"
+    },
+    {
+      "id": 1798381695633,
+      "grievance_id": "a80159a2-efaf-4d92-bee8-1fde8dda84bd",
+      "citizen_user_id": "b410a3d8-ff8f-4587-80a6-e92c1d30bbb6",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-27T14:28:15.633Z"
+    },
+    {
+      "id": 1798381005071,
+      "grievance_id": "c913a207-6d75-4be2-bb57-9e6360aeb6fe",
+      "citizen_user_id": "9559a675-2f0c-4756-a3ab-4261b2183a37",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-27T14:16:45.071Z"
+    },
+    {
+      "id": 1798374484165,
+      "grievance_id": "1e576a3f-0802-4e82-8f38-d3f4c13097cb",
+      "citizen_user_id": "0924f810-b517-43c9-b9ca-79a73c193b6b",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-27T12:28:04.165Z"
+    },
+    {
+      "id": 1798306225054,
+      "grievance_id": "c099fabf-298d-4d62-82a6-a6882fbfe03c",
+      "citizen_user_id": "b102d011-3521-420e-8ded-28e0b82c4d04",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-26T17:30:25.054Z"
+    },
+    {
+      "id": 1798211227472,
+      "grievance_id": "57beb4a9-cb67-4616-ba90-3871e3e6bd7d",
+      "citizen_user_id": "b6075d08-3dc4-431d-b3a1-c71c0b9c673c",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T15:07:07.472Z"
+    },
+    {
+      "id": 1798209769214,
+      "grievance_id": "3cf9d8eb-f9b7-4704-b327-7b352ef0adfe",
+      "citizen_user_id": "e24d5dc2-ccb9-4be1-bcf6-71d83a3b1e14",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T14:42:49.214Z"
+    },
+    {
+      "id": 1798207888404,
+      "grievance_id": "4a985f0d-e209-49f3-959d-ab0e1672a75c",
+      "citizen_user_id": "91ec1e63-359f-4033-abe2-5f15a1caa130",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T14:11:28.404Z"
+    },
+    {
+      "id": 1798206103240,
+      "grievance_id": "d8b442e3-9901-4c67-aa4b-781e11c43175",
+      "citizen_user_id": "5710f8c7-8b44-4078-95ac-32f85c1a3583",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T13:41:43.240Z"
+    },
+    {
+      "id": 1798203215429,
+      "grievance_id": "c8477570-bdf0-45d5-a9be-b1e9aa7780b2",
+      "citizen_user_id": "68bbf4d6-3bdf-4af3-ba59-e2bfeb3e102c",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T12:53:35.429Z"
+    },
+    {
+      "id": 1798201254762,
+      "grievance_id": "91bbe1ad-7449-4ebe-b20d-65cfb31b0d9a",
+      "citizen_user_id": "8a44b874-5535-450c-8312-9142b39596bb",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T12:20:54.762Z"
+    },
+    {
+      "id": 1798192838277,
+      "grievance_id": "9bc87555-95f8-4c2e-a359-86711e7dcb9c",
+      "citizen_user_id": "1653465e-6dc2-443b-b6ef-969e60022b6b",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T10:00:38.277Z"
+    },
+    {
+      "id": 1798191944307,
+      "grievance_id": "2ff815ff-8721-4be8-b8f2-5f82d3af5d67",
+      "citizen_user_id": "e7947788-c952-487c-92eb-bf05a16977a5",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T09:45:44.307Z"
+    },
+    {
+      "id": 1798190987122,
+      "grievance_id": "81733654-e4fe-4848-80fd-af94e8764bd5",
+      "citizen_user_id": "883a786f-979c-4038-95e4-e43c573b1ba5",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T09:29:47.122Z"
+    },
+    {
+      "id": 1798190814317,
+      "grievance_id": "fd563116-4c8a-4bde-90f1-405323ba81c1",
+      "citizen_user_id": "10ef8722-a7bd-4180-b807-e6a222caa48b",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T09:26:54.317Z"
+    },
+    {
+      "id": 1798190718953,
+      "grievance_id": "38b5f49f-e4e4-4650-9224-c4ef5aeb96f7",
+      "citizen_user_id": "a7e6173d-f17b-49e8-931c-293766bd6892",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T09:25:18.953Z"
+    },
+    {
+      "id": 1798187812352,
+      "grievance_id": "5a8889b8-b70d-47f2-9c3a-b7c8bd0988e5",
+      "citizen_user_id": "d19a5f15-4f5b-49be-bdc5-fd237876e950",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-25T08:36:52.352Z"
     }
   ],
   "announcements": [
@@ -211,5 +395,8 @@
       "created_at": "2026-12-06T16:12:54.615Z"
     }
   ],
-  "upvotes": {}
+  "upvotes": {
+    "5bf324ea-90c0-4782-8f16-c790f8406737": 1,
+    "37b4ee6b-62b0-4020-8170-6a5fc02db2ea": 1
+  }
 }

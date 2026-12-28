@@ -1,6 +1,6 @@
 # JanSahayak AI — Accuracy Evaluation Report (T11)
 
-**Run Timestamp:** 2026-12-10T08:20:10.890Z
+**Run Timestamp:** 2026-12-25T13:44:14.940Z
 **Evaluation Mode:** `MOCK_FALLBACK (MockAiProvider; .env key invalid/missing — live Gemini call NOT RUN)`
 **Dataset:** `tests/accuracy-dataset-t11.json` (34 synthetic messy Marathi, Hindi, English, Romanised Marathi & ambiguous/off-topic inputs, expected labels frozen BEFORE evaluation)
 **Prompt / Lexicon Tuning Policy:** Zero changes were made to NLU lexicons, prompts, or expected labels during or after running this benchmark.
