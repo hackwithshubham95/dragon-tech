@@ -161,7 +161,18 @@
   "handovers": [],
   "quotes": [],
   "expenditures": [],
-  "feedbacks": [],
+  "feedbacks": [
+    {
+      "id": 1798391699983,
+      "grievance_id": "7f50d1c6-5286-423e-8c03-a530ed5dab45",
+      "citizen_user_id": "f6bcf26d-de7d-452b-98ba-b94907c5aa06",
+      "citizen_name": "Kavita Sawant",
+      "rating": 1,
+      "comment": "Still leaking after repair",
+      "reopened": true,
+      "created_at": "2026-12-27T17:14:59.983Z"
+    }
+  ],
   "announcements": [
     {
       "id": 1,
