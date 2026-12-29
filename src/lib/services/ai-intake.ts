@@ -3,6 +3,7 @@
 // Supports both a real AI provider (Google Gemini REST API) and deterministic MockAiProvider fallback.
 
 import { classifyCivicGrievance } from '@/lib/marathi-nlu';
+import { SecurityGuard } from '@/lib/security';
 import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-scoring';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
@@ -313,6 +314,7 @@ export interface IntakeInput {
   language?: string;
   strictLanguage?: boolean;
   location?: string;
+  isProtected?: boolean;
   photoMetadata?: {
     hasPhoto?: boolean;
     photoUrl?: string;
@@ -599,6 +601,24 @@ export class RealAiProvider implements AiIntakeAdapter {
       const emptyRes = await this.mockFallback.extractGrievance(input);
       logAiProviderOutcome(emptyRes);
       return emptyRes;
+    }
+
+    // Privacy Shield: NEVER send sensitive or identity-protected complaint text to any external AI provider.
+    if (input.isProtected || SecurityGuard.isProtectedComplaintText(raw)) {
+      const localRes = await this.mockFallback.extractGrievance(input);
+      const shieldedRes: AiIntakeResult = {
+        ...localRes,
+        sensitive: true,
+        provider_mode: 'MOCK_FALLBACK',
+        provider_name: 'mock',
+        is_mock: true,
+        model_used: 'local-privacy-shield-mock',
+        ai_failed: false,
+        model_invalid: false,
+        fallback_reason: 'Protected/sensitive complaint processed locally; external AI bypassed.',
+      };
+      logAiProviderOutcome(shieldedRes);
+      return shieldedRes;
     }
 
     const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);

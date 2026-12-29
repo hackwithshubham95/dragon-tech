@@ -28,6 +28,7 @@ export interface AiSystemAuditInput {
   entityType?: string;
   entityId?: string;
   metadata?: Record<string, unknown>;
+  isProtected?: boolean;
   timestamp?: Date;
   tx?: any;
 }
@@ -53,12 +54,16 @@ export function sanitizeAuditReasoning(rawReasoning: string): string {
   return cleaned.slice(0, 600);
 }
 
-function sanitizeMetadata(meta?: Record<string, unknown>): Record<string, unknown> {
+function sanitizeMetadata(meta?: Record<string, unknown>, isProtected = false): Record<string, unknown> {
   if (!meta) return {};
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(meta)) {
     if (typeof v === 'string') {
-      out[k] = SecurityGuard.redactPiiText(v);
+      if (isProtected && /text|description|remark|comment|finding|recommendation|reason|location|address|name|citizen|email|phone/i.test(k)) {
+        out[k] = '[REDACTED - PROTECTED]';
+      } else {
+        out[k] = SecurityGuard.redactPiiText(v);
+      }
     } else {
       out[k] = v;
     }
@@ -73,8 +78,10 @@ export async function recordAiSystemAudit(input: AiSystemAuditInput) {
     typeof input.confidence === 'number' && !Number.isNaN(input.confidence)
       ? Math.max(0, Math.min(1, Number(input.confidence.toFixed(4))))
       : null;
-  const cleanReasoning = sanitizeAuditReasoning(input.reasoning);
-  const safeMeta = sanitizeMetadata(input.metadata);
+  const cleanReasoning = input.isProtected
+    ? '[REDACTED - PROTECTED]'
+    : sanitizeAuditReasoning(input.reasoning);
+  const safeMeta = sanitizeMetadata(input.metadata, Boolean(input.isProtected));
   const entityType = input.entityType || (input.complaintId ? 'Complaint' : 'AIWorkflow');
   const entityId = input.entityId || input.complaintId || input.complaintToken || String(input.agent);
 

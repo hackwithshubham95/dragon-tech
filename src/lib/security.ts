@@ -47,6 +47,191 @@ export class SecurityGuard {
   }
 
   /**
+   * Returns true ONLY for authorised senior reviewers (ADMIN, SENIOR_OFFICER, DEPARTMENT_SUPERVISOR)
+   * or the specific officer currently assigned to the complaint.
+   */
+  static isAuthorizedSensitiveViewer(
+    user: { id?: string; role?: string; officer_id?: string | null } | null | undefined,
+    complaint: {
+      assigned_officer_id?: string | null;
+      assigned_officer?: { user_id?: string | null } | null;
+    }
+  ): boolean {
+    if (!user?.role) return false;
+    if (['SENIOR_OFFICER', 'ADMIN', 'DEPARTMENT_SUPERVISOR'].includes(user.role)) return true;
+    if (user.id && complaint.assigned_officer?.user_id && complaint.assigned_officer.user_id === user.id) {
+      return true;
+    }
+    if (user.officer_id && complaint.assigned_officer_id && complaint.assigned_officer_id === user.officer_id) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Pre-AI local privacy check: prevents sending protected complaint text to any external AI provider.
+   * Uses conservative civic protection terms (no external calls, never logs matched text).
+   */
+  static isProtectedComplaintText(rawText?: string | null): boolean {
+    const text = String(rawText || '').toLowerCase();
+    if (!text) return false;
+    return /\b(?:bribe|bribery|corruption|extortion|kickback|hafta|harassment|molest|eve\s*teas|women\s*safety|child\s*(?:abuse|labour|labor|safety|harass)|whistleblow|threat|violence|assault|domestic\s*abuse|confidential|exposed\s*(?:live\s*)?wire|live\s*wire|electrocution|sexual)\b|लाच|भ्रष्टाचार|रिश्वत|घूस|हप्ता|छेडछाड|छेड़छाड़|महिला\s*सुरक्षा|बाल\s*(?:कामगार|मजदूरी|सुरक्षा|शोषण)|धमकी|मारहाण|मारपीट|जिवंत\s*तार|उघडी\s*तार|गोपनीय/i.test(
+      text
+    );
+  }
+
+  /**
+   * App-screen masking for authorised reviewers & assigned officers on sensitive/identity-protected complaints:
+   * allows reading complaint text while ALWAYS masking citizen identity, names, and contacts.
+   */
+  static maskSensitiveForAuthorizedScreen<T extends Record<string, any>>(
+    ui: T,
+    options?: { protectLocation?: boolean }
+  ): T {
+    return {
+      ...ui,
+      title: SecurityGuard.redactPiiText(String(ui.title || '')),
+      title_mr: ui.title_mr ? SecurityGuard.redactPiiText(String(ui.title_mr)) : ui.title_mr,
+      title_hi: ui.title_hi ? SecurityGuard.redactPiiText(String(ui.title_hi)) : ui.title_hi,
+      description: SecurityGuard.redactPiiText(String(ui.description || '')),
+      citizen_user_id: '',
+      citizen_name: 'Protected identity',
+      citizen_phone: '',
+      location_text: options?.protectLocation
+        ? '[REDACTED — Protected location]'
+        : SecurityGuard.redactPiiText(String(ui.location_text || '')),
+      landmark: options?.protectLocation ? '' : SecurityGuard.redactPiiText(String(ui.landmark || '')),
+      ai_summary: ui.ai_summary ? SecurityGuard.redactPiiText(String(ui.ai_summary)) : ui.ai_summary,
+      policy_gate_reason: ui.policy_gate_reason
+        ? SecurityGuard.redactPiiText(String(ui.policy_gate_reason))
+        : ui.policy_gate_reason,
+      is_public: false,
+      identity_masked: true,
+    };
+  }
+
+  /**
+   * Prisma payload masking for authorised reviewers & assigned officers:
+   * keeps complaint text readable with citizen identity, names, and contacts always masked.
+   */
+  static maskSensitivePrismaForAuthorizedScreen<T extends Record<string, any>>(c: T): T {
+    const citizenId = c.citizen_id;
+    const protectLocation = Boolean(c.identity_protection_flag);
+    const scrubJsonString = (raw: unknown): string | null => {
+      if (typeof raw !== 'string' || !raw.trim()) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        const cleanVal = (val: unknown, key: string): unknown => {
+          if (/citizen|phone|email|mobile|contact|full_name/i.test(key)) return '[REDACTED]';
+          if (protectLocation && /location|address|landmark|lat|lng|coord/i.test(key)) {
+            return '[REDACTED — Protected location]';
+          }
+          if (typeof val === 'string') return SecurityGuard.redactPiiText(val);
+          if (Array.isArray(val)) return val.map((item) => cleanVal(item, key));
+          if (val && typeof val === 'object') {
+            return Object.fromEntries(
+              Object.entries(val as Record<string, unknown>).map(([k, v]) => [k, cleanVal(v, k)])
+            );
+          }
+          return val;
+        };
+        return JSON.stringify(cleanVal(parsed, ''));
+      } catch {
+        return null;
+      }
+    };
+    return {
+      ...c,
+      citizen_id: '',
+      original_text: SecurityGuard.redactPiiText(String(c.original_text || '')),
+      description: SecurityGuard.redactPiiText(String(c.description || '')),
+      location: protectLocation
+        ? '[REDACTED — Protected location]'
+        : SecurityGuard.redactPiiText(String(c.location || '')),
+      latitude: protectLocation ? null : c.latitude,
+      longitude: protectLocation ? null : c.longitude,
+      ai_extracted_json: c.ai_extracted_json ? scrubJsonString(c.ai_extracted_json) : c.ai_extracted_json,
+      auto_resolve_verdict_json: c.auto_resolve_verdict_json
+        ? scrubJsonString(c.auto_resolve_verdict_json)
+        : c.auto_resolve_verdict_json,
+      citizen: c.citizen
+        ? { id: '', name: 'Protected identity', phone: '', email: '' }
+        : c.citizen,
+      events: Array.isArray(c.events)
+        ? c.events.map((ev: any) => {
+            const isCitizenEv =
+              ev.actor_id === citizenId || String(ev.actor_role || '').toUpperCase() === 'CITIZEN';
+            let safePayload = ev.payload_json;
+            if (typeof ev.payload_json === 'string' && ev.payload_json.trim()) {
+              try {
+                const p = JSON.parse(ev.payload_json);
+                if (p && typeof p === 'object') {
+                  safePayload = JSON.stringify({
+                    ...p,
+                    actor_name: isCitizenEv ? 'Protected identity' : p.actor_name,
+                    remarks_mr: p.remarks_mr ? SecurityGuard.redactPiiText(String(p.remarks_mr)) : p.remarks_mr,
+                  });
+                }
+              } catch {
+                safePayload = null;
+              }
+            }
+            return {
+              ...ev,
+              actor_id: isCitizenEv ? null : ev.actor_id,
+              description: ev.description ? SecurityGuard.redactPiiText(String(ev.description)) : ev.description,
+              payload_json: safePayload,
+            };
+          })
+        : c.events,
+      status_history: Array.isArray(c.status_history)
+        ? c.status_history.map((sh: any) => ({
+            ...sh,
+            changed_by_id: sh.changed_by_id === citizenId ? null : sh.changed_by_id,
+            changed_by:
+              sh.changed_by && sh.changed_by.id === citizenId
+                ? { ...sh.changed_by, id: '', name: 'Protected identity' }
+                : sh.changed_by,
+            remarks: sh.remarks ? SecurityGuard.redactPiiText(String(sh.remarks)) : sh.remarks,
+          }))
+        : c.status_history,
+      human_reviews: Array.isArray(c.human_reviews)
+        ? c.human_reviews.map((hr: any) => ({
+            ...hr,
+            review_reason: hr.review_reason ? SecurityGuard.redactPiiText(String(hr.review_reason)) : hr.review_reason,
+            findings: hr.findings ? SecurityGuard.redactPiiText(String(hr.findings)) : hr.findings,
+            recommendation: hr.recommendation ? SecurityGuard.redactPiiText(String(hr.recommendation)) : hr.recommendation,
+          }))
+        : c.human_reviews,
+      approvals: Array.isArray(c.approvals)
+        ? c.approvals.map((ap: any) => ({
+            ...ap,
+            comments: ap.comments ? SecurityGuard.redactPiiText(String(ap.comments)) : ap.comments,
+          }))
+        : c.approvals,
+      inspection_reports: Array.isArray(c.inspection_reports)
+        ? c.inspection_reports.map((ir: any) => ({
+            ...ir,
+            findings: ir.findings ? SecurityGuard.redactPiiText(String(ir.findings)) : ir.findings,
+            notes: ir.notes ? SecurityGuard.redactPiiText(String(ir.notes)) : ir.notes,
+            recommended_action: ir.recommended_action
+              ? SecurityGuard.redactPiiText(String(ir.recommended_action))
+              : ir.recommended_action,
+          }))
+        : c.inspection_reports,
+      resolution_reports: Array.isArray(c.resolution_reports)
+        ? c.resolution_reports.map((rr: any) => ({
+            ...rr,
+            actions_taken: rr.actions_taken ? SecurityGuard.redactPiiText(String(rr.actions_taken)) : rr.actions_taken,
+            notes: rr.notes ? SecurityGuard.redactPiiText(String(rr.notes)) : rr.notes,
+          }))
+        : c.resolution_reports,
+      identity_masked: true,
+    };
+  }
+
+  /**
    * Redacts a UI-mapped grievance for staff roles without sensitive-case clearance
    * (returns token, status, SLA, and non-identifying priority only).
    */

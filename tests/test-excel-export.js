@@ -300,15 +300,29 @@ async function main() {
     const cit2Cookie = extractSessionCookie(reg2);
     const cit2User = (await reg2.json()).user;
 
-    // TEST 8: Auth check (anon -> 401, citizen -> 403, field officer -> 403)
+    // TEST 8: Auth check (anon -> 401, citizen + all non-ADMIN staff roles -> 403)
     const anonExp = await downloadExport(BASE, '');
     const citExp = await downloadExport(BASE, cit1Cookie);
     const offExp = await downloadExport(BASE, officerCookie);
+    const extraNonAdminChecks = [];
+    for (const roleName of ['SENIOR_OFFICER', 'DEPARTMENT_SUPERVISOR', 'CFC_CLERK', 'GRIEVANCE_DESK_OPERATOR', 'AUDITOR']) {
+      const fakeRoleCookie = `jansahayak_session=${signSession(sessionSecret, {
+        id: `fake-${roleName.toLowerCase()}`,
+        name: `Fake ${roleName}`,
+        email: `fake-${roleName.toLowerCase()}@example.invalid`,
+        role: roleName,
+      })}`;
+      const r = await downloadExport(BASE, fakeRoleCookie);
+      extraNonAdminChecks.push({ role: roleName, status: r.res.status });
+    }
     assert(
-      '8. Unauthorized downloads blocked',
-      anonExp.res.status === 401 && citExp.res.status === 403 && offExp.res.status === 403,
-      'anon=401, citizen=403, officer=403',
-      `anon=${anonExp.res.status}, citizen=${citExp.res.status}, officer=${offExp.res.status}`
+      '8. Unauthorized downloads blocked for anon & all non-ADMIN roles',
+      anonExp.res.status === 401 &&
+        citExp.res.status === 403 &&
+        offExp.res.status === 403 &&
+        extraNonAdminChecks.every((c) => c.status === 403),
+      'anon=401, citizen/officer/senior/supervisor/clerk/desk/auditor=403',
+      `anon=${anonExp.res.status}, citizen=${citExp.res.status}, officer=${offExp.res.status}, others=${JSON.stringify(extraNonAdminChecks)}`
     );
 
     // TEST 1: Create complaint #1 (Teammate A, WTR unambiguous D002) with formula-injection payload & Nanded taluka
@@ -360,22 +374,64 @@ async function main() {
     });
     const c3 = await sub3Res.json();
     testComplaintIds.push(c3.id);
+    // Ensure c3 specifically tests sensitive_flag=true, identity_protection_flag=false
+    await prisma.complaint.update({
+      where: { id: c3.id },
+      data: { sensitive_flag: true, identity_protection_flag: false },
+    });
 
-    // Seed synthetic Approval, Inspection, HumanReview on c1 (non-sensitive) and c3 (sensitive)
+    // Also create c4: identity_protection_flag=true (whistleblower case with self-declared name/phone/email in free text)
+    const whistleToken = `WHISTLE-${RUN_TAG}-01`;
+    const whistleName = `SelfDeclaredName${RUN_TAG}`;
+    const c4 = await prisma.complaint.create({
+      data: {
+        complaint_id: whistleToken,
+        citizen_id: cit2User.id,
+        original_text: `WHISTLE_TEXT_${RUN_TAG} Myself ${whistleName} phone 9876543210 mail leak-${RUN_TAG}@example.invalid`,
+        language: 'en',
+        category: 'Corruption & Bribery',
+        description: `WHISTLE_TEXT_${RUN_TAG}`,
+        location: `PrivateSpot99_${RUN_TAG}, Nanded`,
+        urgency: 'EMERGENCY',
+        priority: 'CRITICAL',
+        status: 'HUMAN_REVIEW_REQUIRED',
+        department_id: swmDept.id,
+        sensitive_flag: true,
+        identity_protection_flag: true,
+        sla_deadline: new Date(Date.now() + 2 * 86400000),
+      },
+    });
+    testComplaintIds.push(c4.id);
+
+    // Seed synthetic Approval, Inspection, HumanReview, StatusHistory & Feedback on c1, c3, c4
     await prisma.approval.createMany({
       data: [
         { complaint_id: c1.id, approver_id: adminUser.id, approval_type: 'ESTIMATE_SANCTION', status: 'APPROVED', comments: `OK_APPROVAL_${RUN_TAG}` },
         { complaint_id: c3.id, approver_id: adminUser.id, approval_type: 'SENSITIVE_CLOSURE', status: 'PENDING', comments: `SECRET_APPROVAL_${RUN_TAG}` },
+        { complaint_id: c4.id, approver_id: adminUser.id, approval_type: 'WHISTLE_CLOSURE', status: 'PENDING', comments: `WHISTLE_APPROVAL_${RUN_TAG}` },
       ],
     });
     await prisma.inspectionReport.createMany({
       data: [
         { complaint_id: c1.id, inspector_id: swmOfficer.user_id, findings: `OK_INSPECTION_${RUN_TAG}`, estimated_cost: 12000, recommended_action: 'Replace clamp' },
         { complaint_id: c3.id, inspector_id: swmOfficer.user_id, findings: `SECRET_INSPECTION_${RUN_TAG}`, estimated_cost: 99999, recommended_action: `SECRET_ACTION_${RUN_TAG}` },
+        { complaint_id: c4.id, inspector_id: swmOfficer.user_id, findings: `WHISTLE_INSPECTION_${RUN_TAG}`, estimated_cost: 55555, recommended_action: `WHISTLE_ACTION_${RUN_TAG}` },
       ],
     });
-    await prisma.humanReview.create({
-      data: { complaint_id: c3.id, reviewer_id: adminUser.id, status: 'PENDING', review_reason: `SECRET_HR_REASON_${RUN_TAG}`, findings: `SECRET_HR_FINDING_${RUN_TAG}`, recommendation: `SECRET_HR_REC_${RUN_TAG}` },
+    await prisma.humanReview.createMany({
+      data: [
+        { complaint_id: c3.id, reviewer_id: adminUser.id, status: 'PENDING', review_reason: `SECRET_HR_REASON_${RUN_TAG}`, findings: `SECRET_HR_FINDING_${RUN_TAG}`, recommendation: `SECRET_HR_REC_${RUN_TAG}` },
+        { complaint_id: c4.id, reviewer_id: adminUser.id, status: 'PENDING', review_reason: `WHISTLE_HR_REASON_${RUN_TAG}`, findings: `WHISTLE_HR_FINDING_${RUN_TAG}`, recommendation: `WHISTLE_HR_REC_${RUN_TAG}` },
+      ],
+    });
+    await prisma.complaintStatusHistory.create({
+      data: { complaint_id: c4.id, from_status: 'DRAFT', to_status: 'HUMAN_REVIEW_REQUIRED', changed_by_id: cit2User.id, remarks: `WHISTLE_HIST_REMARK_${RUN_TAG}` },
+    });
+    await prisma.citizenFeedback.create({
+      data: { grievance_id: c4.complaint_id, complaint_id: c4.id, citizen_name: whistleName, rating: 1, comment: `WHISTLE_FB_${RUN_TAG}`, reopened: true },
+    });
+    await prisma.complaintUpvote.create({
+      data: { complaint_id: c4.id, user_id: cit2User.id },
     });
 
     // TEST 1 & 2: Download #1 and verify c1 & c2 appear in correct sheets & columns
@@ -436,7 +492,7 @@ async function main() {
       `found=${Boolean(c2Row)}, token=${c2.token}`
     );
 
-    // Masking & zero secret leakage across ALL 13 sheets
+    // Masking & zero secret leakage across ALL 13 sheets (including for ADMIN, whole fields & names masked)
     let fullTextAllSheets = '';
     for (const ws of wb1.worksheets) {
       ws.eachRow((row) => {
@@ -455,19 +511,42 @@ async function main() {
       `SECRET_HR_REASON_${RUN_TAG}`,
       `SECRET_HR_FINDING_${RUN_TAG}`,
       `SECRET_HR_REC_${RUN_TAG}`,
+      `WHISTLE_TEXT_${RUN_TAG}`,
+      whistleName,
+      `PrivateSpot99_${RUN_TAG}`,
+      `WHISTLE_APPROVAL_${RUN_TAG}`,
+      `WHISTLE_INSPECTION_${RUN_TAG}`,
+      `WHISTLE_ACTION_${RUN_TAG}`,
+      `WHISTLE_HR_REASON_${RUN_TAG}`,
+      `WHISTLE_HR_FINDING_${RUN_TAG}`,
+      `WHISTLE_HR_REC_${RUN_TAG}`,
+      `WHISTLE_HIST_REMARK_${RUN_TAG}`,
+      `WHISTLE_FB_${RUN_TAG}`,
+      `Fake Export Citizen 2 ${RUN_TAG}`,
+      '9876543210',
       'scrypt$',
       cit1Email,
       cit2Email,
     ].filter((s) => fullTextAllSheets.includes(s));
 
+    const c4Row = mc1.rows.find((r) => r.grievance_id === c4.complaint_id);
+    const c4Meta = cm1.rows.find((r) => r.grievance_id === c4.complaint_id);
+    const shRows1 = sheetToObjects(wb1.getWorksheet('Status_History')).rows;
+    const c4Sh = shRows1.filter((r) => r.grievance_id === c4.complaint_id);
+    const hrRows1 = sheetToObjects(wb1.getWorksheet('Human_Reviews')).rows;
+    const c3Hr = hrRows1.filter((r) => r.grievance_id === c3.token);
+    const c4Hr = hrRows1.filter((r) => r.grievance_id === c4.complaint_id);
     const fbRows1 = sheetToObjects(wb1.getWorksheet('Feedback')).rows;
+    const c4Fb = fbRows1.find((r) => r.complaint_id === c4.id);
+    const upRows1 = sheetToObjects(wb1.getWorksheet('Upvotes')).rows;
+    const c4Up = upRows1.find((r) => r.complaint_id === c4.id);
     const unlinkedOut = fbRows1.filter((r) => r.is_linked_to_complaint === 'FALSE');
     const unlinkedAllMasked = unlinkedOut.every(
       (r) => r.citizen_name === '[REDACTED - UNLINKED]' && r.comment === '[REDACTED - UNLINKED]'
     );
 
     assert(
-      'Masking: sensitive category/location/identity hidden on EVERY sheet + unlinked feedback masked + no secrets',
+      'Masking: ALL sensitive & identity-protected rows fully masked on EVERY sheet (incl. ADMIN, Status_History names, Human_Reviews)',
       leakedSecrets.length === 0 &&
         c3Row?.complaint_text === '[REDACTED - SENSITIVE]' &&
         c3Row?.category_id === '[REDACTED - SENSITIVE]' &&
@@ -479,11 +558,23 @@ async function main() {
         c3Meta?.department_code === '[REDACTED - SENSITIVE]' &&
         c3Meta?.zone_code === '[REDACTED - SENSITIVE]' &&
         c3Meta?.citizen_id === '[REDACTED - SENSITIVE]' &&
+        c3Hr.every((r) => r.review_reason === '[REDACTED - SENSITIVE]') &&
+        c4Row?.complaint_text === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Row?.category === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Row?.broad_location_taluka === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Row?.broad_location_locality === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Meta?.citizen_id === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Sh.length > 0 &&
+        c4Sh.every((r) => r.changed_by_name === '[REDACTED - IDENTITY PROTECTED]' && r.changed_by_id === '[REDACTED - IDENTITY PROTECTED]') &&
+        c4Hr.every((r) => r.review_reason === '[REDACTED - IDENTITY PROTECTED]') &&
+        c4Fb?.citizen_name === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Fb?.comment === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Up?.user_id === '[REDACTED - IDENTITY PROTECTED]' &&
         unlinkedOut.length === (unlinkedFbSample ? unlinkedOut.length : 0) &&
         (!unlinkedFbSample || unlinkedOut.length > 0) &&
         unlinkedAllMasked,
-      '0 leaks, c3 fully redacted across sheets, unlinked feedback included & masked',
-      `leaks=${JSON.stringify(leakedSecrets)}, unlinkedRows=${unlinkedOut.length}, unlinkedAllMasked=${unlinkedAllMasked}, c3CatId=${c3Row?.category_id}, c3MetaDept=${c3Meta?.department_code}`
+      '0 leaks, c3=[REDACTED - SENSITIVE] & c4=[REDACTED - IDENTITY PROTECTED] across ALL sheets, unlinked masked',
+      `leaks=${JSON.stringify(leakedSecrets)}, unlinkedRows=${unlinkedOut.length}, unlinkedAllMasked=${unlinkedAllMasked}, c3Cat=${c3Row?.category}, c4Text=${c4Row?.complaint_text}, c4ShMasked=${c4Sh.every((r) => r.changed_by_name === '[REDACTED - IDENTITY PROTECTED]')}`
     );
 
     // Check Officers & Departments sheets exclude emails, phones & tokens

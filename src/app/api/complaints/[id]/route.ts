@@ -100,18 +100,15 @@ export async function GET(
       }
     }
 
-    if (
-      SecurityGuard.isSensitiveComplaintRecord(complaint) &&
-      !SecurityGuard.canAccessSensitiveDetails({ role: userRole || '' }, true)
-    ) {
-      if (userRole === 'CITIZEN' && userId === complaint.citizen_id) {
-        // Complainant can see their own status, but internal panchnama details remain protected
-      } else {
-        return NextResponse.json(
-          { error: 'Access restricted: Sensitive enforcement / vigilance case requiring authorized access.' },
-          { status: sessionUser ? 403 : 401 }
-        );
-      }
+    const isSensitive = SecurityGuard.isSensitiveComplaintRecord(complaint);
+    const isOwner = Boolean(userRole === 'CITIZEN' && userId && userId === complaint.citizen_id);
+    const isAllowedSensitiveStaff = SecurityGuard.isAuthorizedSensitiveViewer(sessionUser, complaint);
+
+    if (isSensitive && !isAllowedSensitiveStaff && !isOwner) {
+      return NextResponse.json(
+        { error: 'Access restricted: Sensitive enforcement / vigilance case requiring authorized access.' },
+        { status: sessionUser ? 403 : 401 }
+      );
     }
 
     if (!sessionUser) {
@@ -134,6 +131,12 @@ export async function GET(
           : null,
       };
       return NextResponse.json({ complaint: masked });
+    }
+
+    if (isSensitive && !isOwner) {
+      return NextResponse.json({
+        complaint: SecurityGuard.maskSensitivePrismaForAuthorizedScreen(complaint),
+      });
     }
 
     return NextResponse.json({ complaint });

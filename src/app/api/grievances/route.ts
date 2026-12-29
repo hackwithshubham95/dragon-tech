@@ -125,7 +125,18 @@ export async function GET(req: NextRequest) {
         department: true,
         zone: true,
         citizen: { select: { id: true, name: true, phone: true } },
-        assigned_officer: { include: { user: { select: { name: true } } } },
+        assigned_officer: {
+          select: {
+            id: true,
+            user_id: true,
+            department_id: true,
+            designation: true,
+            employee_id: true,
+            badge_no: true,
+            is_available: true,
+            user: { select: { name: true } },
+          },
+        },
         inspection_reports: { orderBy: { created_at: 'desc' }, take: 1 },
         approvals: { orderBy: { created_at: 'desc' }, take: 1 },
         evidence: { orderBy: { created_at: 'desc' }, take: 1 },
@@ -149,14 +160,17 @@ export async function GET(req: NextRequest) {
     });
 
     const upvotesMap = await getUpvotesMap(complaints.map((c) => c.id));
-    const canViewSensitive = Boolean(
-      sessionUser && SecurityGuard.canAccessSensitiveDetails(sessionUser, true)
-    );
     const mapped = complaints.map((c) => {
       const ui = mapComplaintToUiGrievance(c, upvotesMap);
       const isOwner = Boolean(sessionUser && c.citizen_id === sessionUser.id);
-      if (staffAuthorized && !isOwner && SecurityGuard.isSensitiveComplaintRecord(c) && !canViewSensitive) {
-        return SecurityGuard.redactSensitiveUiGrievance(ui);
+      if (staffAuthorized && !isOwner && SecurityGuard.isSensitiveComplaintRecord(c)) {
+        const isAllowedViewer = SecurityGuard.isAuthorizedSensitiveViewer(sessionUser, c);
+        if (!isAllowedViewer) {
+          return SecurityGuard.redactSensitiveUiGrievance(ui);
+        }
+        return SecurityGuard.maskSensitiveForAuthorizedScreen(ui, {
+          protectLocation: Boolean(c.identity_protection_flag),
+        });
       }
       if (!staffAuthorized && !isOwner) {
         const pii = SecurityGuard.maskPii({ name: ui.citizen_name });
@@ -315,7 +329,18 @@ export async function POST(req: NextRequest) {
             department: true,
             zone: true,
             citizen: { select: { id: true, name: true, phone: true } },
-            assigned_officer: { include: { user: { select: { name: true } } } },
+            assigned_officer: {
+          select: {
+            id: true,
+            user_id: true,
+            department_id: true,
+            designation: true,
+            employee_id: true,
+            badge_no: true,
+            is_available: true,
+            user: { select: { name: true } },
+          },
+        },
             inspection_reports: true,
             approvals: true,
             evidence: true,
@@ -348,7 +373,10 @@ export async function POST(req: NextRequest) {
         complaint_id: created.id,
         event_type: 'REGISTERED',
         actor_role: (b.actor_role || 'CITIZEN').toUpperCase(),
-        description: `Grievance registered via ${b.channel || 'web'}. Token ${token} issued by ${b.actor_name || b.citizen_name || 'Citizen'}.`,
+        description:
+          isSensitive || policyEval.identity_protection_required
+            ? `Grievance registered via ${b.channel || 'web'}. Token ${token} issued.`
+            : `Grievance registered via ${b.channel || 'web'}. Token ${token} issued by ${b.actor_name || b.citizen_name || 'Citizen'}.`,
       },
     });
 
@@ -458,7 +486,18 @@ export async function POST(req: NextRequest) {
         department: true,
         zone: true,
         citizen: { select: { id: true, name: true, phone: true } },
-        assigned_officer: { include: { user: { select: { name: true } } } },
+        assigned_officer: {
+          select: {
+            id: true,
+            user_id: true,
+            department_id: true,
+            designation: true,
+            employee_id: true,
+            badge_no: true,
+            is_available: true,
+            user: { select: { name: true } },
+          },
+        },
         inspection_reports: true,
         approvals: true,
         evidence: true,
@@ -466,7 +505,19 @@ export async function POST(req: NextRequest) {
     });
 
     const createdUpvotesMap = await getUpvotesMap([created.id]);
-    return NextResponse.json(mapComplaintToUiGrievance(refreshed, createdUpvotesMap), { status: 201 });
+    const mappedCreated = mapComplaintToUiGrievance(refreshed, createdUpvotesMap);
+    const createdIsOwner = Boolean(refreshed && refreshed.citizen_id === sessionUser.id);
+    if (refreshed && !createdIsOwner && SecurityGuard.isSensitiveComplaintRecord(refreshed)) {
+      return NextResponse.json(
+        SecurityGuard.isAuthorizedSensitiveViewer(sessionUser, refreshed)
+          ? SecurityGuard.maskSensitiveForAuthorizedScreen(mappedCreated, {
+              protectLocation: Boolean(refreshed.identity_protection_flag),
+            })
+          : SecurityGuard.redactSensitiveUiGrievance(mappedCreated),
+        { status: 201 }
+      );
+    }
+    return NextResponse.json(mappedCreated, { status: 201 });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -619,7 +670,18 @@ export async function PUT(req: NextRequest) {
         department: true,
         zone: true,
         citizen: { select: { id: true, name: true, phone: true } },
-        assigned_officer: { include: { user: { select: { name: true } } } },
+        assigned_officer: {
+          select: {
+            id: true,
+            user_id: true,
+            department_id: true,
+            designation: true,
+            employee_id: true,
+            badge_no: true,
+            is_available: true,
+            user: { select: { name: true } },
+          },
+        },
         inspection_reports: { orderBy: { created_at: 'desc' }, take: 1 },
         approvals: { orderBy: { created_at: 'desc' }, take: 1 },
         evidence: { orderBy: { created_at: 'desc' }, take: 1 },
@@ -815,7 +877,18 @@ export async function PUT(req: NextRequest) {
 
     await Promise.allSettled(emailTasks);
 
-    return NextResponse.json(mapComplaintToUiGrievance(updated, updatedUpvotesMap));
+    const mappedUpdated = mapComplaintToUiGrievance(updated, updatedUpvotesMap);
+    const updatedIsOwner = updated.citizen_id === auth.user.id;
+    if (!updatedIsOwner && SecurityGuard.isSensitiveComplaintRecord(updated)) {
+      return NextResponse.json(
+        SecurityGuard.isAuthorizedSensitiveViewer(auth.user, updated)
+          ? SecurityGuard.maskSensitiveForAuthorizedScreen(mappedUpdated, {
+              protectLocation: Boolean(updated.identity_protection_flag),
+            })
+          : SecurityGuard.redactSensitiveUiGrievance(mappedUpdated)
+      );
+    }
+    return NextResponse.json(mappedUpdated);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }

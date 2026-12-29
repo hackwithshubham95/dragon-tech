@@ -109,9 +109,6 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
-    const canViewSensitive = Boolean(
-      sessionUser && SecurityGuard.canAccessSensitiveDetails(sessionUser, true)
-    );
     const sanitizedComplaints = !sessionUser
       ? complaints.map((c) => {
           if (!c.citizen) return c;
@@ -132,8 +129,11 @@ export async function GET(req: NextRequest) {
         })
       : complaints.map((c) => {
           const isOwner = Boolean(sessionUser && c.citizen_id === sessionUser.id);
-          if (!isOwner && SecurityGuard.isSensitiveComplaintRecord(c) && !canViewSensitive) {
-            return SecurityGuard.redactSensitivePrismaComplaint(c);
+          if (!isOwner && SecurityGuard.isSensitiveComplaintRecord(c)) {
+            if (!SecurityGuard.isAuthorizedSensitiveViewer(sessionUser, c)) {
+              return SecurityGuard.redactSensitivePrismaComplaint(c);
+            }
+            return SecurityGuard.maskSensitivePrismaForAuthorizedScreen(c);
           }
           return c;
         });
