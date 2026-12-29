@@ -139,12 +139,21 @@ export async function generateDenseEmbedding(
     return { embedding: memHit.values, model, maskedText, cached: true };
   }
 
-  // 3. Call Google Gemini :embedContent API only with valid AIza... key and when not explicitly disabled
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.EMBEDDING_API_KEY || '').trim();
+  // 3. Call Google Gemini :embedContent API with automatic fallback across configured AIza... keys
   if (process.env.ENABLE_EMBEDDINGS === 'false') {
     return { embedding: null, model, maskedText, cached: false, error: 'Embeddings disabled by ENABLE_EMBEDDINGS=false' };
   }
-  if (!apiKey || apiKey === 'mock' || !apiKey.startsWith('AIza')) {
+  const rawKeyCandidates = [
+    process.env.GEMINI_API_KEY || '',
+    process.env.GEMINI_API_KEY_2 || '',
+    process.env.GEMINI_API_KEY_3 || '',
+    process.env.EMBEDDING_API_KEY || '',
+    ...((process.env.GEMINI_API_KEYS || '').split(',')),
+  ];
+  const validKeys = Array.from(
+    new Set(rawKeyCandidates.map((k) => k.trim()).filter((k) => k && k !== 'mock' && k.startsWith('AIza')))
+  );
+  if (validKeys.length === 0) {
     return {
       embedding: null,
       model,
@@ -154,65 +163,79 @@ export async function generateDenseEmbedding(
     };
   }
 
-  try {
+  let lastErrMsg = `Gemini Embedding API (${model}) failed across all configured keys`;
+  for (let i = 0; i < validKeys.length; i++) {
+    const apiKey = validKeys[i];
+    const hasNextKey = i < validKeys.length - 1;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:embedContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: `models/${model}`,
-          content: { parts: [{ text: maskedText }] },
-        }),
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:embedContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: `models/${model}`,
+            content: { parts: [{ text: maskedText }] },
+          }),
+        }
+      );
+      clearTimeout(timer);
+
+      if (!res.ok) {
+        lastErrMsg = `Gemini Embedding API (${model}) returned HTTP ${res.status}`;
+        if (hasNextKey) {
+          console.warn(`[EMBEDDING_API FALLBACK] Key #${i + 1}/${validKeys.length} failed (${lastErrMsg}). Trying next key...`);
+        } else {
+          console.error(`[EMBEDDING_API ERROR] ${lastErrMsg}`);
+        }
+        continue;
       }
-    );
-    clearTimeout(timer);
 
-    if (!res.ok) {
-      const errMsg = `Gemini Embedding API (${model}) returned HTTP ${res.status}`;
-      console.error(`[EMBEDDING_API ERROR] ${errMsg}`);
-      return { embedding: null, model, maskedText, cached: false, error: errMsg };
+      const data = await res.json();
+      const values = Array.isArray(data?.embedding?.values) ? (data.embedding.values as number[]) : null;
+      if (!values || values.length === 0) {
+        lastErrMsg = `Gemini Embedding API (${model}) returned empty vector payload`;
+        if (hasNextKey) {
+          console.warn(`[EMBEDDING_API FALLBACK] Key #${i + 1}/${validKeys.length} returned empty payload. Trying next key...`);
+        }
+        continue;
+      }
+
+      if (denseEmbCache.size >= EMBEDDING_CACHE_MAX) {
+        const firstKey = denseEmbCache.keys().next().value;
+        if (firstKey) denseEmbCache.delete(firstKey);
+      }
+      denseEmbCache.set(textHash, { values, expiresAt: Date.now() + EMBEDDING_CACHE_TTL_MS });
+
+      if (options?.persist && options?.sourceType && options?.sourceId) {
+        await store.upsertEmbedding({
+          sourceType: options.sourceType,
+          sourceId: options.sourceId,
+          model,
+          dimensions: values.length,
+          embedding: values,
+          maskedText,
+          categoryId: options.categoryId || null,
+        });
+      }
+
+      return { embedding: values, model, maskedText, cached: false };
+    } catch (err: any) {
+      lastErrMsg = `Gemini Embedding request failed: ${err?.message || 'network error'}`;
+      if (hasNextKey) {
+        console.warn(`[EMBEDDING_API FALLBACK] Key #${i + 1}/${validKeys.length} threw error. Trying next key...`);
+      } else {
+        console.error(`[EMBEDDING_API ERROR] ${lastErrMsg}`);
+      }
+    } finally {
+      clearTimeout(timer);
     }
-
-    const data = await res.json();
-    const values = Array.isArray(data?.embedding?.values) ? (data.embedding.values as number[]) : null;
-    if (!values || values.length === 0) {
-      return {
-        embedding: null,
-        model,
-        maskedText,
-        cached: false,
-        error: `Gemini Embedding API (${model}) returned empty vector payload`,
-      };
-    }
-
-    if (denseEmbCache.size >= EMBEDDING_CACHE_MAX) {
-      const firstKey = denseEmbCache.keys().next().value;
-      if (firstKey) denseEmbCache.delete(firstKey);
-    }
-    denseEmbCache.set(textHash, { values, expiresAt: Date.now() + EMBEDDING_CACHE_TTL_MS });
-
-    if (options?.persist && options?.sourceType && options?.sourceId) {
-      await store.upsertEmbedding({
-        sourceType: options.sourceType,
-        sourceId: options.sourceId,
-        model,
-        dimensions: values.length,
-        embedding: values,
-        maskedText,
-        categoryId: options.categoryId || null,
-      });
-    }
-
-    return { embedding: values, model, maskedText, cached: false };
-  } catch (err: any) {
-    const errMsg = `Gemini Embedding request failed: ${err?.message || 'network error'}`;
-    console.error(`[EMBEDDING_API ERROR] ${errMsg}`);
-    return { embedding: null, model, maskedText, cached: false, error: errMsg };
   }
+
+  return { embedding: null, model, maskedText, cached: false, error: lastErrMsg };
 }
 
 export interface BackfillResult {

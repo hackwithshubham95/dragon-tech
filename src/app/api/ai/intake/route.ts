@@ -4,7 +4,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
-import { getAiProviderStatus, verifyGeminiModelWithGoogleApi } from '@/lib/services/ai-intake';
+import { getAiProviderStatus, getConfiguredGeminiKeys, verifyGeminiModelWithGoogleApi } from '@/lib/services/ai-intake';
 import { validateEmbeddingModelConfig } from '@/lib/services/embedding-service';
 import { flushAgentTraces } from '@/lib/observability/agent-tracer';
 
@@ -18,8 +18,8 @@ export async function GET(req: NextRequest) {
     let liveVerification: any = null;
 
     if (verifyLive && status.key_valid_format) {
-      const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_PROVIDER_KEY || '').trim();
-      liveVerification = await verifyGeminiModelWithGoogleApi(apiKey, status.configured_model);
+      const { validKeys } = getConfiguredGeminiKeys();
+      liveVerification = await verifyGeminiModelWithGoogleApi(validKeys[0], status.configured_model);
     }
 
     return NextResponse.json({

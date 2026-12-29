@@ -213,8 +213,14 @@ export class PolicyService {
     // Optional semantic embedding fallback when master text overlap alone is weak & API key is valid
     let embScores = options?.embeddingScoresByCategoryId;
     if (!embScores && categoryMasterRows.length > 0 && !targetCategoryId) {
-      const apiKey = (process.env.GEMINI_API_KEY || process.env.EMBEDDING_API_KEY || '').trim();
-      if (apiKey.startsWith('AIza') && process.env.ENABLE_EMBEDDINGS !== 'false') {
+      const hasValidEmbKey = [
+        process.env.GEMINI_API_KEY || '',
+        process.env.GEMINI_API_KEY_2 || '',
+        process.env.GEMINI_API_KEY_3 || '',
+        process.env.EMBEDDING_API_KEY || '',
+        ...((process.env.GEMINI_API_KEYS || '').split(',')),
+      ].some((k) => k.trim().startsWith('AIza'));
+      if (hasValidEmbKey && process.env.ENABLE_EMBEDDINGS !== 'false') {
         const queryText = `${intake.category || ''} ${intake.subcategory || ''} ${intake.description || ''}`.trim();
         const queryEmb = await generateDenseEmbedding(queryText);
         if (queryEmb.embedding && queryEmb.embedding.length > 0) {

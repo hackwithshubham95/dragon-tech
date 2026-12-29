@@ -148,21 +148,143 @@ export async function verifyGeminiModelWithGoogleApi(
   }
 }
 
+/**
+ * Collects configured Gemini API keys in priority order (never logs or exposes key values).
+ * Supports primary GEMINI_API_KEY plus fallback slots GEMINI_API_KEY_2, GEMINI_API_KEY_3,
+ * legacy AI_PROVIDER_KEY / EMBEDDING_API_KEY, and optional comma-separated GEMINI_API_KEYS.
+ */
+export function getConfiguredGeminiKeys(options?: { includeEmbeddingAlias?: boolean }): {
+  allKeys: string[];
+  validKeys: string[];
+} {
+  const rawCandidates: string[] = [
+    process.env.GEMINI_API_KEY || '',
+    process.env.GEMINI_API_KEY_2 || '',
+    process.env.GEMINI_API_KEY_3 || '',
+    process.env.AI_PROVIDER_KEY || '',
+    ...(options?.includeEmbeddingAlias ? [process.env.EMBEDDING_API_KEY || ''] : []),
+    ...((process.env.GEMINI_API_KEYS || '').split(',')),
+  ];
+
+  const seen = new Set<string>();
+  const allKeys: string[] = [];
+  for (const candidate of rawCandidates) {
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed === 'mock' || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    allKeys.push(trimmed);
+  }
+
+  const validKeys = allKeys.filter((k) => k.startsWith('AIza'));
+  return { allKeys, validKeys };
+}
+
+export interface OpenAiCompatibleProvider {
+  name: 'mistral' | 'openrouter' | 'groq' | 'grok';
+  endpoint: string;
+  apiKey: string;
+  model: string;
+  extraHeaders?: Record<string, string>;
+}
+
+/**
+ * Collects configured OpenAI-compatible fallback AI providers (Mistral, OpenRouter, Groq, xAI Grok).
+ * Auto-detects Groq keys (`gsk_...`) vs xAI Grok keys (`xai-...`) even if placed in GROK_API_KEY.
+ * Never logs or exposes any key value.
+ */
+export function getConfiguredFallbackProviders(): OpenAiCompatibleProvider[] {
+  const providers: OpenAiCompatibleProvider[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushProvider = (p: OpenAiCompatibleProvider) => {
+    const key = (p.apiKey || '').trim();
+    if (!key || key === 'mock' || seenKeys.has(key)) return;
+    seenKeys.add(key);
+    providers.push({ ...p, apiKey: key });
+  };
+
+  const mistralKey = (process.env.MISTRAL_API_KEY || '').trim();
+  if (mistralKey) {
+    pushProvider({
+      name: 'mistral',
+      endpoint: 'https://api.mistral.ai/v1/chat/completions',
+      apiKey: mistralKey,
+      model: (process.env.MISTRAL_MODEL || 'mistral-small-latest').trim() || 'mistral-small-latest',
+    });
+  }
+
+  const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  if (openRouterKey) {
+    pushProvider({
+      name: 'openrouter',
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      apiKey: openRouterKey,
+      model: (process.env.OPENROUTER_MODEL || 'openrouter/auto').trim() || 'openrouter/auto',
+      extraHeaders: {
+        'HTTP-Referer': process.env.APP_BASE_URL || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
+        'X-Title': 'JanSahayak AI',
+      },
+    });
+  }
+
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (groqKey) {
+    pushProvider({
+      name: 'groq',
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      apiKey: groqKey,
+      model: (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim() || 'llama-3.3-70b-versatile',
+    });
+  }
+
+  const xaiOrGrokKey = (process.env.XAI_API_KEY || process.env.GROK_API_KEY || '').trim();
+  if (xaiOrGrokKey) {
+    if (xaiOrGrokKey.startsWith('gsk_')) {
+      // User pasted a Groq key into GROK_API_KEY — route automatically to Groq endpoint
+      pushProvider({
+        name: 'groq',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        apiKey: xaiOrGrokKey,
+        model: (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim() || 'llama-3.3-70b-versatile',
+      });
+    } else {
+      pushProvider({
+        name: 'grok',
+        endpoint: 'https://api.x.ai/v1/chat/completions',
+        apiKey: xaiOrGrokKey,
+        model: (process.env.GROK_MODEL || 'grok-3-mini').trim() || 'grok-3-mini',
+      });
+    }
+  }
+
+  return providers;
+}
+
 export function getAiProviderStatus() {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_PROVIDER_KEY || '').trim();
+  const { allKeys, validKeys } = getConfiguredGeminiKeys();
+  const fallbackProviders = getConfiguredFallbackProviders();
   const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);
-  const hasKey = Boolean(apiKey && apiKey !== 'mock');
-  const keyValidFormat = hasKey && apiKey.startsWith('AIza');
+  const geminiLiveReady = validKeys.length > 0 && modelValidation.valid;
+  const anyFallbackReady = fallbackProviders.length > 0;
+  const hasKey = allKeys.length > 0 || anyFallbackReady;
+  const keyValidFormat = validKeys.length > 0 || anyFallbackReady;
   const activeMode: 'GEMINI_LIVE' | 'MOCK_FALLBACK' =
-    keyValidFormat && modelValidation.valid ? 'GEMINI_LIVE' : 'MOCK_FALLBACK';
+    geminiLiveReady || anyFallbackReady ? 'GEMINI_LIVE' : 'MOCK_FALLBACK';
+
+  const configuredProviderNames: string[] = [
+    ...(validKeys.length > 0 ? [`gemini(${validKeys.length})`] : []),
+    ...fallbackProviders.map((p) => p.name),
+  ];
 
   let statusReason: string | null = null;
-  if (!modelValidation.valid) {
-    statusReason = modelValidation.reason || 'Invalid GEMINI_MODEL configured.';
-  } else if (hasKey && !keyValidFormat) {
-    statusReason = 'Configured GEMINI_API_KEY does not match Google Gemini key format (AIza...).';
-  } else if (!hasKey) {
-    statusReason = 'Mock mode active (no live GEMINI_API_KEY configured).';
+  if (!geminiLiveReady && !anyFallbackReady) {
+    if (!modelValidation.valid) {
+      statusReason = modelValidation.reason || 'Invalid GEMINI_MODEL configured.';
+    } else if (hasKey && !keyValidFormat) {
+      statusReason = 'Configured GEMINI_API_KEY does not match Google Gemini key format (AIza...).';
+    } else {
+      statusReason = 'Mock mode active (no live AI API key configured).';
+    }
   }
 
   return {
@@ -173,7 +295,13 @@ export function getAiProviderStatus() {
     model_status: modelValidation.status,
     key_configured: hasKey,
     key_valid_format: keyValidFormat,
-    active_provider: activeMode === 'GEMINI_LIVE' ? 'RealAiProvider (Google Gemini)' : 'MockAiProvider (Deterministic Fallback)',
+    configured_keys_count: allKeys.length + fallbackProviders.length,
+    valid_keys_count: validKeys.length + fallbackProviders.length,
+    configured_providers: configuredProviderNames,
+    active_provider:
+      activeMode === 'GEMINI_LIVE'
+        ? `RealAiProvider (${configuredProviderNames.join(' → ')})`
+        : 'MockAiProvider (Deterministic Fallback)',
     status_reason: statusReason,
     supported_models: Array.from(OFFICIAL_GEMINI_MODELS),
   };
@@ -210,6 +338,7 @@ export interface AiIntakeResult {
   suggested_department_code: 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE';
   clarification_questions?: string[];
   provider_mode: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
+  provider_name?: 'gemini' | 'mistral' | 'openrouter' | 'groq' | 'grok' | 'mock';
   is_mock: boolean;
   model_used: string;
   ai_failed: boolean;
@@ -402,12 +531,66 @@ function normalizeDeptCode(rawCode: unknown): AiIntakeResult['suggested_departme
  * Fails visibly (never silently) on invalid model or API failure and routes to HUMAN_REVIEW_REQUIRED.
  */
 export class RealAiProvider implements AiIntakeAdapter {
-  private apiKey: string;
+  private apiKeys: string[];
+  private fallbackProviders: OpenAiCompatibleProvider[];
   private mockFallback: MockAiProvider;
 
-  constructor(apiKey: string) {
-    this.apiKey = apiKey;
+  constructor(apiKeyOrKeys: string | string[], fallbackProviders: OpenAiCompatibleProvider[] = []) {
+    const list = Array.isArray(apiKeyOrKeys) ? apiKeyOrKeys : [apiKeyOrKeys];
+    this.apiKeys = list.map((k) => (k || '').trim()).filter(Boolean);
+    this.fallbackProviders = fallbackProviders;
     this.mockFallback = new MockAiProvider();
+  }
+
+  private parseJsonOutput(textOutput: string): any {
+    const cleaned = textOutput
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    return JSON.parse(cleaned);
+  }
+
+  private buildLiveResult(
+    parsed: any,
+    raw: string,
+    input: IntakeInput,
+    explicitLang: string | null,
+    providerName: 'gemini' | 'mistral' | 'openrouter' | 'groq' | 'grok',
+    modelUsed: string
+  ): AiIntakeResult {
+    const rawConf = typeof parsed.confidence === 'number' ? parsed.confidence : 0.92;
+    const confidence = Math.max(0, Math.min(1, rawConf));
+    const liveSentiment = normalizeSentimentValue(parsed.sentiment);
+    const fallbackSentiment = computeDeterministicSentiment(
+      raw,
+      normalizeUrgency(parsed.urgency),
+      Boolean(parsed.sensitive)
+    );
+    return {
+      category: parsed.category || 'General Civic Grievance',
+      subcategory: parsed.subcategory || 'General Issue',
+      description: parsed.description || raw,
+      location_text: parsed.location_text || input.location || 'Location Not Specified',
+      urgency: normalizeUrgency(parsed.urgency),
+      affected_population: parsed.affected_population || 'Local residents',
+      missing_details: Array.isArray(parsed.missing_details) ? parsed.missing_details : [],
+      language: input.strictLanguage && explicitLang ? explicitLang : parsed.language || explicitLang || 'en',
+      sensitive: Boolean(parsed.sensitive),
+      confidence,
+      sentiment: liveSentiment || fallbackSentiment.sentiment,
+      sentiment_source: liveSentiment ? 'LIVE_AI_MODEL' : fallbackSentiment.sentiment_source,
+      public_safety_flag: Boolean(parsed.public_safety_flag),
+      legal_or_enforcement_flag: Boolean(parsed.legal_or_enforcement_flag),
+      suggested_department_code: normalizeDeptCode(parsed.suggested_department_code),
+      clarification_questions: Array.isArray(parsed.clarification_questions) ? parsed.clarification_questions : [],
+      provider_mode: 'GEMINI_LIVE',
+      provider_name: providerName,
+      is_mock: false,
+      model_used: modelUsed,
+      ai_failed: false,
+      model_invalid: false,
+    };
   }
 
   async extractGrievance(input: IntakeInput): Promise<AiIntakeResult> {
@@ -420,13 +603,15 @@ export class RealAiProvider implements AiIntakeAdapter {
 
     const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);
     const model = modelValidation.model;
+    const hasGeminiToTry = this.apiKeys.length > 0 && modelValidation.valid;
 
-    if (!modelValidation.valid) {
+    if (!modelValidation.valid && this.fallbackProviders.length === 0) {
       console.error(`[AI PROVIDER ERROR] ${modelValidation.reason}`);
       const fallback = await this.mockFallback.extractGrievance(input);
       const invalidModelRes: AiIntakeResult = {
         ...fallback,
         provider_mode: 'MOCK_FALLBACK',
+        provider_name: 'mock',
         is_mock: true,
         model_used: `mock-deterministic-v1 (invalid GEMINI_MODEL: ${model})`,
         ai_failed: true,
@@ -483,89 +668,170 @@ Provided Location: "${input.location || 'Not provided'}"
 Preferred Response Language: "${explicitLang || 'auto'}"${input.strictLanguage ? ' (strict)' : ''}
 Has Photo: ${input.photoMetadata?.hasPhoto ? 'Yes' : 'No'}`;
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      let fallbackReason = 'Gemini response was empty or invalid.';
-      let modelInvalidFromApi = false;
+      let fallbackReason = !modelValidation.valid
+        ? modelValidation.reason || 'Invalid GEMINI_MODEL configured.'
+        : 'AI response was empty or invalid.';
+      let modelInvalidFromApi = !modelValidation.valid;
+      let lastErrorIsCatch = false;
+      const totalAttempts = (hasGeminiToTry ? this.apiKeys.length : 0) + this.fallbackProviders.length;
+      let attemptIdx = 0;
 
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${this.apiKey}`;
-      try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: `${systemPrompt}\n\n${userContent}` }],
-              },
-            ],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.2,
-            },
-          }),
-        });
+      // Phase 1: Try all configured Google Gemini keys in order
+      if (hasGeminiToTry) {
+        for (let i = 0; i < this.apiKeys.length; i++) {
+          attemptIdx++;
+          const currentKey = this.apiKeys[i];
+          const hasMoreAttempts = attemptIdx < totalAttempts;
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 8000);
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${currentKey}`;
 
-        clearTimeout(timeoutId);
+          try {
+            const response = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [{ text: `${systemPrompt}\n\n${userContent}` }],
+                  },
+                ],
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  temperature: 0.2,
+                },
+              }),
+            });
 
-        if (response.ok) {
-          const data = await response.json();
-          const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (textOutput) {
-            const parsed = JSON.parse(textOutput);
-            const rawConf = typeof parsed.confidence === 'number' ? parsed.confidence : 0.92;
-            const confidence = Math.max(0, Math.min(1, rawConf));
-            const liveSentiment = normalizeSentimentValue(parsed.sentiment);
-            const fallbackSentiment = computeDeterministicSentiment(raw, normalizeUrgency(parsed.urgency), Boolean(parsed.sensitive));
-            const liveResult: AiIntakeResult = {
-              category: parsed.category || 'General Civic Grievance',
-              subcategory: parsed.subcategory || 'General Issue',
-              description: parsed.description || raw,
-              location_text: parsed.location_text || input.location || 'Location Not Specified',
-              urgency: normalizeUrgency(parsed.urgency),
-              affected_population: parsed.affected_population || 'Local residents',
-              missing_details: Array.isArray(parsed.missing_details) ? parsed.missing_details : [],
-              language: input.strictLanguage && explicitLang ? explicitLang : parsed.language || explicitLang || 'en',
-              sensitive: Boolean(parsed.sensitive),
-              confidence,
-              sentiment: liveSentiment || fallbackSentiment.sentiment,
-              sentiment_source: liveSentiment ? 'LIVE_AI_MODEL' : fallbackSentiment.sentiment_source,
-              public_safety_flag: Boolean(parsed.public_safety_flag),
-              legal_or_enforcement_flag: Boolean(parsed.legal_or_enforcement_flag),
-              suggested_department_code: normalizeDeptCode(parsed.suggested_department_code),
-              clarification_questions: Array.isArray(parsed.clarification_questions) ? parsed.clarification_questions : [],
-              provider_mode: 'GEMINI_LIVE',
-              is_mock: false,
-              model_used: model,
-              ai_failed: false,
-              model_invalid: false,
-            };
-            if (intakeLiveCache.size >= INTAKE_CACHE_MAX_SIZE) {
-              const firstKey = intakeLiveCache.keys().next().value;
-              if (firstKey) intakeLiveCache.delete(firstKey);
+            clearTimeout(timeoutId);
+
+            if (response.ok) {
+              const data = await response.json();
+              const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (textOutput) {
+                const parsed = this.parseJsonOutput(textOutput);
+                const liveResult = this.buildLiveResult(parsed, raw, input, explicitLang, 'gemini', model);
+                if (intakeLiveCache.size >= INTAKE_CACHE_MAX_SIZE) {
+                  const firstKey = intakeLiveCache.keys().next().value;
+                  if (firstKey) intakeLiveCache.delete(firstKey);
+                }
+                intakeLiveCache.set(cacheKey, { result: liveResult, expiresAt: Date.now() + INTAKE_CACHE_TTL_MS });
+                logAiProviderOutcome(liveResult);
+                return { ...liveResult };
+              }
+              modelInvalidFromApi = false;
+              lastErrorIsCatch = false;
+              fallbackReason = `Gemini model '${model}' returned an empty candidate payload.`;
+            } else {
+              modelInvalidFromApi = response.status === 404 || response.status === 400;
+              lastErrorIsCatch = false;
+              fallbackReason = `Gemini API (${model}) returned HTTP ${response.status}${modelInvalidFromApi ? ' — verify configured GEMINI_MODEL against official Google models.' : '.'}`;
             }
-            intakeLiveCache.set(cacheKey, { result: liveResult, expiresAt: Date.now() + INTAKE_CACHE_TTL_MS });
-            logAiProviderOutcome(liveResult);
-            return { ...liveResult };
+
+            if (hasMoreAttempts) {
+              console.warn(`[AI PROVIDER FALLBACK] Attempt ${attemptIdx}/${totalAttempts} (gemini) failed (${fallbackReason}). Trying next configured provider/key...`);
+            } else {
+              console.error(`[AI PROVIDER ERROR] ${fallbackReason} Using deterministic MockAiProvider fallback.`);
+            }
+          } catch (err: any) {
+            lastErrorIsCatch = true;
+            modelInvalidFromApi = false;
+            fallbackReason = `Live Gemini call failed or timed out: ${err?.message || 'unknown error'}`;
+            if (hasMoreAttempts) {
+              console.warn(`[AI PROVIDER FALLBACK] Attempt ${attemptIdx}/${totalAttempts} (gemini) threw error (${err?.message || 'unknown error'}). Trying next configured provider/key...`);
+            } else {
+              console.error(`[AI PROVIDER ERROR] ${fallbackReason} Using deterministic MockAiProvider fallback.`);
+            }
+          } finally {
+            clearTimeout(timeoutId);
           }
-          fallbackReason = `Gemini model '${model}' returned an empty candidate payload.`;
-        } else {
-          modelInvalidFromApi = response.status === 404 || response.status === 400;
-          fallbackReason = `Gemini API (${model}) returned HTTP ${response.status}${modelInvalidFromApi ? ' — verify configured GEMINI_MODEL against official Google models.' : '.'}`;
         }
-        console.error(`[AI PROVIDER ERROR] ${fallbackReason} Using deterministic MockAiProvider fallback.`);
-      } finally {
-        clearTimeout(timeoutId);
+      }
+
+      // Phase 2: Try OpenAI-compatible fallback providers (Mistral → OpenRouter → Groq / xAI Grok)
+      for (let i = 0; i < this.fallbackProviders.length; i++) {
+        attemptIdx++;
+        const fp = this.fallbackProviders[i];
+        const hasMoreAttempts = attemptIdx < totalAttempts;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+        try {
+          const response = await fetch(fp.endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${fp.apiKey}`,
+              ...(fp.extraHeaders || {}),
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              model: fp.model,
+              temperature: 0.2,
+              response_format: { type: 'json_object' },
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userContent },
+              ],
+            }),
+          });
+
+          clearTimeout(timeoutId);
+
+          if (response.ok) {
+            const data = await response.json();
+            const textOutput = data?.choices?.[0]?.message?.content;
+            if (typeof textOutput === 'string' && textOutput.trim()) {
+              const parsed = this.parseJsonOutput(textOutput);
+              const modelLabel = `${fp.name}/${fp.model}`;
+              const liveResult = this.buildLiveResult(parsed, raw, input, explicitLang, fp.name, modelLabel);
+              if (intakeLiveCache.size >= INTAKE_CACHE_MAX_SIZE) {
+                const firstKey = intakeLiveCache.keys().next().value;
+                if (firstKey) intakeLiveCache.delete(firstKey);
+              }
+              intakeLiveCache.set(cacheKey, { result: liveResult, expiresAt: Date.now() + INTAKE_CACHE_TTL_MS });
+              logAiProviderOutcome(liveResult);
+              return { ...liveResult };
+            }
+            modelInvalidFromApi = false;
+            lastErrorIsCatch = false;
+            fallbackReason = `${fp.name} (${fp.model}) returned an empty message payload.`;
+          } else {
+            modelInvalidFromApi = false;
+            lastErrorIsCatch = false;
+            fallbackReason = `${fp.name} API (${fp.model}) returned HTTP ${response.status}.`;
+          }
+
+          if (hasMoreAttempts) {
+            console.warn(`[AI PROVIDER FALLBACK] Attempt ${attemptIdx}/${totalAttempts} (${fp.name}) failed (${fallbackReason}). Trying next configured provider...`);
+          } else {
+            console.error(`[AI PROVIDER ERROR] ${fallbackReason} Using deterministic MockAiProvider fallback.`);
+          }
+        } catch (err: any) {
+          lastErrorIsCatch = true;
+          modelInvalidFromApi = false;
+          fallbackReason = `Live ${fp.name} call failed or timed out: ${err?.message || 'unknown error'}`;
+          if (hasMoreAttempts) {
+            console.warn(`[AI PROVIDER FALLBACK] Attempt ${attemptIdx}/${totalAttempts} (${fp.name}) threw error (${err?.message || 'unknown error'}). Trying next configured provider...`);
+          } else {
+            console.error(`[AI PROVIDER ERROR] ${fallbackReason} Using deterministic MockAiProvider fallback.`);
+          }
+        } finally {
+          clearTimeout(timeoutId);
+        }
       }
 
       const fallback = await this.mockFallback.extractGrievance(input);
       const errRes: AiIntakeResult = {
         ...fallback,
         provider_mode: 'MOCK_FALLBACK',
+        provider_name: 'mock',
         is_mock: true,
-        model_used: `mock-deterministic-v1 (fallback from ${model})`,
+        model_used: lastErrorIsCatch
+          ? 'mock-deterministic-v1 (error fallback)'
+          : `mock-deterministic-v1 (fallback from ${model})`,
         ai_failed: true,
         model_invalid: modelInvalidFromApi,
         fallback_reason: fallbackReason,
@@ -599,7 +865,10 @@ let warnedIncompatibleKey = false;
  */
 export function getAiIntakeAdapter(): AiIntakeAdapter {
   const modelValidation = validateGeminiModelConfig(process.env.GEMINI_MODEL);
-  if (!modelValidation.valid) {
+  const { allKeys, validKeys } = getConfiguredGeminiKeys();
+  const fallbackProviders = getConfiguredFallbackProviders();
+
+  if (!modelValidation.valid && fallbackProviders.length === 0) {
     console.error(`[AI PROVIDER ERROR] ${modelValidation.reason}`);
     const fallbackMock = new MockAiProvider();
     return {
@@ -608,6 +877,7 @@ export function getAiIntakeAdapter(): AiIntakeAdapter {
         const invalidRes: AiIntakeResult = {
           ...res,
           provider_mode: 'MOCK_FALLBACK',
+          provider_name: 'mock',
           is_mock: true,
           model_used: `mock-deterministic-v1 (invalid GEMINI_MODEL: ${modelValidation.model})`,
           ai_failed: true,
@@ -620,11 +890,10 @@ export function getAiIntakeAdapter(): AiIntakeAdapter {
     };
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_PROVIDER_KEY || '').trim();
-  if (apiKey && apiKey !== 'mock') {
-    if (apiKey.startsWith('AIza')) {
-      return new RealAiProvider(apiKey);
-    }
+  if (validKeys.length > 0 || fallbackProviders.length > 0) {
+    return new RealAiProvider(modelValidation.valid ? validKeys : [], fallbackProviders);
+  }
+  if (allKeys.length > 0) {
     if (!warnedIncompatibleKey) {
       warnedIncompatibleKey = true;
       console.warn(

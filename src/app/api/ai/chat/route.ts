@@ -609,10 +609,31 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // Collect user turns from the current active unfinished complaint BEFORE conversational checks
+    // (stop at any prior registered ticket, confirmation card, or draft).
+    const activeUserMessages: string[] = [];
+    if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
+      for (let i = conversationHistory.length - 1; i >= 0; i--) {
+        const msg = conversationHistory[i] as ChatMessage;
+        if (
+          msg.role === 'assistant' &&
+          /(?:MH-MC-|Grievance Registered|तक्रार नोंदवली|शिकायत दर्ज हो गई|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट)/i.test(
+            msg.content || ''
+          )
+        ) {
+          break;
+        }
+        if (msg.role === 'user' && msg.content?.trim()) {
+          activeUserMessages.unshift(msg.content.trim());
+        }
+        if (activeUserMessages.length >= 6) break;
+      }
+    }
+
     // -------------------------------------------------------------
     // INTENT 3: Fluent Marathi / Hindi / English Conversational Replies & Follow-ups
     // -------------------------------------------------------------
-    const hasDraftInHistory = Array.isArray(conversationHistory) && conversationHistory.length > 0;
+    const hasDraftInHistory = activeUserMessages.length > 0;
     const convResult = detectChatbotConversationalReply(trimmed, effectiveLanguage, hasDraftInHistory);
     if (convResult) {
       return NextResponse.json({
@@ -626,29 +647,10 @@ export async function POST(req: NextRequest) {
     // INTENT 4: Conversational Civic Grievance Intake
     // -------------------------------------------------------------
     let fullContextText = trimmed;
-    if (conversationHistory.length > 0) {
-      // Only carry over user turns from the current active complaint (stop at any prior completed card/ticket)
-      const activeUserMessages: string[] = [];
-      for (let i = conversationHistory.length - 1; i >= 0; i--) {
-        const msg = conversationHistory[i] as ChatMessage;
-        if (
-          msg.role === 'assistant' &&
-          /(?:MH-MC-|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट)/i.test(
-            msg.content || ''
-          )
-        ) {
-          break;
-        }
-        if (msg.role === 'user' && msg.content?.trim()) {
-          activeUserMessages.unshift(msg.content.trim());
-        }
-        if (activeUserMessages.length >= 6) break;
-      }
-      if (activeUserMessages.length > 0 && !activeUserMessages.includes(trimmed)) {
-        fullContextText = `${activeUserMessages.join('. ')}. ${trimmed}`;
-      } else if (activeUserMessages.length > 0) {
-        fullContextText = activeUserMessages.join('. ');
-      }
+    if (activeUserMessages.length > 0 && !activeUserMessages.includes(trimmed)) {
+      fullContextText = `${activeUserMessages.join('. ')}. ${trimmed}`;
+    } else if (activeUserMessages.length > 0) {
+      fullContextText = activeUserMessages.join('. ');
     }
 
     // Execute Master Case Orchestrator AI Intake Analysis
@@ -675,7 +677,7 @@ export async function POST(req: NextRequest) {
     const hasWard = locCheck.hasWardNumber || locFromText.hasWardNumber;
     const locationWithoutWard = validLocationHint
       .replace(
-        /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:no\.?|क्र\.?|नं\.?|क्रमांक)?\s*[-:#]?\s*[0-9०-९]{1,3}/gi,
+        /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}/gi,
         ''
       )
       .replace(/[,.\-:/\s]+/g, '');
