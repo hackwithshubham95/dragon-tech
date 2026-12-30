@@ -17,6 +17,7 @@ import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import { AutoResolveVerdict, recordAndApplySafeAutoResolve } from './auto-resolve';
 import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-scoring';
 import { EmailService } from './email-service';
+import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { SecurityGuard } from '@/lib/security';
 import { createCorrelationId, traceAgentStep } from '@/lib/observability/agent-tracer';
 import { logBlockedPromptInjection, scanForPromptInjection, scanRagCasesForInjection } from './prompt-injection-guard';
@@ -815,16 +816,26 @@ export class CaseOrchestrator {
       // 7b. Feature 1, 1B & Task 3: Always dispatch post-commit notifications even if Steps 4–7 fail.
       // The assignment email MUST still finish before notifyNewComplaintOfficer inside one ordered chain
       // so notifyNewComplaintOfficer can deduplicate against any just-sent ASSIGN_OFFICER row.
-      await Promise.allSettled([
-        EmailService.notifyNewComplaint(complaint.id).catch(() => {}),
-        (async () => {
-          if (pendingAssignEmail) {
-            await EmailService.notifyAssignment(pendingAssignEmail).catch(() => {});
-          }
-          await EmailService.notifyNewComplaintOfficer(complaint.id).catch(() => {});
-        })(),
-        EmailService.notifyComplaintReceivedCitizen(complaint.id).catch(() => {}),
-      ]);
+      // In EMAIL_MODE=real, defer via Vercel waitUntil so the citizen receives their ticket instantly
+      // while ALL emails still finish reliably in the background.
+      const cid = complaint.id;
+      const deferredAssign = pendingAssignEmail;
+      const dispatchAllEmails = () =>
+        Promise.allSettled([
+          EmailService.notifyNewComplaint(cid).catch(() => {}),
+          (async () => {
+            if (deferredAssign) {
+              await EmailService.notifyAssignment(deferredAssign).catch(() => {});
+            }
+            await EmailService.notifyNewComplaintOfficer(cid).catch(() => {});
+          })(),
+          EmailService.notifyComplaintReceivedCitizen(cid).catch(() => {}),
+        ]);
+      if (shouldDeferSideEffects()) {
+        runInBackground('orchestrator-post-commit-emails', dispatchAllEmails);
+      } else {
+        await dispatchAllEmails();
+      }
     }
 
     // 8. Agent 05: Predictive SLA Analysis & Proactive Check
@@ -859,7 +870,14 @@ export class CaseOrchestrator {
       : undefined;
 
     if (slaRisk?.predicted_breach) {
-      await SlaRiskService.runMonitoringCycle('POST_REGISTRATION', complaint.department_id);
+      if (shouldDeferSideEffects()) {
+        const deptId = complaint.department_id;
+        runInBackground('post-registration-sla-cycle', () =>
+          SlaRiskService.runMonitoringCycle('POST_REGISTRATION', deptId)
+        );
+      } else {
+        await SlaRiskService.runMonitoringCycle('POST_REGISTRATION', complaint.department_id);
+      }
     }
 
     return {

@@ -14,6 +14,7 @@ import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { EmailService } from '@/lib/services/email-service';
+import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { getActivePolicyVersion, validateDynamicAnswers } from '@/lib/services/live-policy-engine';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
@@ -636,29 +637,38 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Agent 06 & Email: Dispatch independent admin, verified officer & citizen confirmation emails concurrently
-    try {
-      await Promise.allSettled([
-        EmailService.notifyNewComplaint(created.id).catch(() => {}),
-        (async () => {
-          if (pendingAssignEmail) {
-            await EmailService.notifyAssignment(pendingAssignEmail).catch(() => {});
-          }
-          await EmailService.notifyNewComplaintOfficer(created.id).catch(() => {});
-        })(),
-        EmailService.notifyComplaintReceivedCitizen(created.id).catch(() => {}),
-      ]);
-      await AgentToolExecutor.toolDispatchWebhook({
-        complaintId: created.id,
-        eventType: 'GRIEVANCE_REGISTERED',
-        webhookTarget: 'mock',
-      });
-      await AgentToolExecutor.toolSendMultichannelNotification({
-        complaintId: created.id,
-        channels: ['WHATSAPP', 'EMAIL'],
-      });
-    } catch (toolErr) {
-      console.warn('Non-blocking AgentToolExecutor notice:', toolErr);
+    // Agent 06 & Email: Dispatch independent admin, verified officer & citizen confirmation emails concurrently.
+    // In EMAIL_MODE=real, defer via Vercel waitUntil so the citizen gets their tracking token in ~1-2s
+    // while ALL emails, webhooks, and multichannel logs still complete reliably in the background.
+    const postCommitDispatch = async () => {
+      try {
+        await Promise.allSettled([
+          EmailService.notifyNewComplaint(created.id).catch(() => {}),
+          (async () => {
+            if (pendingAssignEmail) {
+              await EmailService.notifyAssignment(pendingAssignEmail).catch(() => {});
+            }
+            await EmailService.notifyNewComplaintOfficer(created.id).catch(() => {});
+          })(),
+          EmailService.notifyComplaintReceivedCitizen(created.id).catch(() => {}),
+        ]);
+        await AgentToolExecutor.toolDispatchWebhook({
+          complaintId: created.id,
+          eventType: 'GRIEVANCE_REGISTERED',
+          webhookTarget: 'mock',
+        });
+        await AgentToolExecutor.toolSendMultichannelNotification({
+          complaintId: created.id,
+          channels: ['WHATSAPP', 'EMAIL'],
+        });
+      } catch (toolErr) {
+        console.warn('Non-blocking AgentToolExecutor notice:', toolErr);
+      }
+    };
+    if (shouldDeferSideEffects()) {
+      runInBackground('grievance-post-commit', postCommitDispatch);
+    } else {
+      await postCommitDispatch();
     }
 
     const refreshed = await prisma.complaint.findUnique({

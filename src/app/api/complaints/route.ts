@@ -3,6 +3,7 @@ import { prisma, containsInsensitive } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { EmailService } from '@/lib/services/email-service';
+import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import {
   resolveValidCitizenId,
   resolveValidDepartment,
@@ -344,11 +345,17 @@ export async function POST(req: NextRequest) {
     });
 
     if (!is_draft) {
-      await Promise.allSettled([
-        EmailService.notifyNewComplaint(complaint.id).catch(() => {}),
-        EmailService.notifyNewComplaintOfficer(complaint.id).catch(() => {}),
-        EmailService.notifyComplaintReceivedCitizen(complaint.id).catch(() => {}),
-      ]);
+      const dispatchEmails = () =>
+        Promise.allSettled([
+          EmailService.notifyNewComplaint(complaint.id).catch(() => {}),
+          EmailService.notifyNewComplaintOfficer(complaint.id).catch(() => {}),
+          EmailService.notifyComplaintReceivedCitizen(complaint.id).catch(() => {}),
+        ]);
+      if (shouldDeferSideEffects()) {
+        runInBackground('complaint-post-commit-emails', dispatchEmails);
+      } else {
+        await dispatchEmails();
+      }
     }
 
     return NextResponse.json({ success: true, complaint }, { status: 201 });
