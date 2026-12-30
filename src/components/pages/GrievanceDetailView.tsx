@@ -249,12 +249,61 @@ export default function GrievanceDetailView({ id }: { id: string }) {
           </Card>
 
           <div className="space-y-5">
-            {g.photo_url && (
+            {(g.before_photo_url || g.after_photo_url || g.photo_url) && (
               <Card className="p-5">
-                <h2 className="font-display text-xl mb-3">{t('evidence')}</h2>
-                <a href={g.photo_url} target="_blank" rel="noreferrer">
-                  <img src={g.photo_url} alt="evidence" className="w-full rounded-xl border border-line object-cover max-h-64" />
-                </a>
+                <h2 className="font-display text-xl mb-3">
+                  {g.after_photo_url ? 'Before & After Evidence' : t('evidence')}
+                </h2>
+                <div className={cx('grid gap-3', g.after_photo_url ? 'sm:grid-cols-2' : 'grid-cols-1')}>
+                  {(g.before_photo_url || g.photo_url) && (
+                    <a
+                      href={g.before_photo_url || g.photo_url || '#'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block group"
+                    >
+                      <div className="rounded-xl border border-line overflow-hidden bg-paper">
+                        <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-bold text-amber-900">
+                          BEFORE · Citizen
+                        </div>
+                        <img
+                          src={g.before_photo_url || g.photo_url || ''}
+                          alt={g.before_photo_caption || 'Citizen complaint evidence'}
+                          className="w-full object-cover h-48 group-hover:opacity-95 transition"
+                        />
+                        {g.before_photo_caption && (
+                          <p className="px-3 py-1.5 text-[11.5px] text-muted border-t border-line">
+                            {g.before_photo_caption}
+                          </p>
+                        )}
+                      </div>
+                    </a>
+                  )}
+                  {g.after_photo_url && (
+                    <a
+                      href={g.after_photo_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block group"
+                    >
+                      <div className="rounded-xl border border-emerald-200 overflow-hidden bg-emerald-50/30">
+                        <div className="px-3 py-1.5 bg-emerald-50 border-b border-emerald-200 text-[11px] font-bold text-emerald-900">
+                          AFTER · Officer Resolution
+                        </div>
+                        <img
+                          src={g.after_photo_url}
+                          alt={g.after_photo_caption || 'Officer resolution evidence'}
+                          className="w-full object-cover h-48 group-hover:opacity-95 transition"
+                        />
+                        {g.after_photo_caption && (
+                          <p className="px-3 py-1.5 text-[11.5px] text-muted border-t border-emerald-200">
+                            {g.after_photo_caption}
+                          </p>
+                        )}
+                      </div>
+                    </a>
+                  )}
+                </div>
               </Card>
             )}
 

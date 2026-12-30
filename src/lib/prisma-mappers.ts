@@ -140,9 +140,12 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
   const latestApproval = Array.isArray(c.approvals) && c.approvals.length > 0
     ? c.approvals[0]
     : null;
-  const latestEvidence = Array.isArray(c.evidence) && c.evidence.length > 0
-    ? c.evidence[0]
-    : null;
+  const evidenceRows = Array.isArray(c.evidence) ? c.evidence : [];
+  const latestEvidence = evidenceRows.length > 0 ? evidenceRows[0] : null;
+  const beforeEvidence =
+    evidenceRows.find((e: any) => String(e?.role || '').toUpperCase() === 'BEFORE') || null;
+  const afterEvidence =
+    evidenceRows.find((e: any) => String(e?.role || '').toUpperCase() === 'AFTER') || null;
 
   let approvalStatus = 'not_required';
   if (c.status === 'APPROVAL_PENDING') {
@@ -252,7 +255,11 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
         ? new Date(c.updated_at).toISOString()
         : null,
     closed_at: c.status === 'CLOSED' ? new Date(c.updated_at).toISOString() : null,
-    photo_url: latestEvidence?.file_url || latestInspection?.photo_url || null,
+    photo_url: beforeEvidence?.file_url || latestEvidence?.file_url || latestInspection?.photo_url || null,
+    before_photo_url: beforeEvidence?.file_url || (!afterEvidence && latestEvidence?.file_url) || null,
+    before_photo_caption: beforeEvidence?.caption || (!afterEvidence && latestEvidence?.caption) || null,
+    after_photo_url: afterEvidence?.file_url || null,
+    after_photo_caption: afterEvidence?.caption || null,
     is_public: !c.sensitive_flag,
     upvotes: (upvotesMap ? upvotesMap[c.id] : isPostgresProvider() ? 0 : readGovStore().upvotes[c.id]) || 0,
     estimated_cost: latestInspection?.estimated_cost ?? latestApproval?.estimated_cost ?? null,

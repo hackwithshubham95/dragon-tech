@@ -79,6 +79,10 @@ export interface Grievance {
   resolved_at: string | null;
   closed_at: string | null;
   photo_url: string | null;
+  before_photo_url?: string | null;
+  before_photo_caption?: string | null;
+  after_photo_url?: string | null;
+  after_photo_caption?: string | null;
   is_public: boolean;
   upvotes: number;
   estimated_cost: number | null;

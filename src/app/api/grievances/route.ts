@@ -149,7 +149,7 @@ export async function GET(req: NextRequest) {
         },
         inspection_reports: { orderBy: { created_at: 'desc' }, take: 1 },
         approvals: { orderBy: { created_at: 'desc' }, take: 1 },
-        evidence: { orderBy: { created_at: 'desc' }, take: 1 },
+        evidence: { orderBy: { created_at: 'desc' }, take: 10 },
         root_incident: {
           select: {
             incident_code: true,
@@ -875,7 +875,7 @@ export async function PUT(req: NextRequest) {
         },
         inspection_reports: { orderBy: { created_at: 'desc' }, take: 1 },
         approvals: { orderBy: { created_at: 'desc' }, take: 1 },
-        evidence: { orderBy: { created_at: 'desc' }, take: 1 },
+        evidence: { orderBy: { created_at: 'desc' }, take: 10 },
         root_incident: {
           select: {
             incident_code: true,
