@@ -19,7 +19,7 @@ import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-
 import { EmailService } from './email-service';
 import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { SecurityGuard } from '@/lib/security';
-import { createCorrelationId, traceAgentStep } from '@/lib/observability/agent-tracer';
+import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
 import { logBlockedPromptInjection, scanForPromptInjection, scanRagCasesForInjection } from './prompt-injection-guard';
 
 export interface IntakeAnalysisPackage {
@@ -242,7 +242,9 @@ export class CaseOrchestrator {
           correlationId,
         };
       }
-    );
+    ).finally(() => {
+      runInBackground('langfuse-flush-intake', () => flushAgentTraces());
+    });
   }
 
   /**
@@ -883,6 +885,8 @@ export class CaseOrchestrator {
         await SlaRiskService.runMonitoringCycle('POST_REGISTRATION', complaint.department_id);
       }
     }
+
+    runInBackground('langfuse-flush-register', () => flushAgentTraces());
 
     return {
       success: true,
