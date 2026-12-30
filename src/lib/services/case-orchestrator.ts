@@ -368,6 +368,14 @@ export class CaseOrchestrator {
       : 'DETERMINISTIC_LEXICON';
     const enrichedExtractedJson = {
       ...(aiExtractedJson || {}),
+      original_category_id: aiExtractedJson?.original_category_id || policyEval.category_id || undefined,
+      policy_sensitive: policyEval.sensitive_case,
+      policy_identity_hiding: policyEval.identity_protection_required,
+      policy_default_priority: policyEval.priority,
+      policy_auto_resolution_allowed:
+        policyEval.sensitive_case || policyEval.identity_protection_required
+          ? false
+          : policyEval.auto_resolution_allowed,
       summary: aiExtractedJson?.summary || confirmedDescription.slice(0, 140),
       sentiment: resolvedSentiment,
       sentiment_source: resolvedSentimentSource,
@@ -397,6 +405,7 @@ export class CaseOrchestrator {
         evidenceUrl,
         affectedPopulation,
         aiExtractedJson: JSON.stringify(enrichedExtractedJson),
+        slaHours: policyEval.default_sla_hours,
       },
       context
     );

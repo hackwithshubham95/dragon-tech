@@ -55,6 +55,7 @@ export class ControlledToolActions {
       evidenceUrl?: string;
       affectedPopulation?: string;
       aiExtractedJson?: string;
+      slaHours?: number;
     },
     context: ActionContext
   ): Promise<ActionResult> {
@@ -89,11 +90,14 @@ export class ControlledToolActions {
         complaintId = `MH-MC-2026-${sequence}`;
       }
 
-      // SLA Target
+      // SLA Target (prefer GrievanceCategoryMaster policy SLA hours; fall back to category/48h)
       const categoryRecord = await prisma.complaintCategory.findFirst({
         where: { name: params.category, department_id: validDeptId },
       });
-      const slaHours = categoryRecord?.default_sla_hours || 48;
+      const slaHours =
+        typeof params.slaHours === 'number' && params.slaHours > 0
+          ? params.slaHours
+          : categoryRecord?.default_sla_hours || 48;
       const slaDeadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
 
       const status = params.initialStatus || 'REGISTERED';

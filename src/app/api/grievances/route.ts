@@ -278,6 +278,8 @@ export async function POST(req: NextRequest) {
     );
 
     const isSensitive = keywordSensitive || policyEval.sensitive_case;
+    const isIdentityHiding = isSensitive || policyEval.identity_protection_required;
+    const policyAutoResolutionAllowed = isIdentityHiding ? false : Boolean(policyEval.auto_resolution_allowed);
     const effectiveDue = policyEval.default_sla_hours
       ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
       : due;
@@ -316,11 +318,21 @@ export async function POST(req: NextRequest) {
             location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
             urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
             priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
-            status: isSensitive || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
+            status: isIdentityHiding || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
             department_id: finalDeptResolved.id,
             zone_id: validatedZoneId,
             sensitive_flag: isSensitive,
-            identity_protection_flag: isSensitive || policyEval.identity_protection_required,
+            identity_protection_flag: isIdentityHiding,
+            ai_extracted_json: JSON.stringify({
+              original_category_id: policyEval.category_id || undefined,
+              policy_sensitive: isSensitive,
+              policy_identity_hiding: isIdentityHiding,
+              policy_default_priority: policyEval.priority,
+              policy_auto_resolution_allowed: policyAutoResolutionAllowed,
+              policy_rule_id: policyEval.primary_rule_id,
+              provider_mode: 'MOCK_FALLBACK',
+              is_mock: true,
+            }),
             confidence_score: isSensitive ? 0.72 : 0.94,
             sla_deadline: effectiveDue,
             created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : createdByUserId || citizenId,
