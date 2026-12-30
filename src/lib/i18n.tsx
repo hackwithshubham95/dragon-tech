@@ -224,9 +224,9 @@ const D: Record<string, Tri> = {
   emailModeReal: ['REAL SMTP ACTIVE', 'थेट SMTP सक्रिय', 'लाइव SMTP सक्रिय'],
   officerSettingsTitle: ['Department & Officer Notification Contacts', 'विभाग व अधिकारी ईमेल सेटिंग्ज', 'विभाग एवं अधिकारी ईमेल सेटिंग्स'],
   officerSettingsSub: [
-    'Only admin-configured and verified addresses receive assignment notifications. Seeded directory emails are never used.',
-    'केवळ प्रशासकाने नोंदवलेले व प्रमाणित ईमेल पत्तेच नियुक्ती सूचना प्राप्त करतात.',
-    'केवल व्यवस्थापक द्वारा कॉन्फ़िगर व सत्यापित पतों को ही असाइनमेंट सूचनाएँ भेजी जाती हैं।',
+    'Admin-configured department and officer addresses receive assignment notifications directly (verification optional). Seeded directory emails are never used.',
+    'प्रशासकाने नोंदवलेले विभाग व अधिकारी ईमेल पत्ते थेट नियुक्ती सूचना प्राप्त करतात (पडताळणी ऐच्छिक).',
+    'व्यवस्थापक द्वारा कॉन्फ़िगर किए गए विभाग एवं अधिकारी पतों को सीधे असाइनमेंट सूचनाएँ भेजी जाती हैं (सत्यापन वैकल्पिक)।',
   ],
   statusNotConfigured: ['Not configured', 'नोंदणीकृत नाही', 'कॉन्फ़िगर नहीं'],
   statusUnverified: ['Unverified', 'अप्रमाणित', 'असत्यापित'],

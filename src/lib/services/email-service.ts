@@ -6,6 +6,8 @@
 // - Never blocks or fails complaint registration or assignment actions
 // - Safe transactional retry: a SENT notification can never be sent twice even under concurrent requests
 
+import dns from 'node:dns';
+import net from 'node:net';
 import nodemailer from 'nodemailer';
 import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
@@ -394,7 +396,23 @@ export class EmailService {
     }
 
     try {
-      const transporter = nodemailer.createTransport(transportOpts);
+      const originalHost = transportOpts.host;
+      let resolvedHost = originalHost;
+      if (net.isIP(originalHost) === 0) {
+        try {
+          const lookupRes = await dns.promises.lookup(originalHost, { family: 4 });
+          if (lookupRes?.address) resolvedHost = lookupRes.address;
+        } catch {
+          // Fallback cleanly to hostname on IPv6-only networks
+          resolvedHost = originalHost;
+        }
+      }
+
+      const transporter = nodemailer.createTransport({
+        ...transportOpts,
+        host: resolvedHost,
+        ...(resolvedHost !== originalHost ? { tls: { servername: originalHost } } : {}),
+      });
 
       const info = await transporter.sendMail({
         from: stripHeaderNewlines(params.from),
@@ -410,9 +428,11 @@ export class EmailService {
         messageId: info?.messageId ? String(info.messageId) : `smtp-${Date.now()}`,
       };
     } catch (err: any) {
+      const safeErr = sanitizeEmailError(err?.message || err);
+      console.warn(`[EMAIL_SERVICE] SMTP delivery failed (${params.to}): ${safeErr}`);
       return {
         ok: false,
-        error: sanitizeEmailError(err?.message || err),
+        error: safeErr,
       };
     }
   }
@@ -1034,9 +1054,10 @@ export class EmailService {
   }
 
   /**
-   * Shared verified-recipient resolver (reused by both new-complaint officer alert and assignment alerts).
-   * Resolves ONLY from admin-configured + verified Officer.configured_email or Department.officer_email.
-   * Never trusts seeded Department.contact_email or Officer.user.email.
+   * Shared recipient resolver (reused by both new-complaint officer alert and assignment alerts).
+   * Resolves ONLY from admin-configured Officer.configured_email or Department.officer_email
+   * (verification link is NOT required). Never trusts seeded Department.contact_email or Officer.user.email.
+   * Synthetic non-routable domains remain safely simulated in sendTransactionalEmail.
    */
   private static resolveVerifiedRecipient(params: {
     mode: 'NEW_COMPLAINT_OFFICER' | 'ASSIGN_DEPARTMENT' | 'ASSIGN_OFFICER';
@@ -1044,11 +1065,11 @@ export class EmailService {
       name: string;
       officer_name: string | null;
       officer_email: string | null;
-      verified_at: Date | null;
+      verified_at?: Date | null;
     } | null;
     officer: {
       configured_email: string | null;
-      verified_at: Date | null;
+      verified_at?: Date | null;
       user?: { name: string } | null;
     } | null;
   }): {
@@ -1057,30 +1078,26 @@ export class EmailService {
     recipientRole: 'FIELD_OFFICER' | 'DEPARTMENT_OFFICER';
   } {
     const { mode, department, officer } = params;
-    const officerVerified =
-      officer?.configured_email &&
-      officer.verified_at &&
-      isValidEmailAddress(officer.configured_email)
+    const officerConfigured =
+      officer?.configured_email && isValidEmailAddress(officer.configured_email)
         ? officer.configured_email.trim()
         : null;
-    const deptVerified =
-      department?.officer_email &&
-      department.verified_at &&
-      isValidEmailAddress(department.officer_email)
+    const deptConfigured =
+      department?.officer_email && isValidEmailAddress(department.officer_email)
         ? department.officer_email.trim()
         : null;
 
     if (mode === 'ASSIGN_DEPARTMENT') {
-      if (deptVerified) {
+      if (deptConfigured) {
         return {
-          verifiedEmail: deptVerified,
+          verifiedEmail: deptConfigured,
           officerDisplayName: department?.officer_name || null,
           recipientRole: 'DEPARTMENT_OFFICER',
         };
       }
-      if (officerVerified) {
+      if (officerConfigured) {
         return {
-          verifiedEmail: officerVerified,
+          verifiedEmail: officerConfigured,
           officerDisplayName: officer?.user?.name || null,
           recipientRole: 'FIELD_OFFICER',
         };
@@ -1088,17 +1105,17 @@ export class EmailService {
       return { verifiedEmail: null, officerDisplayName: null, recipientRole: 'DEPARTMENT_OFFICER' };
     }
 
-    // NEW_COMPLAINT_OFFICER & ASSIGN_OFFICER: assigned verified officer first, else verified department officer
-    if (officerVerified) {
+    // NEW_COMPLAINT_OFFICER & ASSIGN_OFFICER: admin-configured officer email first, else department officer email
+    if (officerConfigured) {
       return {
-        verifiedEmail: officerVerified,
+        verifiedEmail: officerConfigured,
         officerDisplayName: officer?.user?.name || department?.officer_name || null,
         recipientRole: 'FIELD_OFFICER',
       };
     }
-    if (deptVerified) {
+    if (deptConfigured) {
       return {
-        verifiedEmail: deptVerified,
+        verifiedEmail: deptConfigured,
         officerDisplayName: department?.officer_name || officer?.user?.name || null,
         recipientRole: 'DEPARTMENT_OFFICER',
       };
@@ -1197,7 +1214,7 @@ export class EmailService {
     return this.createSkippedLog({
       complaintId: params.complaintId,
       complaintToken: params.complaintToken,
-      recipientEmail: '(unverified-or-missing-officer)',
+      recipientEmail: '(missing-officer-email)',
       recipientRole: params.recipientRole,
       notificationType: params.notificationType,
       status: 'SKIPPED_NO_OFFICER',
@@ -1205,7 +1222,7 @@ export class EmailService {
       ccEmail: params.ccEmail,
       skipKey: params.skipKey,
       provider: params.provider,
-      reason: `No verified officer email configured for ${params.departmentName || 'department'}; flagged Needs officer.`,
+      reason: `No admin-configured officer email found for ${params.departmentName || 'department'}; flagged Needs officer.`,
     });
   }
 
@@ -1341,7 +1358,7 @@ export class EmailService {
         complaintId: c.id,
         complaintToken: c.complaint_id,
         recipientEmail: verifiedEmail,
-        ccEmail: null,
+        ccEmail: isValidEmailAddress(getAdminNotificationEmail()) ? getAdminNotificationEmail() : null,
         recipientRole,
         notificationType: 'NEW_COMPLAINT_OFFICER',
         subject: tpl.subject,
@@ -1497,7 +1514,7 @@ export class EmailService {
         complaintToken: null,
         recipientUserId: u.id,
         recipientEmail: recipientCheck.email,
-        ccEmail: null,
+        ccEmail: isValidEmailAddress(getAdminNotificationEmail()) ? getAdminNotificationEmail() : null,
         recipientRole: 'CITIZEN',
         notificationType: 'REGISTRATION_CITIZEN',
         subject: tpl.subject,
@@ -1556,7 +1573,7 @@ export class EmailService {
         complaintToken: c.complaint_id,
         recipientUserId: c.citizen_id,
         recipientEmail: recipientCheck.email,
-        ccEmail: null,
+        ccEmail: isValidEmailAddress(getAdminNotificationEmail()) ? getAdminNotificationEmail() : null,
         recipientRole: 'CITIZEN',
         notificationType: 'COMPLAINT_RECEIVED_CITIZEN',
         subject: tpl.subject,
@@ -1715,7 +1732,7 @@ export class EmailService {
         complaintToken: c.complaint_id,
         recipientUserId: c.citizen_id,
         recipientEmail: recipientCheck.email,
-        ccEmail: null,
+        ccEmail: isValidEmailAddress(getAdminNotificationEmail()) ? getAdminNotificationEmail() : null,
         recipientRole: 'CITIZEN',
         notificationType: 'COMPLAINT_STATUS_CITIZEN',
         subject: tpl.subject,

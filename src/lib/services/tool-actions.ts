@@ -9,6 +9,7 @@ import { validateStateTransition } from '@/lib/state-machine';
 import { hasPermission, UserRole } from '@/lib/permissions';
 import { NotificationService } from './notification-service';
 import { EmailService } from './email-service';
+import { WorkProgressService } from './work-progress-service';
 import {
   resolveValidActorId,
   resolveValidCitizenId,
@@ -272,6 +273,26 @@ export class ControlledToolActions {
         },
       });
 
+      if (complaint.assigned_officer_id) {
+        try {
+          await prisma.$transaction(async (tx) => {
+            await WorkProgressService.syncStageDirect(tx, {
+              complaintId: complaint.id,
+              stageNumber: 2,
+              toStatus: 'PENDING',
+              actorId: context.actorId,
+              actorRole: context.actorRole,
+              responsibleOfficerId: null,
+              responsibleName: null,
+              remark: `Rerouted from ${complaint.department.name} to ${newDept.name}; awaiting officer assignment.`,
+              reason: 'Department Rerouted',
+            });
+          });
+        } catch (wpErr) {
+          if (!WorkProgressService.isMissingTableError(wpErr)) throw wpErr;
+        }
+      }
+
       const deptEv = await prisma.complaintEvent.create({
         data: {
           complaint_id: complaint.id,
@@ -337,9 +358,28 @@ export class ControlledToolActions {
         where: { id: complaint.id },
         data: {
           assigned_officer_id: officer.id,
+          needs_officer: false,
           status: nextStatus,
         },
       });
+
+      try {
+        await prisma.$transaction(async (tx) => {
+          await WorkProgressService.syncStageDirect(tx, {
+            complaintId: complaint.id,
+            stageNumber: 2,
+            toStatus: 'COMPLETED',
+            actorId: context.actorId,
+            actorRole: context.actorRole,
+            responsibleOfficerId: officer.id,
+            responsibleName: officer.user.name,
+            remark: `Method: Controlled Tool Assignment${params.notes ? ` | ${params.notes}` : ''}`,
+            reason: 'Manual Assignment',
+          });
+        });
+      } catch (wpErr) {
+        if (!WorkProgressService.isMissingTableError(wpErr)) throw wpErr;
+      }
 
       const assignRec = await prisma.complaintAssignment.create({
         data: {

@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ControlledToolActions } from '@/lib/services/tool-actions';
+import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 import { SecurityGuard } from '@/lib/security';
 import { requireMutableStaff } from '@/lib/server-auth';
@@ -220,6 +221,21 @@ export async function POST(
             reviewed_at: new Date(),
           },
         });
+
+    if (
+      (action === 'APPROVE' || action === 'MODIFY') &&
+      !complaint.assigned_officer_id &&
+      !complaint.sensitive_flag &&
+      !complaint.identity_protection_flag
+    ) {
+      await AgentToolExecutor.toolAutonomousAssignment({
+        complaintId: complaint.id,
+        targetDepartmentId:
+          action === 'MODIFY' ? modified_department_id || complaint.department_id : complaint.department_id,
+      }).catch((assignErr) => {
+        console.warn('[human-review action] post-approval auto-assignment notice:', assignErr);
+      });
+    }
 
     return NextResponse.json({
       success: true,

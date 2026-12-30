@@ -411,6 +411,10 @@ export class CaseOrchestrator {
     const enrichedExtractedJson = {
       ...(aiExtractedJson || {}),
       original_category_id: aiExtractedJson?.original_category_id || policyEval.category_id || undefined,
+      original_department_id: aiExtractedJson?.original_department_id || policyEval.responsible_department_id || undefined,
+      policy_default_assignee: policyEval.default_assignee || undefined,
+      policy_sla_days: policyEval.sla_days || undefined,
+      policy_note: policyEval.policy_note || undefined,
       policy_sensitive: policyEval.sensitive_case,
       policy_identity_hiding: policyEval.identity_protection_required,
       policy_default_priority: policyEval.priority,

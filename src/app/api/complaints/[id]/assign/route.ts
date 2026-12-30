@@ -186,6 +186,7 @@ export async function POST(
           data: {
             assigned_officer_id: officer.id,
             department_id: officer.department_id,
+            needs_officer: false,
             status: effectiveNewStatus,
             updated_at: nextUpdatedAt,
           },

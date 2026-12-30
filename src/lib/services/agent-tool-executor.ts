@@ -434,20 +434,28 @@ export class AgentToolExecutor {
         });
 
         const primaryEmail = (deptExists.officer_email || '').trim().toLowerCase();
-        const deptVerified = Boolean(primaryEmail && deptExists.verified_at);
+        const deptEmailConfigured = Boolean(primaryEmail);
 
-        // Eligible officer for AI Automatic Assignment must be:
-        // 1. Active staff account (FIELD_OFFICER or DEPARTMENT_SUPERVISOR with password_hash set)
-        // 2. Verified email (either matching verified Department.officer_email or verified Officer.configured_email)
-        const eligibleOfficers = departmentOfficers.filter((o) => {
-          if (!o.user) return false;
-          if (!['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(o.user.role)) return false;
-          if (!o.user.password_hash) return false;
-          const offEmail = (o.configured_email || o.user.email || '').trim().toLowerCase();
-          const matchesVerifiedDept = deptVerified && offEmail === primaryEmail;
-          const hasVerifiedOfficerEmail = Boolean(o.configured_email && o.verified_at);
-          return matchesVerifiedDept || hasVerifiedOfficerEmail;
+        // Eligible officer for AI Automatic Assignment:
+        // Active staff officer in the department (FIELD_OFFICER / DEPARTMENT_SUPERVISOR preferred,
+        // SENIOR_OFFICER allowed only if the department has an admin-configured email).
+        // Email verification is NOT required for admin-configured officer/department emails.
+        const fieldOrSupervisor = departmentOfficers.filter(
+          (o) => o.user && ['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(o.user.role)
+        );
+        const configuredMatches = fieldOrSupervisor.filter((o) => {
+          const offEmail = (o.configured_email || o.user?.email || '').trim().toLowerCase();
+          return (deptEmailConfigured && offEmail === primaryEmail) || Boolean(o.configured_email?.trim());
         });
+        const seniorFallback = deptEmailConfigured
+          ? departmentOfficers.filter((o) => o.user && o.user.role === 'SENIOR_OFFICER')
+          : [];
+        const eligibleOfficers =
+          configuredMatches.length > 0
+            ? configuredMatches
+            : fieldOrSupervisor.length > 0 && (deptEmailConfigured || departmentOfficers.some((o) => o.user?.password_hash))
+            ? fieldOrSupervisor
+            : seniorFallback;
 
         if (eligibleOfficers.length === 0) {
           // Keep unassigned ("Pending Assignment"), flag needs_officer, and notify Admin
@@ -468,7 +476,7 @@ export class AgentToolExecutor {
                   complaint_id: complaint.id,
                   channel: 'IN_APP',
                   title: `Pending Assignment: #${complaint.complaint_id}`,
-                  message: `No active, verified officer is configured for ${deptExists.name} (${deptExists.code}). Please assign an officer manually.`,
+                  message: `No active officer is configured for ${deptExists.name} (${deptExists.code}). Please assign an officer manually.`,
                 })),
               });
             }
@@ -477,17 +485,17 @@ export class AgentToolExecutor {
                 complaint_id: complaint.id,
                 event_type: 'PENDING_OFFICER_ASSIGNMENT',
                 actor_role: 'AI_SYSTEM',
-                description: `No active verified officer available for ${deptExists.name} (${deptExists.code}); kept as Pending Assignment.`,
+                description: `No active officer available for ${deptExists.name} (${deptExists.code}); kept as Pending Assignment.`,
               },
             });
           });
           throw new Error(
-            `No active verified officer configured for '${deptExists.name}' (${deptExists.code}). Kept as Pending Assignment.`
+            `No active officer configured for '${deptExists.name}' (${deptExists.code}). Kept as Pending Assignment.`
           );
         }
 
         eligibleOfficers.sort((a, b) => a._count.complaints - b._count.complaints);
-        const primaryOfficer = deptVerified
+        const primaryOfficer = deptEmailConfigured
           ? eligibleOfficers.find(
               (o) => (o.configured_email || o.user?.email || '').trim().toLowerCase() === primaryEmail
             )
@@ -534,6 +542,7 @@ export class AgentToolExecutor {
             data: {
               department_id: deptId,
               assigned_officer_id: selectedOfficer!.id,
+              needs_officer: false,
               status: nextStatus,
               updated_at: new Date(),
             },
@@ -547,6 +556,7 @@ export class AgentToolExecutor {
             data: {
               department_id: deptId,
               assigned_officer_id: selectedOfficer!.id,
+              needs_officer: false,
               status: nextStatus,
               updated_at: new Date(),
             },
@@ -1223,17 +1233,12 @@ export class AgentToolExecutor {
     let stateResult: any = { success: false, skipped: false };
     let assignmentResult: any = { success: false, skipped: false };
 
-    const lowConfidence =
-      typeof complaint?.confidence_score === 'number' && complaint.confidence_score < 0.6;
-
-    if (complaint?.sensitive_flag || lowConfidence) {
+    if (complaint?.sensitive_flag || complaint?.identity_protection_flag) {
       if (complaint && complaint.status !== 'HUMAN_REVIEW_REQUIRED') {
         await this.toolUpdateDatabaseState({
           complaintId: complaint.id,
           toStatus: 'HUMAN_REVIEW_REQUIRED',
-          remarks: complaint.sensitive_flag
-            ? 'Sensitive grievance routed to Admin/Human Review before officer assignment.'
-            : 'Low AI department confidence (< 0.60); routed to Human Review.',
+          remarks: 'Sensitive / identity-protected grievance routed to Admin/Human Review before officer assignment.',
           skipCitizenStatusEmail: true,
         }).catch(() => {});
       }
@@ -1246,14 +1251,12 @@ export class AgentToolExecutor {
               complaint_id: complaint.id,
               channel: 'IN_APP',
               title: `Admin Review Required: #${complaint.complaint_id}`,
-              message: complaint.sensitive_flag
-                ? 'Sensitive grievance requires Admin-supervised officer assignment.'
-                : 'Uncertain department classification requires Admin review.',
+              message: 'Sensitive / identity-protected grievance requires Admin-supervised officer assignment.',
             })),
           }).catch(() => {});
         }
       }
-      stateResult = { success: false, skipped: true, reason: complaint?.sensitive_flag ? 'Sensitive Human Review Guard active' : 'Low AI confidence routed to Human Review' };
+      stateResult = { success: false, skipped: true, reason: 'Sensitive Human Review Guard active' };
       assignmentResult = { success: false, skipped: true, reason: stateResult.reason };
     } else {
       if (complaint?.status === 'REGISTERED') {

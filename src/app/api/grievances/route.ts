@@ -12,6 +12,7 @@ import { mapComplaintToUiGrievance } from '@/lib/prisma-mappers';
 import { PolicyService } from '@/lib/services/policy-service';
 import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { EmailService } from '@/lib/services/email-service';
 import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
@@ -418,15 +419,25 @@ export async function POST(req: NextRequest) {
             subcategory: b.landmark || null,
             description: b.title || b.description || '',
             location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
-            urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
-            priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
-            status: requirePolicyReview ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
+            urgency:
+              b.priority === 'critical' || (isSensitive && policyEval.priority === 'CRITICAL')
+                ? 'EMERGENCY'
+                : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
+            priority:
+              isSensitive && policyEval.priority === 'CRITICAL'
+                ? 'CRITICAL'
+                : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
+            status: requirePolicyReview || isIdentityHiding ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
             department_id: finalDeptResolved.id,
             zone_id: validatedZoneId,
             sensitive_flag: isSensitive,
             identity_protection_flag: isIdentityHiding,
             ai_extracted_json: JSON.stringify({
               original_category_id: policyEval.category_id || undefined,
+              original_department_id: policyEval.responsible_department_id || undefined,
+              policy_default_assignee: policyEval.default_assignee || undefined,
+              policy_sla_days: policyEval.sla_days || undefined,
+              policy_note: policyEval.policy_note || undefined,
               policy_sensitive: isSensitive,
               policy_identity_hiding: isIdentityHiding,
               policy_default_priority: policyEval.priority,
@@ -777,7 +788,13 @@ export async function PUT(req: NextRequest) {
       data.urgency = uMap[b.priority] || existing.urgency;
     }
 
-    let resolvedOfficerRecord: { id: string; user_id: string; designation: string; user: { name: string } } | null = null;
+    let resolvedOfficerRecord: {
+      id: string;
+      user_id: string;
+      department_id: string;
+      designation: string;
+      user: { name: string };
+    } | null = null;
     if (b.assigned_officer_id) {
       const byId = await prisma.officer.findUnique({
         where: { id: String(b.assigned_officer_id) },
@@ -787,6 +804,7 @@ export async function PUT(req: NextRequest) {
         return NextResponse.json({ error: `Invalid assigned_officer_id '${b.assigned_officer_id}'.` }, { status: 400 });
       }
       data.assigned_officer_id = byId.id;
+      data.needs_officer = false;
       resolvedOfficerRecord = byId;
     } else if (b.assigned_to) {
       const rawAssignee = String(b.assigned_to).trim();
@@ -820,13 +838,25 @@ export async function PUT(req: NextRequest) {
           include: { user: { select: { name: true } } },
         }));
 
-      if (byContains) {
-        data.assigned_officer_id = byContains.id;
-        resolvedOfficerRecord = byContains;
+      if (!byContains) {
+        return NextResponse.json(
+          {
+            error: `Officer '${rawAssignee}' not found in the Officer Directory. Provision the account under Staff & 7-Role RBAC first.`,
+          },
+          { status: 400 }
+        );
       }
+      data.assigned_officer_id = byContains.id;
+      data.needs_officer = false;
+      resolvedOfficerRecord = byContains;
     }
 
-    const nextStatus = uiStageToPrismaStatus(b.stage, b.status, b.approval_status);
+    const explicitNextStatus = uiStageToPrismaStatus(b.stage, b.status, b.approval_status);
+    const nextStatus =
+      explicitNextStatus ||
+      (data.assigned_officer_id && ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(existing.status)
+        ? 'ASSIGNED'
+        : undefined);
     if (nextStatus) data.status = nextStatus;
 
     const deptChanged = Boolean(data.department_id && data.department_id !== existing.department_id);
@@ -935,6 +965,31 @@ export async function PUT(req: NextRequest) {
         },
       });
       createdAssignmentId = assignmentRow.id;
+
+      try {
+        await prisma.$transaction(async (tx) => {
+          await WorkProgressService.syncStageDirect(tx, {
+            complaintId: existing.id,
+            stageNumber: 2,
+            toStatus: 'COMPLETED',
+            actorId: auth.user.id,
+            actorName: auth.user.name,
+            actorRole: auth.user.role,
+            responsibleOfficerId: resolvedOfficerRecord!.id,
+            responsibleName: resolvedOfficerRecord!.user.name,
+            remark: `Department: ${updated.department?.name || 'Department'} (${updated.department?.code || ''}) | Method: Manual Assignment${
+              b.event?.remarks ? ` | ${b.event.remarks}` : ''
+            }`,
+            reason: 'Manual Assignment',
+          });
+        });
+      } catch (wpErr) {
+        if (WorkProgressService.isMissingTableError(wpErr)) {
+          console.warn('[PUT /api/grievances] Work progress tables not present; skipping Stage 2 sync.');
+        } else {
+          throw wpErr;
+        }
+      }
 
       await prisma.auditLog.create({
         data: {

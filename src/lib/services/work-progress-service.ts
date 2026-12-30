@@ -79,6 +79,12 @@ function statusToComplaintState(
 }
 
 export class WorkProgressService {
+  static isMissingTableError(err: unknown): boolean {
+    const code = (err as { code?: string } | null)?.code;
+    const msg = String((err as { message?: string } | null)?.message || '');
+    return code === 'P2021' || (msg.includes('does not exist') && msg.includes('complaint_'));
+  }
+
   static async ensureActiveCycle(tx: TxClient, complaintId: string) {
     const existingCycle = await tx.complaintWorkCycle.findFirst({
       where: { complaint_id: complaintId, is_active: true },
@@ -151,12 +157,21 @@ export class WorkProgressService {
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id: idOrToken }, { complaint_id: idOrToken }] },
       include: {
-        department: { select: { id: true, code: true, name: true } },
+        department: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            officer_email: true,
+            verified_at: true,
+          },
+        },
         zone: { select: { id: true, zone_code: true, name: true } },
         assigned_officer: {
           include: { user: { select: { id: true, name: true } } },
         },
         feedbacks: { orderBy: { created_at: 'desc' }, take: 1 },
+        human_reviews: { orderBy: { created_at: 'desc' }, take: 1, select: { status: true, review_reason: true } },
       },
     });
     if (!complaint) {
@@ -186,7 +201,32 @@ export class WorkProgressService {
     }
 
     await prisma.$transaction(async (tx) => {
-      await this.ensureActiveCycle(tx, complaint.id);
+      const cycle = await this.ensureActiveCycle(tx, complaint.id);
+      if (complaint.assigned_officer_id) {
+        const stage2 = await tx.complaintStageState.findUnique({
+          where: {
+            complaint_id_cycle_number_stage_number: {
+              complaint_id: complaint.id,
+              cycle_number: cycle.cycle_number,
+              stage_number: 2,
+            },
+          },
+          select: { id: true, status: true },
+        });
+        if (stage2 && stage2.status === 'PENDING') {
+          await this.syncStageDirect(tx, {
+            complaintId: complaint.id,
+            stageNumber: 2,
+            toStatus: 'COMPLETED',
+            actorName: 'JanSahayak AI',
+            actorRole: 'SYSTEM',
+            responsibleOfficerId: complaint.assigned_officer_id,
+            responsibleName: complaint.assigned_officer?.user?.name || null,
+            remark: 'Synced from existing officer assignment',
+            reason: 'Assignment Reconciliation',
+          });
+        }
+      }
     });
 
     const [cycles, allStages, allHistory] = await Promise.all([
@@ -258,6 +298,50 @@ export class WorkProgressService {
 
     const isCancelled = complaint.status === 'CANCELLED_WITH_REASON';
     const latestFeedback = complaint.feedbacks[0] || null;
+    const latestReview = complaint.human_reviews[0] || null;
+    const deptEmailConfigured = Boolean(complaint.department?.officer_email?.trim());
+    const deptEmailVerified = Boolean(deptEmailConfigured && complaint.department?.verified_at);
+
+    let assignmentDiagnostic: {
+      needs_officer: boolean;
+      status: string;
+      department_email_configured: boolean;
+      department_email_verified: boolean;
+      requires_email_verification: boolean;
+      human_review_reason: string | null;
+      blocking_reason: string;
+    } | null = null;
+
+    if (!isCitizen && !complaint.assigned_officer_id && !isCancelled) {
+      let blockingReason =
+        'No officer has been assigned yet. Assign an officer from the Case File or Master Grid (⋯ → Reassign officer).';
+      if (complaint.status === 'HUMAN_REVIEW_REQUIRED') {
+        if (complaint.sensitive_flag || complaint.identity_protection_flag) {
+          blockingReason =
+            'Awaiting mandatory Human Review (sensitive / identity-protected case). AI auto-assignment is blocked by safety guard — approve review or assign an officer manually.';
+        } else {
+          blockingReason = `Awaiting Human Review (${
+            latestReview?.review_reason || 'policy rule requires review'
+          }). AI auto-assignment waits while status is HUMAN REVIEW — approve review or assign an officer manually.`;
+        }
+      } else if (!deptEmailConfigured) {
+        blockingReason =
+          'No department officer email is configured in Email Delivery Logs. Configure an officer email, or assign an officer manually.';
+      } else if (complaint.needs_officer) {
+        blockingReason =
+          'No active Field Officer or Department Supervisor account is available for auto-assignment in this department. Add an officer account or assign manually.';
+      }
+
+      assignmentDiagnostic = {
+        needs_officer: Boolean(complaint.needs_officer),
+        status: complaint.status,
+        department_email_configured: deptEmailConfigured,
+        department_email_verified: deptEmailVerified,
+        requires_email_verification: !deptEmailConfigured,
+        human_review_reason: latestReview?.review_reason || null,
+        blocking_reason: blockingReason,
+      };
+    }
 
     return {
       ok: true as const,
@@ -268,7 +352,13 @@ export class WorkProgressService {
           title: complaint.description?.slice(0, 100) || complaint.category,
           category: complaint.category,
           status: complaint.status,
-          department: complaint.department,
+          department: complaint.department
+            ? {
+                id: complaint.department.id,
+                code: complaint.department.code,
+                name: complaint.department.name,
+              }
+            : null,
           ward: complaint.zone,
           location: complaint.location,
           assigned_officer_name: isCitizen
@@ -277,6 +367,7 @@ export class WorkProgressService {
           assigned_officer_user_id: isCitizen
             ? null
             : complaint.assigned_officer?.user?.id || null,
+          assignment_diagnostic: assignmentDiagnostic,
           reopen_count: complaint.reopen_count,
           sla_deadline: complaint.sla_deadline.toISOString(),
           updated_at: complaint.updated_at.toISOString(),
