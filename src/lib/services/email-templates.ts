@@ -13,7 +13,8 @@ export type EmailNotificationType =
   | 'ASSIGN_DEPARTMENT'
   | 'ASSIGN_OFFICER'
   | 'OFFICER_VERIFY'
-  | 'OFFICER_BACKLOG_SUMMARY';
+  | 'OFFICER_BACKLOG_SUMMARY'
+  | 'LOGIN_OTP';
 
 export function stripHeaderNewlines(raw?: string | null): string {
   return String(raw ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -903,6 +904,54 @@ export function renderVerifiedOfficerBacklogEmail(input: {
       simulated: input.simulated,
       footerNote:
         'Sent after contact verification so pending needs_officer grievances are queued cleanly for your attention.',
+    }),
+  };
+}
+
+export function renderLoginOtpEmail(input: {
+  recipientName?: string | null;
+  otpCode: string;
+  expiresMinutes: number;
+  portalLabel: string;
+  simulated?: boolean;
+  language?: string | null;
+}): { subject: string; html: string } {
+  const safeName = input.recipientName ? escapeHtml(input.recipientName) : 'User';
+  const safePortal = escapeHtml(input.portalLabel);
+  const safeCode = escapeHtml(input.otpCode);
+  const minutes = Math.max(1, Math.round(input.expiresMinutes));
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;">Hello <strong>${safeName}</strong>,</p>
+    <p style="margin:0 0 16px 0;">Use the one-time verification code below to sign in to the <strong>${safePortal}</strong> on JanSahayak AI:</p>
+    <div style="margin:20px 0;padding:18px 16px;text-align:center;background:#F4F8F7;border:1.5px dashed #0D5C56;border-radius:12px;">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#0D5C56;font-weight:700;margin-bottom:6px;">
+        One-Time Password (OTP)
+      </div>
+      <div style="font-family:'Courier New',Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:8px;color:#122429;">
+        ${safeCode}
+      </div>
+    </div>
+    <p style="margin:0 0 8px 0;font-size:13px;color:#374151;">
+      This code expires in <strong>${minutes} minutes</strong> and can be used only once.
+    </p>
+    <p style="margin:0;font-size:12px;color:#991B1B;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:10px 12px;">
+      Security notice: Never share this OTP with anyone. JanSahayak staff will never ask for your code. If you did not request this sign-in, you can safely ignore this email.
+    </p>
+  `;
+
+  return {
+    subject: stripHeaderNewlines(`[JanSahayak AI] Your Sign-In OTP Code (${safePortal})`),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(`Your ${minutes}-minute verification code for JanSahayak AI`),
+      heading: 'Login Verification Code',
+      badgeText: `EXPIRES IN ${minutes} MIN`,
+      badgeColor: '#0D5C56',
+      bodyHtml,
+      simulated: input.simulated,
+      language: input.language,
+      footerNote:
+        'Sent for email OTP authentication on JanSahayak AI. This code is never stored in plain text.',
     }),
   };
 }

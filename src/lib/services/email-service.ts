@@ -19,6 +19,7 @@ import {
   renderCitizenComplaintReceivedEmail,
   renderCitizenRegistrationEmail,
   renderCitizenStatusChangeEmail,
+  renderLoginOtpEmail,
   renderNewComplaintAdminEmail,
   renderNewComplaintOfficerEmail,
   renderOfficerVerificationEmail,
@@ -2106,5 +2107,84 @@ export class EmailService {
     } catch (err) {
       return { success: false, status: 'FAILED', provider: providerStatus.provider, error: sanitizeEmailError(err) };
     }
+  }
+
+  /**
+   * Sends a one-time login verification OTP using the configured SMTP transport.
+   * NEVER stores or logs the plaintext OTP code. Respects EMAIL_MODE=simulated safely.
+   */
+  static async sendLoginOtpEmail(params: {
+    recipientEmail: string;
+    recipientName?: string | null;
+    otpCode: string;
+    expiresMinutes?: number;
+    portalLabel: string;
+    language?: string | null;
+  }): Promise<{
+    success: boolean;
+    status: 'SENT' | 'SIMULATED' | 'FAILED';
+    provider: string;
+    error?: string;
+  }> {
+    const providerStatus = getEmailProviderStatus();
+    const to = stripHeaderNewlines(params.recipientEmail).toLowerCase();
+    if (!isValidEmailAddress(to) || isSyntheticNonRoutableEmail(to)) {
+      return {
+        success: false,
+        status: 'FAILED',
+        provider: providerStatus.provider,
+        error: 'Cannot send OTP to a non-routable or invalid email address.',
+      };
+    }
+
+    const expiresMinutes = params.expiresMinutes ?? 10;
+    const tpl = renderLoginOtpEmail({
+      recipientName: params.recipientName,
+      otpCode: params.otpCode,
+      expiresMinutes,
+      portalLabel: params.portalLabel,
+      simulated: providerStatus.mode !== 'real',
+      language: params.language,
+    });
+
+    if (providerStatus.mode !== 'real') {
+      return {
+        success: true,
+        status: 'SIMULATED',
+        provider: 'simulated',
+      };
+    }
+
+    if (!providerStatus.configured) {
+      return {
+        success: false,
+        status: 'FAILED',
+        provider: providerStatus.provider,
+        error: providerStatus.reason || 'Email SMTP is not configured.',
+      };
+    }
+
+    const sendRes = await this.deliverViaSmtp({
+      from: providerStatus.fromAddress,
+      to,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: stripHtmlToText(tpl.html),
+    });
+
+    if (!sendRes.ok) {
+      return {
+        success: false,
+        status: 'FAILED',
+        provider: 'smtp',
+        error: sanitizeEmailError(sendRes.error || 'Failed to deliver OTP email'),
+      };
+    }
+
+    return {
+      success: true,
+      status: 'SENT',
+      provider: 'smtp',
+    };
   }
 }
