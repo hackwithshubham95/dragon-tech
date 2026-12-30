@@ -135,15 +135,43 @@ export function getAdminNotificationEmail(): string {
   return (process.env.ADMIN_NOTIFICATION_EMAIL || '').trim();
 }
 
+function normalizeBaseUrl(raw?: string | null): string {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+function isLocalhostUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
 export function getAppBaseUrl(): string {
-  return (
-    process.env.APP_BASE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.APP_URL ||
-    'http://localhost:3000'
-  )
-    .trim()
-    .replace(/\/$/, '');
+  const explicit = [
+    process.env.APP_BASE_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_URL,
+  ]
+    .map(normalizeBaseUrl)
+    .filter(Boolean);
+
+  const vercel = [
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_URL,
+  ]
+    .map(normalizeBaseUrl)
+    .filter(Boolean);
+
+  const explicitNonLocal = explicit.find((u) => !isLocalhostUrl(u));
+  if (explicitNonLocal) return explicitNonLocal;
+  if (vercel.length > 0) return vercel[0];
+  if (explicit.length > 0) return explicit[0];
+  return 'http://localhost:3000';
 }
 
 function normalizeSmtpPassword(host: string, rawPass: string): string {
