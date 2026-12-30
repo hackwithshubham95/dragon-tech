@@ -189,6 +189,11 @@ export default function FloatingChatbotWidget() {
   }, []);
 
   const activeRect = rect || getDefaultRect();
+  // Smoothly scale text, icons, cards, and inputs proportionally when the user resizes the chatbot
+  const widthScale = activeRect.width / DEFAULT_WIDTH;
+  const heightScale = activeRect.height / DEFAULT_HEIGHT;
+  const blendedScale = Math.sqrt(Math.max(0.25, widthScale * heightScale));
+  const uiScale = Number(Math.min(1.5, Math.max(0.86, 1 + (blendedScale - 1) * 0.6)).toFixed(3));
 
   return (
     <>
@@ -203,12 +208,21 @@ export default function FloatingChatbotWidget() {
           }}
           className="fixed z-50 rounded-2xl animate-rise"
         >
-          <AiChatbot
-            isInline={false}
-            onClose={() => setIsOpen(false)}
-            onHeaderPointerDown={handleHeaderPointerDown}
-            onHeaderDoubleClick={handleResetRect}
-          />
+          <div
+            style={{
+              width: `${activeRect.width / uiScale}px`,
+              height: `${activeRect.height / uiScale}px`,
+              zoom: uiScale,
+            }}
+            className="overflow-hidden rounded-2xl"
+          >
+            <AiChatbot
+              isInline={false}
+              onClose={() => setIsOpen(false)}
+              onHeaderPointerDown={handleHeaderPointerDown}
+              onHeaderDoubleClick={handleResetRect}
+            />
+          </div>
 
           {/* Edge & Corner Resize Handles (mouse + touch) */}
           <div

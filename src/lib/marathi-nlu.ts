@@ -65,7 +65,7 @@ export function extractMarathiLocation(raw: string, explicitLocation?: string): 
   const combined = `${provided} ${raw}`.trim();
 
   const hasWardNumber =
-    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}/i.test(
+    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}|(?:\b[0-9०-९]{1,3}\s*(?:st|nd|rd|th)?\s*(?:ward|prabhag|वार्ड|वॉर्ड|प्रभाग)\b)/i.test(
       combined
     );
 
@@ -203,7 +203,12 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   const isRevenueCert =
     /\b(?:income\s+certificate|caste\s+certificate|domicile\s+certificate|birth\s+certificate|death\s+certificate|certificate\s+(?:delay|delayed|pending)|tehsil\s+office)\b|दाखला|प्रमाणपत्र|तहसील|तलाठी/i.test(lower);
   const isPublicHealthClinic =
-    /\b(?:phc|primary\s+health\s+centre|medicine\s+shortage|doctor\s+absent|dispensary)\b|आरोग्य\s*केंद्र|दवाखाना/i.test(lower);
+    /\b(?:phc|primary\s+health\s+centre|medicine\s+shortage|doctor\s+absent|dispensary|hospital|civil\s+hospital|gov(?:t\.?|ernment)\s+hospital)\b|आरोग्य\s*केंद्र|दवाखाना|रुग्णालय|अस्पताल/i.test(
+      lower
+    ) &&
+    !/\b(?:near|opposite|opp\.?|outside|behind|beside)\s+(?:the\s+)?[a-z\s]{0,20}(?:hospital|clinic|dispensary)\b/i.test(
+      lower
+    );
   const isTransportBus =
     /\b(?:bus\s+stop|bus\s+shelter|bus\s+service|public\s+transport|msrtc)\b|बस\s*स्थानक|बस\s*स्टॉप|बस\s*सेवा|बस\s*अड्डा/i.test(lower);
   const isAgriculture =

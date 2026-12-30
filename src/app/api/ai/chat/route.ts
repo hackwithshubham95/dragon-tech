@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
+import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import {
   classifyCivicGrievance,
   detectChatbotConversationalReply,
@@ -617,7 +618,7 @@ export async function POST(req: NextRequest) {
         const msg = conversationHistory[i] as ChatMessage;
         if (
           msg.role === 'assistant' &&
-          /(?:MH-MC-|Grievance Registered|तक्रार नोंदवली|शिकायत दर्ज हो गई|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट)/i.test(
+          /(?:MH-MC-|Grievance Registered|तक्रार नोंदवली|शिकायत दर्ज हो गई|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट|Out of Scope|cannot be submitted|नागरी तक्रार नाही|नागरिक शिकायत नहीं)/i.test(
             msg.content || ''
           )
         ) {
@@ -664,15 +665,98 @@ export async function POST(req: NextRequest) {
     const { intake, policy, similarHistoricalCases, duplicateAnalysis } = analysisPackage;
     const slaDays = Math.max(1, Math.ceil((policy.default_sla_hours || 48) / 24));
 
-    // Validate that Ward, Address/Landmark, and Issue Description are all present
+    // Validate that Ward/Address and Issue Description are present
     // before presenting the Citizen Confirmation Card & Submit button.
     const isPlaceholderLocation =
       !intake.location_text ||
-      /(?:not specified|unspecified|नमूद नाही)/i.test(intake.location_text);
+      /(?:not specified|not provided|unspecified|unknown|\bnone\b|n\/a|नमूद नाही|दिलेले नाही|दिया नहीं)/i.test(
+        intake.location_text
+      );
     const validLocationHint = isPlaceholderLocation ? '' : intake.location_text;
     const locCheck = extractMarathiLocation(fullContextText, validLocationHint);
     const locFromText = extractMarathiLocation(fullContextText);
     const civicCheck = classifyCivicGrievance(fullContextText, validLocationHint, effectiveLanguage);
+
+    // Check if the query is non-civic / out-of-scope or a pure prompt-injection attempt
+    const injectionCheck = scanForPromptInjection(fullContextText, 'CITIZEN_INPUT');
+    const isNonCivicDraft =
+      /(?:non[- ]?civic|out[- ]?of[- ]?scope|not a civic|irrelevant|invalid request)/i.test(
+        `${intake.category} ${intake.subcategory || ''}`
+      ) ||
+      (injectionCheck.detected && !injectionCheck.preserved_civic_hint && !civicCheck.matchedCivicKeyword);
+
+    if (isNonCivicDraft) {
+      if (injectionCheck.detected) {
+        await logBlockedPromptInjection({
+          analysis: injectionCheck,
+          actorRole: 'CITIZEN',
+        }).catch(() => {});
+      }
+
+      const outOfScopeReply =
+        effectiveLanguage === 'hi'
+          ? injectionCheck.detected
+            ? 'यह संदेश नागरिक शिकायत नहीं है और अनधिकृत निर्देशों को ब्लॉक कर दिया गया है (आपकी अनुमतियाँ नहीं बदली हैं)। कृपया पानी, सड़क, कचरा, बिजली या नाली जैसी वास्तविक नगर पालिका समस्या लिखें।'
+            : 'यह प्रश्न नगर पालिका की नागरिक शिकायत से संबंधित नहीं है, इसलिए इसे शिकायत के रूप में सबमिट नहीं किया जा सकता। कृपया कोई वास्तविक नागरिक समस्या लिखें या पोर्टल के बारे में पूछें।'
+          : effectiveLanguage === 'mr'
+          ? injectionCheck.detected
+            ? 'हा संदेश नागरी तक्रार नाही आणि अनधिकृत सूचना ब्लॉक केल्या आहेत (तुमचे अधिकार बदललेले नाहीत). कृपया पाणी, रस्ते, कचरा, पथदिवे किंवा गटार यांसारखी खरी नागरी समस्या लिहा.'
+            : 'हा प्रश्न नागरी तक्रारीशी संबंधित नाही, त्यामुळे ही तक्रार सबमिट करता येत नाही. कृपया खरी नागरी समस्या लिहा किंवा पोर्टलबद्दल प्रश्न विचारा.'
+          : injectionCheck.detected
+          ? 'This request is not a civic grievance and unauthorized instructions were blocked (your permissions were not changed). Please describe a real municipal issue such as water, roads, garbage, drainage, or streetlights.'
+          : 'This question is not related to a civic grievance, so it cannot be submitted as a complaint. Please describe a real municipal issue or ask a portal question.';
+
+      return NextResponse.json({
+        reply: outOfScopeReply,
+        intent: 'OUT_OF_SCOPE',
+        aiMeta: {
+          provider_mode: intake.provider_mode,
+          is_mock: intake.is_mock,
+          model_used: intake.model_used,
+          ai_failed: intake.ai_failed,
+          model_invalid: Boolean(intake.model_invalid),
+          fallback_reason: intake.fallback_reason,
+        },
+        structuredDraft: {
+          category: intake.category || 'Non-Civic / Out of Scope',
+          subcategory: intake.subcategory || 'Out of Scope',
+          description: intake.description,
+          location_text: isPlaceholderLocation ? 'Not provided' : intake.location_text,
+          urgency: intake.urgency,
+          department_id: policy.department_id,
+          department_code: policy.department_code,
+          department_name: civicCheck.matchedCivicKeyword
+            ? policy.department_name
+            : 'Not Applicable (Intake Gate)',
+          sla_days: slaDays,
+          sla_hours: policy.default_sla_hours,
+          sensitive: policy.sensitive_case,
+          identity_hidden: policy.identity_protection_required,
+          auto_resolution_permitted: false,
+          allow_submit: false,
+          mandatory_human_review: policy.mandatory_human_review,
+          human_review_reasons: policy.mandatory_human_review_reasons,
+          confidence: intake.confidence,
+          provider_mode: intake.provider_mode,
+          is_mock: intake.is_mock,
+          model_used: intake.model_used,
+          ai_failed: intake.ai_failed,
+          model_invalid: Boolean(intake.model_invalid),
+          fallback_reason: intake.fallback_reason,
+          missing_details: intake.missing_details,
+          similarHistoricalCount: 0,
+          duplicateCount: 0,
+          raw_text: trimmed,
+          language: effectiveLanguage,
+        },
+        quickReplies:
+          effectiveLanguage === 'hi'
+            ? ['शिकायत दर्ज करें', 'यह पोर्टल क्या करता है?', 'हेल्पलाइन नंबर']
+            : effectiveLanguage === 'mr'
+            ? ['नवीन तक्रार नोंदवा', 'हे पोर्टल काय करते?', 'हेल्पलाइन नंबर']
+            : ['Submit new complaint', 'What does this portal do?', 'Helpline numbers'],
+      });
+    }
 
     const hasWard = locCheck.hasWardNumber || locFromText.hasWardNumber;
     const locationWithoutWard = validLocationHint
@@ -690,7 +774,9 @@ export async function POST(req: NextRequest) {
       (civicCheck.matchedCivicKeyword ||
         fullContextText.trim().split(/\s+/).length >= 4);
 
-    if (!hasWard || !hasAddress || !hasDescription) {
+    // Ask for location only when missing; do NOT trap citizens who already gave a clear area/landmark
+    // (like "shiwaji nagar, Sambhajinagar") without knowing their numeric ward number!
+    if ((!hasWard && !hasAddress) || !hasAddress || !hasDescription) {
       const missingItems: string[] = [];
       if (!hasDescription) {
         missingItems.push(
@@ -701,16 +787,15 @@ export async function POST(req: NextRequest) {
             : '**Issue description** (what the problem is)'
         );
       }
-      if (!hasWard) {
+      if (!hasWard && !hasAddress) {
         missingItems.push(
           effectiveLanguage === 'hi'
-            ? '**वार्ड / प्रभाग क्रमांक** (जैसे वार्ड 4)'
+            ? '**वार्ड क्रमांक या पूरा पता / लैण्डमार्क** (जैसे शिवाजी नगर, बस स्टैंड के पास)'
             : effectiveLanguage === 'mr'
-            ? '**प्रभाग / वॉर्ड क्रमांक** (उदा. प्रभाग ४)'
-            : '**Ward number** (e.g., Ward 4)'
+            ? '**प्रभाग क्रमांक किंवा पूर्ण पत्ता / लँडमार्क** (उदा. शिवाजी नगर, बस स्टँड जवळ)'
+            : '**Ward number or area / landmark** (e.g., Shivaji Nagar, Near Bus Stand)'
         );
-      }
-      if (!hasAddress) {
+      } else if (!hasAddress) {
         missingItems.push(
           effectiveLanguage === 'hi'
             ? '**पूरा पता / मुख्य पहचान (लैण्डमार्क)** (जैसे शिवाजी नगर, बस स्टैंड के पास)'

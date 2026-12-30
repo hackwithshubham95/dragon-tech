@@ -12,6 +12,7 @@ import {
   HardHat,
   Inbox,
   Landmark,
+  Layers,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -38,6 +39,7 @@ import { Toggle, cx } from './gov-ui';
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
+  Layers,
   Table2,
   ScrollText,
   BrainCircuit,

@@ -14,6 +14,8 @@ import { DuplicateService } from '@/lib/services/duplicate-service';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { EmailService } from '@/lib/services/email-service';
+import { getActivePolicyVersion, validateDynamicAnswers } from '@/lib/services/live-policy-engine';
+import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
 import {
@@ -216,6 +218,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 0. Ext 05: Idempotent client_request_id check (prevents duplicate grievances on offline/retry)
+    const clientRequestId =
+      typeof b.client_request_id === 'string' && b.client_request_id.trim()
+        ? b.client_request_id.trim().slice(0, 128)
+        : null;
+    if (clientRequestId) {
+      const existingByReqId = await prisma.complaint.findUnique({
+        where: { client_request_id: clientRequestId },
+        include: {
+          department: true,
+          zone: true,
+          citizen: { select: { id: true, name: true, phone: true } },
+          assigned_officer: { include: { user: { select: { name: true } } } },
+          inspection_reports: true,
+          approvals: true,
+          evidence: true,
+        },
+      });
+      if (existingByReqId) {
+        if (!isStaffRole(sessionUser.role) && existingByReqId.citizen_id !== sessionUser.id) {
+          return NextResponse.json(
+            { error: 'Forbidden: client_request_id belongs to another citizen account.' },
+            { status: 403 }
+          );
+        }
+        const existingUpvotes = await getUpvotesMap([existingByReqId.id]);
+        return NextResponse.json(
+          { ...mapComplaintToUiGrievance(existingByReqId, existingUpvotes), deduplicated: true },
+          { status: 200 }
+        );
+      }
+    }
+
     // 1. Validate citizen_id against real Prisma users table
     const citizenResolved = await resolveValidCitizenId(
       isStaffRole(sessionUser.role) ? b.citizen_user_id : sessionUser.id,
@@ -262,16 +297,72 @@ export async function POST(req: NextRequest) {
       (k) => k.blocks_auto_close && textLower.includes(k.keyword.toLowerCase())
     );
 
+    // Ext 02: Scan citizen submission as untrusted data (keeps genuine civic report, blocks injected directives)
+    const injectionAnalysis = scanForPromptInjection(rawText, 'CITIZEN_INPUT');
+
+    // Ext 01: Resolve active policy snapshot, local taluka rule, master category & dynamic form answers
+    const activePolicyVersion = await getActivePolicyVersion().catch(() => 'V1');
+    const talukaVal = String(b.taluka || '').trim() || 'Nanded';
+    const masterCategoryId = uiMapping?.masterCategoryId || null;
+    const [masterCategory, localRule] = await Promise.all([
+      masterCategoryId
+        ? prisma.grievanceCategoryMaster.findUnique({ where: { category_id: masterCategoryId } }).catch(() => null)
+        : Promise.resolve(null),
+      masterCategoryId
+        ? prisma.policyLocalRule
+            .findFirst({
+              where: {
+                category_id: masterCategoryId,
+                taluka: { equals: talukaVal, mode: 'insensitive' },
+              },
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const requiredFieldIds = (masterCategory?.required_fields || '')
+      .split('|')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const fieldDefs =
+      requiredFieldIds.length > 0
+        ? await prisma.policyFieldDef.findMany({ where: { field_id: { in: requiredFieldIds } } }).catch(() => [])
+        : [];
+    const fieldDefsMap = new Map(fieldDefs.map((f) => [f.field_id, f]));
+    const parsedAnswersObj: Record<string, unknown> = (() => {
+      if (b.answers_json && typeof b.answers_json === 'object' && !Array.isArray(b.answers_json)) {
+        return b.answers_json as Record<string, unknown>;
+      }
+      if (typeof b.answers_json === 'string' && b.answers_json.trim()) {
+        try {
+          const parsed = JSON.parse(b.answers_json);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+        } catch {
+          return {};
+        }
+      }
+      return {};
+    })();
+    const fieldValidation =
+      requiredFieldIds.length > 0
+        ? validateDynamicAnswers(requiredFieldIds, fieldDefsMap, parsedAnswersObj)
+        : { missing: [], invalid: [], valid: [] };
+    const missingFieldIds = [
+      ...fieldValidation.missing.map((m) => m.field_id),
+      ...fieldValidation.invalid.map((inv) => inv.field_id),
+    ];
+    const effectiveSlaDays = localRule?.sla_days ?? masterCategory?.sla_days ?? null;
+
     // Agent 02: Evaluate sensitivity & SLA policy without overriding citizen's manually selected category/department
     const policyEval = await PolicyService.evaluateFromMaster(
       {
         category: uiMapping?.label || b.category || 'other',
         subcategory: b.landmark || '',
-        description: rawText,
+        description: injectionAnalysis.detected ? injectionAnalysis.sanitized_text : rawText,
         location_text: b.location_text || '',
         urgency: (urgencyMap[b.priority] as any) || 'MEDIUM',
         affected_population: 'Ward residents',
-        missing_details: [],
+        missing_details: missingFieldIds,
         language: b.language || 'en',
         sensitive: keywordSensitive,
         confidence: keywordSensitive ? 0.72 : 0.94,
@@ -287,9 +378,12 @@ export async function POST(req: NextRequest) {
     const isSensitive = keywordSensitive || policyEval.sensitive_case;
     const isIdentityHiding = isSensitive || policyEval.identity_protection_required;
     const policyAutoResolutionAllowed = isIdentityHiding ? false : Boolean(policyEval.auto_resolution_allowed);
-    const effectiveDue = policyEval.default_sla_hours
-      ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
-      : due;
+    const requirePolicyReview = Boolean(localRule?.require_review) || isIdentityHiding || policyEval.mandatory_human_review;
+    const effectiveDue = effectiveSlaDays
+      ? new Date(now.getTime() + effectiveSlaDays * 86400000)
+      : policyEval.default_sla_hours
+        ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
+        : due;
 
     // Never override citizen's explicitly selected valid department unless AI detects statutory safety/vigilance escalation or manual selection wasn't given
     const finalDeptResolved = hasManualDeptOrCategory
@@ -325,7 +419,7 @@ export async function POST(req: NextRequest) {
             location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
             urgency: isSensitive ? 'EMERGENCY' : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
             priority: isSensitive ? 'CRITICAL' : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
-            status: isIdentityHiding || policyEval.mandatory_human_review ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
+            status: requirePolicyReview ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
             department_id: finalDeptResolved.id,
             zone_id: validatedZoneId,
             sensitive_flag: isSensitive,
@@ -343,6 +437,17 @@ export async function POST(req: NextRequest) {
             confidence_score: isSensitive ? 0.72 : 0.94,
             sla_deadline: effectiveDue,
             created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : createdByUserId || citizenId,
+            taluka: talukaVal,
+            category_master_id: masterCategoryId,
+            master_department_id: localRule?.department_id || masterCategory?.responsible_department_id || null,
+            master_department_name: masterCategory?.responsible_department || null,
+            policy_version: activePolicyVersion,
+            effective_sla_days: effectiveSlaDays,
+            answers_json: Object.keys(parsedAnswersObj).length > 0 ? JSON.stringify(parsedAnswersObj) : null,
+            missing_fields_json: missingFieldIds.length > 0 ? JSON.stringify(missingFieldIds) : null,
+            evidence_mode: masterCategory?.evidence_mode || null,
+            client_request_id: clientRequestId,
+            injection_detected: injectionAnalysis.detected,
           },
           include: {
             department: true,
@@ -367,12 +472,50 @@ export async function POST(req: NextRequest) {
         });
         break;
       } catch (createErr: any) {
-        if (createErr?.code === 'P2002' && attempt < 7) {
-          token = `MH-MC-${now.getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
-          continue;
+        if (createErr?.code === 'P2002') {
+          if (clientRequestId) {
+            const target = Array.isArray(createErr?.meta?.target)
+              ? createErr.meta.target.join(',')
+              : String(createErr?.meta?.target || '');
+            if (target.includes('client_request_id')) {
+              const dupReq = await prisma.complaint.findUnique({
+                where: { client_request_id: clientRequestId },
+                include: {
+                  department: true,
+                  zone: true,
+                  citizen: { select: { id: true, name: true, phone: true } },
+                  assigned_officer: { include: { user: { select: { name: true } } } },
+                  inspection_reports: true,
+                  approvals: true,
+                  evidence: true,
+                },
+              });
+              if (dupReq) {
+                const dupUpvotes = await getUpvotesMap([dupReq.id]);
+                return NextResponse.json(
+                  { ...mapComplaintToUiGrievance(dupReq, dupUpvotes), deduplicated: true },
+                  { status: 200 }
+                );
+              }
+            }
+          }
+          if (attempt < 7) {
+            token = `MH-MC-${now.getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+            continue;
+          }
         }
         throw createErr;
       }
+    }
+
+    if (injectionAnalysis.detected) {
+      await logBlockedPromptInjection({
+        complaintId: created.id,
+        complaintCode: created.complaint_id,
+        actorId: createdByUserId || citizenId,
+        actorRole: sessionUser.role,
+        analysis: injectionAnalysis,
+      }).catch(() => {});
     }
 
     if (b.photo_url) {

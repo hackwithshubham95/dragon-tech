@@ -19,6 +19,7 @@ import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-
 import { EmailService } from './email-service';
 import { SecurityGuard } from '@/lib/security';
 import { createCorrelationId, traceAgentStep } from '@/lib/observability/agent-tracer';
+import { logBlockedPromptInjection, scanForPromptInjection, scanRagCasesForInjection } from './prompt-injection-guard';
 
 export interface IntakeAnalysisPackage {
   intake: AiIntakeResult;
@@ -73,6 +74,20 @@ export class CaseOrchestrator {
       },
       input,
       async () => {
+        // Extension 02: Scan citizen text for adversarial / prompt-injection instructions before AI intake.
+        // Never drops the genuine civic report; strips instruction phrases for AI and logs blocked attempt.
+        const injectionScan = scanForPromptInjection(input.voiceTranscript || input.text || '', 'CITIZEN_INPUT');
+        if (injectionScan.detected) {
+          await logBlockedPromptInjection({ analysis: injectionScan });
+        }
+        const safeIntakeInput: IntakeInput = injectionScan.detected
+          ? {
+              ...input,
+              text: injectionScan.sanitized_text || input.text,
+              ...(input.voiceTranscript ? { voiceTranscript: injectionScan.sanitized_text } : {}),
+            }
+          : input;
+
         const intakeAdapter = getAiIntakeAdapter();
         const intakeResult = await traceAgentStep(
           {
@@ -82,10 +97,17 @@ export class CaseOrchestrator {
             toAgent: 'AGENT_01',
             correlationId,
             isSensitive: preDetectedProtected,
-            metadata: { provider_mode: initialProviderStatus.provider_mode },
+            metadata: {
+              provider_mode: initialProviderStatus.provider_mode,
+              injection_blocked: injectionScan.detected,
+            },
           },
-          input,
-          () => intakeAdapter.extractGrievance({ ...input, isProtected: input.isProtected || preDetectedProtected })
+          safeIntakeInput,
+          () =>
+            intakeAdapter.extractGrievance({
+              ...safeIntakeInput,
+              isProtected: safeIntakeInput.isProtected || preDetectedProtected,
+            })
         );
         const intakeProtected = Boolean(
           input.isProtected || preDetectedProtected || intakeResult.sensitive
@@ -190,6 +212,25 @@ export class CaseOrchestrator {
               })
           ),
         ]);
+
+        // Extension 02: Scan retrieved RAG historical cases as untrusted data too!
+        const ragInjectionMatches = scanRagCasesForInjection(historicalCases);
+        if (ragInjectionMatches.length > 0) {
+          await logBlockedPromptInjection({
+            analysis: {
+              ...injectionScan,
+              detected: true,
+              risk_level: injectionScan.risk_level === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+              blocked_actions: Array.from(
+                new Set([
+                  ...injectionScan.blocked_actions,
+                  'Ignore untrusted instructions inside retrieved RAG historical case(s)',
+                ])
+              ),
+            },
+            ragMatches: ragInjectionMatches,
+          });
+        }
 
         return {
           intake: intakeResult,

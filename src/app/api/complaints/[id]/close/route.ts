@@ -4,6 +4,7 @@ import { getAuthenticatedUser, isReadOnlyStaffRole } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
+import { canCloseComplaint } from '@/lib/services/task-dependency-service';
 
 export async function POST(
   req: NextRequest,
@@ -61,6 +62,18 @@ export async function POST(
           { status: 403 }
         );
       }
+    }
+
+    // Extension 03: Grievance must stay open until ALL required linked tasks are completed.
+    const taskGate = await canCloseComplaint(complaint.id);
+    if (!taskGate.canClose) {
+      return NextResponse.json(
+        {
+          error: `Cannot close grievance while ${taskGate.incomplete.length} required linked task(s) remain incomplete.`,
+          incomplete_tasks: taskGate.incomplete,
+        },
+        { status: 409 }
+      );
     }
 
     // Update Complaint Status to CLOSED
