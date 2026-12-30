@@ -855,8 +855,32 @@ export async function POST(req: NextRequest) {
         /(?:landmark|ward|प्रभाग|वार्ड|लँडमार्क|लैण्डमार्क)/i.test(m)
       );
 
+    // V1–V4 Sensitive & Identity-Protection Gate (keeps UI card warning synchronized with all 16 sensitive + 5 identity-hiding categories)
+    const isIdentityOnlyTopic =
+      /(?:land\s+record|7\/12|satbara|ferfar|welfare\s+scheme|pension|account\s+access|login\s+locked|payment\s+receipt|सातबारा|फेरफार|पेन्शन|पेंशन|पावती\s*मिळाली\s*नाही|रसीद\s*नहीं\s*मिली)/i.test(
+        fullContextText
+      );
+    const isSensitiveDraft = Boolean(policy.sensitive_case || civicCheck.sensitive);
+    const isIdentityHiddenDraft = Boolean(
+      isSensitiveDraft || policy.identity_protection_required || isIdentityOnlyTopic
+    );
+
     let botReply = '';
-    if (effectiveLanguage === 'hi') {
+    if (isSensitiveDraft) {
+      botReply =
+        effectiveLanguage === 'hi'
+          ? `⚠️ यह शिकायत **संवेदनशील (Sensitive)** श्रेणी में पहचानी गई है। आपकी पहचान सुरक्षित रहेगी, ऑटो-क्लोज़ बंद है, और इसे वरिष्ठ अधिकारी की मानवीय समीक्षा के लिए भेजा जाएगा। कृपया नीचे दिए गए **नागरिक सत्यापन कार्ड** की जांच कर सबमिट करें।`
+          : effectiveLanguage === 'mr'
+          ? `⚠️ ही तक्रार **संवेदनशील (Sensitive)** प्रकारातील आहे. तुमची ओळख सुरक्षित ठेवली जाईल, ऑटो-क्लोज बंद राहील, आणि ती वरिष्ठ अधिकाऱ्याकडे मानवी तपासणीसाठी पाठवली जाईल. कृपया खालील कार्ड तपासून सबमिट करा.`
+          : `⚠️ This complaint has been classified as **Sensitive**. Your identity will be protected, auto-close is disabled, and it will be routed for authorized human review. Please review the **Citizen Confirmation Card** below and click **"Confirm & Submit"**.`;
+    } else if (isIdentityHiddenDraft) {
+      botReply =
+        effectiveLanguage === 'hi'
+          ? `🔒 आपकी गोपनीयता सुरक्षित रखी जाएगी (पहचान छिपाई जाएगी) और इस शिकायत की मानवीय समीक्षा होगी। कृपया नीचे दिए गए **नागरिक सत्यापन कार्ड** की जांच करें।`
+          : effectiveLanguage === 'mr'
+          ? `🔒 तुमची ओळख गोपनीय ठेवली जाईल आणि या तक्रारीची अधिकारी तपासणी करतील. कृपया खालील **नागरिक सत्यापन कार्ड** तपासून पहा.`
+          : `🔒 Your identity will be kept **Protected**, and this complaint requires human officer review. Please review the **Citizen Confirmation Card** below and click **"Confirm & Submit"**.`;
+    } else if (effectiveLanguage === 'hi') {
       botReply = `कृपया नीचे दिए गए **नागरिक सत्यापन कार्ड** की जांच करें और शिकायत दर्ज करने के लिए **"शिकायत दर्ज करें"** दबाएं।`;
     } else if (effectiveLanguage === 'en') {
       botReply = `Please review the **Citizen Confirmation Card** below and click **"Confirm & Submit"** to lodge your grievance.`;
@@ -870,16 +894,19 @@ export async function POST(req: NextRequest) {
       subcategory: intake.subcategory,
       description: intake.description,
       location_text: intake.location_text,
-      urgency: intake.urgency,
+      urgency: isSensitiveDraft && intake.urgency === 'LOW' ? 'HIGH' : intake.urgency,
       department_id: policy.department_id,
       department_code: policy.department_code,
       department_name: policy.department_name,
       sla_days: slaDays,
       sla_hours: policy.default_sla_hours,
-      sensitive: policy.sensitive_case,
-      identity_hidden: policy.identity_protection_required,
-      auto_resolution_permitted: !policy.sensitive_case && policy.auto_routing_allowed,
-      mandatory_human_review: policy.mandatory_human_review,
+      sensitive: isSensitiveDraft,
+      identity_hidden: isIdentityHiddenDraft,
+      auto_resolution_permitted:
+        !isSensitiveDraft && !isIdentityHiddenDraft && policy.auto_routing_allowed,
+      mandatory_human_review: Boolean(
+        isSensitiveDraft || isIdentityHiddenDraft || policy.mandatory_human_review
+      ),
       human_review_reasons: policy.mandatory_human_review_reasons,
       confidence: intake.confidence,
       provider_mode: intake.provider_mode,

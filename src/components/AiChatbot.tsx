@@ -1156,6 +1156,46 @@ export default function AiChatbot({
                     </span>
                   </div>
 
+                  {canSubmitDraft && (msg.structuredDraft.sensitive || msg.structuredDraft.identity_hidden) && (
+                    <div
+                      className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                        msg.structuredDraft.sensitive
+                          ? 'bg-danger-50 border-danger/35 text-danger'
+                          : 'bg-accent-50 border-accent/40 text-accent-600'
+                      }`}
+                    >
+                      <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="block">
+                          {msg.structuredDraft.sensitive
+                            ? lang === 'mr'
+                              ? 'संवेदनशील तक्रार (Sensitive Case)'
+                              : lang === 'hi'
+                              ? 'संवेदनशील शिकायत (Sensitive Case)'
+                              : 'Sensitive Case — Protected Handling'
+                            : lang === 'mr'
+                            ? 'ओळख सुरक्षित (Identity Protected)'
+                            : lang === 'hi'
+                            ? 'पहचान सुरक्षित (Identity Protected)'
+                            : 'Identity Protected — Human Review'}
+                        </strong>
+                        <span className="text-[10.5px] opacity-90">
+                          {msg.structuredDraft.sensitive
+                            ? lang === 'mr'
+                              ? 'तुमची ओळख गोपनीय राहील · ऑटो-क्लोज बंद · वरिष्ठ अधिकारी तपासणी आवश्यक'
+                              : lang === 'hi'
+                              ? 'आपकी पहचान छिपी रहेगी · ऑटो-क्लोज़ बंद · वरिष्ठ अधिकारी समीक्षा अनिवार्य'
+                              : 'Identity masked · Auto-close disabled · Authorized senior human review required'
+                            : lang === 'mr'
+                            ? 'तुमची वैयक्तिक माहिती सुरक्षित राहील · ऑटो-क्लोज बंद'
+                            : lang === 'hi'
+                            ? 'आपकी व्यक्तिगत जानकारी सुरक्षित रहेगी · ऑटो-क्लोज़ बंद'
+                            : 'Personal details masked · Auto-close disabled · Officer review required'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {!canSubmitDraft || editingDraftId !== msg.id ? (
                     <div className="space-y-2 text-[11px]">
                       <div className="grid grid-cols-2 gap-2">
