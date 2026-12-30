@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertTriangle,
   ArrowLeft,
   Building2,
   CalendarClock,
+  CheckCircle2,
   FileText,
   IndianRupee,
   Mail,
@@ -13,6 +15,8 @@ import {
   MessageSquarePlus,
   Phone,
   Send,
+  ShieldCheck,
+  Sparkles,
   Star,
   UserRound,
 } from 'lucide-react';
@@ -58,6 +62,8 @@ export default function CaseFileView({ id }: { id: string }) {
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyErr, setVerifyErr] = useState('');
 
   const load = useCallback(async (silent = false) => {
     if (!silent) {
@@ -102,8 +108,29 @@ export default function CaseFileView({ id }: { id: string }) {
 
   useSmartAutoRefresh(() => load(true), {
     enabled: Boolean(id),
-    paused: busy || Boolean(emailBusyId),
+    paused: busy || Boolean(emailBusyId) || verifyBusy,
   });
+
+  const runAiPhotoVerification = async () => {
+    if (!g) return;
+    setVerifyBusy(true);
+    setVerifyErr('');
+    try {
+      const res = await fetch(`/api/complaints/${encodeURIComponent(g.id)}/verify-evidence`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setVerifyErr(data?.error || 'Could not run AI photo verification.');
+        return;
+      }
+      await load(true);
+    } catch (e) {
+      setVerifyErr(e instanceof Error ? e.message : 'Verification request failed.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const addNote = async () => {
     if (!g || note.trim().length < 3) return;
@@ -379,6 +406,163 @@ export default function CaseFileView({ id }: { id: string }) {
                     </a>
                   )}
                 </div>
+
+                {(g.before_photo_url || g.photo_url) && g.after_photo_url && (
+                  <div className="mt-4 pt-4 border-t border-line space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-brand" />
+                        <span className="text-[13px] font-bold text-ink">AI Photo & Metadata Verification</span>
+                        {g.evidence_verification?.verdict && (
+                          <span
+                            className={cx(
+                              'px-2 py-0.5 rounded-full text-[10.5px] font-bold border',
+                              g.evidence_verification.verdict === 'MATCHED'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : g.evidence_verification.verdict === 'SUSPICIOUS'
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                            )}
+                          >
+                            {g.evidence_verification.verdict}
+                          </span>
+                        )}
+                      </div>
+                      {!readOnly && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={verifyBusy}
+                          onClick={runAiPhotoVerification}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          {g.evidence_verification?.aiVision?.analyzed ? 'Re-run AI Check' : 'Run AI Photo Check'}
+                        </Button>
+                      )}
+                    </div>
+
+                    {verifyErr && (
+                      <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-800">
+                        {verifyErr}
+                      </div>
+                    )}
+
+                    {g.evidence_verification ? (
+                      <div className="rounded-xl border border-line bg-paper p-3.5 space-y-3 text-[12px]">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="rounded-lg bg-white border border-line px-2.5 py-2">
+                            <p className="text-[10px] uppercase tracking-wider font-bold text-muted">Issue Match</p>
+                            <p className="font-bold mt-0.5 text-ink">
+                              {g.evidence_verification.aiVision?.same_issue_type === true
+                                ? 'Matched'
+                                : g.evidence_verification.aiVision?.same_issue_type === false
+                                  ? 'Mismatch!'
+                                  : 'Unclear'}
+                            </p>
+                          </div>
+                          <div className="rounded-lg bg-white border border-line px-2.5 py-2">
+                            <p className="text-[10px] uppercase tracking-wider font-bold text-muted">Same Location</p>
+                            <p className="font-bold mt-0.5 text-ink">
+                              {g.evidence_verification.distanceKm != null
+                                ? `${g.evidence_verification.distanceKm} km apart`
+                                : g.evidence_verification.aiVision?.same_location_likely === true
+                                  ? 'Likely same'
+                                  : g.evidence_verification.aiVision?.same_location_likely === false
+                                    ? 'Different!'
+                                    : 'No GPS'}
+                            </p>
+                          </div>
+                          <div className="rounded-lg bg-white border border-line px-2.5 py-2">
+                            <p className="text-[10px] uppercase tracking-wider font-bold text-muted">Repair Visible</p>
+                            <p className="font-bold mt-0.5 text-ink">
+                              {g.evidence_verification.aiVision?.repair_visible === true
+                                ? 'Yes (Improved)'
+                                : g.evidence_verification.aiVision?.repair_visible === false
+                                  ? 'Not Visible'
+                                  : 'Pending AI'}
+                            </p>
+                          </div>
+                          <div className="rounded-lg bg-white border border-line px-2.5 py-2">
+                            <p className="text-[10px] uppercase tracking-wider font-bold text-muted">Duplicate Check</p>
+                            <p className="font-bold mt-0.5 text-ink">
+                              {(g.evidence_verification.suspicious || []).some((s) => /reused|copy/i.test(s))
+                                ? 'Copy Detected'
+                                : 'Unique Photo'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {g.evidence_verification.aiVision?.analyzed && (
+                          <div className="rounded-lg bg-white border border-line p-2.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-brand text-[11.5px]">
+                                Gemini Vision ({g.evidence_verification.aiVision.confidence ?? 0}% confidence)
+                              </span>
+                              <span className="font-mono text-[10.5px] font-bold text-ink">
+                                {g.evidence_verification.aiVision.ai_verdict}
+                              </span>
+                            </div>
+                            {g.evidence_verification.aiVision.before_summary && (
+                              <p className="text-[11.5px] text-muted">
+                                <strong className="text-ink">Before:</strong> {g.evidence_verification.aiVision.before_summary}
+                              </p>
+                            )}
+                            {g.evidence_verification.aiVision.after_summary && (
+                              <p className="text-[11.5px] text-muted">
+                                <strong className="text-ink">After:</strong> {g.evidence_verification.aiVision.after_summary}
+                              </p>
+                            )}
+                            <p className="text-[11.5px] text-ink leading-snug">
+                              {g.evidence_verification.aiVision.reason}
+                            </p>
+                          </div>
+                        )}
+
+                        {g.evidence_verification.summary && (
+                          <p className="text-[11.5px] text-muted leading-snug">{g.evidence_verification.summary}</p>
+                        )}
+
+                        {(g.evidence_verification.suspicious || []).length > 0 && (
+                          <div className="space-y-1">
+                            {g.evidence_verification.suspicious!.map((item, i) => (
+                              <p key={i} className="text-[11px] text-rose-800 flex items-start gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>{item}</span>
+                              </p>
+                            ))}
+                          </div>
+                        )}
+
+                        {(g.evidence_verification.matched || []).length > 0 && (
+                          <div className="space-y-1">
+                            {g.evidence_verification.matched!.map((item, i) => (
+                              <p key={i} className="text-[11px] text-emerald-800 flex items-start gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>{item}</span>
+                              </p>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-line text-[10.5px] text-muted font-mono">
+                          {g.evidence_verification.sha256 && (
+                            <span>SHA256: {g.evidence_verification.sha256.slice(0, 12)}…</span>
+                          )}
+                          {g.evidence_verification.afterCapturedAt && (
+                            <span>Captured: {fmtDate(g.evidence_verification.afterCapturedAt)}</span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] text-muted italic">
+                          AI flags evidence for human supervisor review — missing metadata never auto-accuses misconduct.
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-[12px] text-muted">
+                        Click <strong>Run AI Photo Check</strong> to compare EXIF metadata, duplicate hash, and Gemini Vision findings between the citizen and officer photos.
+                      </p>
+                    )}
+                  </div>
+                )}
               </Card>
             )}
 

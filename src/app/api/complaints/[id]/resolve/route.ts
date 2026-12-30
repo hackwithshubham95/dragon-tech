@@ -5,6 +5,7 @@ import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { verifyAndSaveEvidence } from '@/lib/services/evidence-verifier';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
@@ -136,18 +137,32 @@ export async function POST(
       historyId: statusHist.id,
     }).catch(() => {});
 
-    // Attach Photo Evidence if provided
+    // Attach & automatically verify officer AFTER photo evidence (EXIF metadata + hash + Gemini Vision)
+    let evidenceVerification: any = null;
     if (evidence_url) {
-      await prisma.complaintEvidence.create({
-        data: {
-          complaint_id: complaint.id,
-          file_url: evidence_url,
-          file_type: 'image/jpeg',
-          caption: 'Post-resolution ground proof photo',
-          uploaded_by_id: actualResolverId,
-          is_internal: false,
-        },
-      });
+      try {
+        const verified = await verifyAndSaveEvidence({
+          complaintId: complaint.id,
+          role: 'AFTER',
+          dataBase64OrUrl: String(evidence_url),
+          note: 'Post-resolution ground proof photo',
+          uploadedById: actualResolverId,
+        });
+        evidenceVerification = verified.verification;
+      } catch (verErr) {
+        console.warn('[POST resolve] evidence verifier fallback:', verErr);
+        await prisma.complaintEvidence.create({
+          data: {
+            complaint_id: complaint.id,
+            file_url: evidence_url,
+            file_type: 'image/jpeg',
+            role: 'AFTER',
+            caption: 'Post-resolution ground proof photo',
+            uploaded_by_id: actualResolverId,
+            is_internal: false,
+          },
+        });
+      }
     }
 
     // Event
@@ -187,6 +202,7 @@ export async function POST(
       report: resolutionReport,
       complaint: updated,
       status: targetStatus,
+      ...(evidenceVerification ? { evidence_verification: evidenceVerification } : {}),
     });
   } catch (error: any) {
     console.error('Resolution submission error:', error);
