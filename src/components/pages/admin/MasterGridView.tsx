@@ -194,6 +194,8 @@ export default function MasterGridView() {
       setNote('');
       flash(`${selectedRows.length} case(s) reassigned to ${officer}`);
       load();
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Failed to reassign officer');
     } finally {
       setBusy(false);
     }

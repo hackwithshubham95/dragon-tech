@@ -20,12 +20,17 @@ export interface PolicyEvaluationResult {
   department_id: string;
   department_code: string;
   department_name: string;
+  responsible_department_id?: string;
+  responsible_department?: string;
+  default_assignee?: string | null;
   category_id?: string;
   matched_category?: string;
   matched_subcategory?: string;
   zone_id: string | null;
   zone_name: string | null;
+  sla_days?: number;
   default_sla_hours: number;
+  policy_note?: string | null;
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   urgency: 'LOW' | 'MEDIUM' | 'HIGH' | 'EMERGENCY';
   sensitive_case: boolean;
@@ -94,27 +99,27 @@ const CATEGORY_KEYWORD_HINTS: Record<string, string[]> = {
   C007: ['open dumping', 'litter', 'कचऱ्याचे ढीग', 'कचरे का ढेर', 'उघड्यावर कचरा', 'डम्पिंग', 'डंपिंग', 'कचरा साचला', 'कचऱ्याचा ढीग', 'overflowing garbage bin', 'garbage dump', 'कचराकुंडी', 'kachra'],
   C008: ['drainage', 'gutter', 'गटार', 'गटारे', 'गटर', 'नाली', 'नालिया', 'सांडपाणी', 'चेंबर', 'नाला', 'नाले', 'तुंबले', 'गटार तुंबली', 'blocked drain', 'wastewater overflow', 'open drain overflow', 'sandpani', 'gatar'],
   C009: ['streetlight', 'पथदिवा', 'पथदिवे', 'स्ट्रीटलाईट', 'स्ट्रीट लाइट', 'दिवा लागत नाही', 'दिवे बंद', 'बत्ती गुल', 'काळोख', 'अंधेरा', 'light not working', 'dark street', 'खांबावरील दिवा', 'diva band'],
-  C010: ['exposed wire', 'electrical hazard', 'damaged electrical cable', 'hanging cable', 'live wire', 'विजेची तार', 'विजेच्या तारा', 'विजेचा खांब', 'बिजली के खंभे', 'शॉक', 'ठिणग्या', 'चिंगारी', 'electric spark', 'hanging wire', 'तारा लटकत', 'करंट', 'शॉर्ट सर्किट'],
+  C010: ['exposed wire', 'exposed live', 'live wire', 'live electrical', 'bare wire', 'open wire', 'open transformer', 'damaged electrical cable', 'hanging cable', 'electrical hazard', 'electric shock', 'electrocution', 'high voltage', 'short circuit', 'विजेची तार', 'विजेची उघडी तार', 'उघडी तार', 'विजेच्या तारा', 'विजेचा खांब', 'बिजली के खंभे', 'नंगी तार', 'खुली तार', 'शॉक', 'शॉकचा धोका', 'ठिणग्या', 'चिंगारी', 'electric spark', 'hanging wire', 'तारा लटकत', 'करंट', 'शॉर्ट सर्किट'],
   C011: ['phc', 'dispensary', 'दवाखाना', 'अस्पताल', 'आरोग्य केंद्र', 'health centre', 'hospital facility', 'प्राथमिक आरोग्य'],
   C012: ['public toilet', 'urinal', 'unsafe public sanitation', 'toilet not cleaned', 'सार्वजनिक शौचालय', 'शौचालय घाण', 'sanitation condition', 'दुर्गंधी शौचालय', 'शौचालय'],
   C013: ['certificate delay', 'दाखला', 'प्रमाण पत्र', 'जन्म दाखला', 'मृत्यू दाखला', 'विलंब', 'delayed certificate', 'उत्पन्न दाखला'],
   C014: ['land record', 'सातबारा', '7/12', 'फेरफार', 'जमीन नोंद', 'तलाठी'],
   C015: ['gram panchayat', 'ग्रामपंचायत', 'गाव विकास'],
   C016: ['public park', 'garden', 'सार्वजनिक बाग', 'उद्यान', 'बगीचा'],
-  C017: ['women safety', 'women-safety', 'harassment', 'महिला सुरक्षा', 'छेडछाड', 'छेड़छाड़', 'पाठलाग', 'eve teasing', 'molestation', 'महिला छेड'],
-  C018: ['child safety', 'child-safety', 'child protection', 'child-protection', 'child labour', 'बाल सुरक्षा', 'बाल संरक्षण', 'बाल कामगार', 'बाल मजदूरी', 'child abuse', 'अनाथ बालक'],
-  C019: ['welfare scheme', 'योजना अर्ज', 'अनुदान', 'संजय गांधी निराधार'],
+  C017: ['women safety', 'women-safety', 'woman safety', 'harassment', 'sexual harassment', 'stalking', 'domestic violence', 'domestic abuse', 'महिला सुरक्षा', 'महिलांची छेडछाड', 'छेडछाड', 'छेड़छाड़', 'पाठलाग', 'घरगुती हिंसा', 'घरेलू हिंसा', 'eve teasing', 'eve-teasing', 'molestation', 'महिला छेड'],
+  C018: ['child safety', 'child-safety', 'child protection', 'child-protection', 'child labour', 'child labor', 'child abuse', 'child trafficking', 'child exploitation', 'missing child', 'बाल सुरक्षा', 'बाल संरक्षण', 'बाल कामगार', 'बाल मजदूरी', 'बाल शोषण', 'बालक', 'अनाथ बालक', 'बच्चे से मजदूरी', 'लहान मुलाकडून'],
+  C019: ['welfare scheme', 'pension', 'योजना अर्ज', 'पेन्शन', 'पेंशन', 'अनुदान', 'संजय गांधी निराधार'],
   C020: ['school', 'classroom roof', 'school washroom', 'शाळा', 'स्कूल', 'शाळेची इमारत', 'वर्गखोली', 'school infrastructure', 'मुख्याध्यापक'],
   C021: ['bus stop', 'बस स्थानक', 'बस थांबा', 'बस स्टैंड', 'एसटी बस', 'transport facility', 'बस शेड'],
   C022: ['agriculture', 'कृषी', 'कृषि', 'बियाणे', 'खते', 'farming', 'कृषी अधिकारी'],
   C023: ['canal', 'irrigation', 'पाटबंधारे', 'कालवा', 'नहर', 'शेतीचे पाणी', 'कॅनॉल'],
   C024: ['veterinary', 'पशुवैद्यकीय', 'पशु चिकित्सालय', 'जनावरे', 'पशु दवाखाना', 'गाई म्हशी'],
-  C025: ['ration shop', 'ration distribution', 'ration closed', 'रेशन दुकान', 'राशन दुकान', 'धान्य', 'रास्त भाव', 'रेशनिंग', 'food supplies', 'pds'],
-  C026: ['threat', 'violence', 'public safety threat', 'immediate public safety', 'धमकी', 'मारहाण', 'मारपीट', 'जीव धोक्यात', 'जान को खतरा', 'safety concern', 'गुंडगिरी'],
+  C025: ['ration shop', 'ration distribution', 'ration closed', 'ration', 'रेशन दुकान', 'राशन दुकान', 'धान्य', 'रास्त भाव', 'रेशनिंग', 'food supplies', 'pds'],
+  C026: ['threat', 'violence', 'assault', 'extortion', 'acid attack', 'armed threat', 'public safety threat', 'immediate public safety', 'immediate danger', 'धमकी', 'जीवे मारण्याची धमकी', 'मारहाण', 'मारपीट', 'जान से मारने', 'जीव धोक्यात', 'जान को खतरा', 'public safety concern', 'safety concern', 'danger', 'गुंडगिरी'],
   C027: ['flooding', 'storm', 'पावसाचे पाणी', 'जलभराव', 'पूर', 'बाढ़', 'झाड पडले', 'पेड़ गिर', 'waterlogging', 'घरात पाणी'],
   C028: ['wrong department', 'चुकीच्या विभागात', 'गलत विभाग', 'पुनर्निर्देशन', 'department routing'],
   C029: ['repeated', 'unresolved', 'वारंवार तक्रार', 'अजूनही निकाली नाही', 'पेंडिंग', 'पुन्हा तक्रार'],
-  C030: ['confidential medical', 'medical-service access', 'medical service access', 'bribe', 'corruption', 'लाच', 'भ्रष्टाचार', 'रिश्वत', 'घूस', 'हप्ता', 'पैसे मागितले', 'पैसे मांग', 'लाचखोरी'],
+  C030: ['confidential medical', 'medical-service access', 'medical service access', 'confidential health', 'confidential treatment', 'patient privacy', 'medical record', 'medical privacy', 'hiv', 'aids', 'std', 'sti', 'abortion', 'mental health', 'psychiatric', 'doctor refused', 'गोपनीय आरोग्य', 'वैद्यकीय गोपनीयता', 'रुग्णाची गोपनीय', 'मानसिक आरोग्य', 'गोपनीय चिकित्सा', 'मरीज की गोपनीयता', 'चिकित्सा जानकारी', 'bribe', 'corruption', 'लाच', 'भ्रष्टाचार', 'रिश्वत', 'घूस', 'हप्ता', 'पैसे मागितले', 'पैसे मांग', 'लाचखोरी'],
   C036: ['medical waste', 'bio-medical waste', 'biomedical waste', 'hospital waste', 'clinical waste', 'बायोमेडिकल कचरा', 'वैद्यकीय कचरा', 'मेडिकल वेस्ट'],
   C037: ['portal data exposure', 'data exposure', 'data leak', 'data breach', 'personal data exposed', 'डेटा लीक', 'माहिती उघड', 'डेटा एक्सपोजर'],
   C040: ['school meal', 'mid-day meal', 'midday meal', 'mdms', 'शालेय पोषण आहार', 'मध्यान्ह भोजन', 'स्कूल मील'],
@@ -143,12 +148,19 @@ function normalizeIndicDigits(text: string): string {
   return (text || '').replace(/[०-९]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
 }
 
+const GENERIC_POLICY_STOPWORDS = new Set([
+  'open', 'issue', 'issues', 'service', 'services', 'concern', 'request', 'access',
+  'condition', 'facility', 'public', 'government', 'municipal', 'district',
+  'delayed', 'maintenance', 'related', 'complaint', 'area', 'near', 'help',
+  'report', 'needing', 'broken', 'damaged', 'problem', 'safety',
+]);
+
 function tokenizePolicyText(text: string): string[] {
   return (text || '')
     .toLowerCase()
     .replace(/[^\w\s\u0900-\u097F]/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length > 2);
+    .filter((w) => w.length > 2 && !GENERIC_POLICY_STOPWORDS.has(w));
 }
 
 export function readRuntimeGovernanceConfig(): RuntimeGovernanceConfig {
@@ -533,8 +545,9 @@ export class PolicyService {
     }
 
     if (!autoResolutionAllowed) {
-      mandatoryHumanReview = true;
-      humanReviewReasons.push('Policy master specifies auto-resolution is not permitted for this category.');
+      applicableRules.push(
+        'RULE-NO-AUTO-CLOSE-ONLY: Policy master disables AI auto-closure; direct officer assignment remains allowed for non-sensitive cases.'
+      );
     }
 
     if (unmappedDepartment) {
@@ -546,21 +559,18 @@ export class PolicyService {
     }
 
     // Confidence threshold from /admin/ai gov-store.json with env fallback
+    // Recorded for governance visibility; non-sensitive mapped complaints still auto-assign directly.
     const confidenceThreshold = runtimeConfig.confidenceThreshold;
     if (intake.confidence < confidenceThreshold) {
-      mandatoryHumanReview = true;
-      humanReviewReasons.push(
-        `Low AI Confidence (${Math.round(intake.confidence * 100)}% < ${Math.round(confidenceThreshold * 100)}% threshold [${runtimeConfig.confidenceThresholdSource}]) - operator verification required.`
+      applicableRules.push(
+        `RULE-AI-CONF-NOTE: Low AI confidence (${Math.round(intake.confidence * 100)}% < ${Math.round(confidenceThreshold * 100)}% threshold [${runtimeConfig.confidenceThresholdSource}]); auto-assignment proceeds for non-sensitive cases.`
       );
-      applicableRules.push('RULE-AI-CONF-01: Low confidence triage diverted to Desk Operator.');
     }
 
     if (intake.ai_failed) {
-      mandatoryHumanReview = true;
-      humanReviewReasons.push(
-        `AI Extraction Fallback Active${intake.fallback_reason ? `: ${intake.fallback_reason}` : ' - manual desk verification required.'}`
+      applicableRules.push(
+        `RULE-AI-FALLBACK-NOTE: Live AI unavailable or incompatible${intake.fallback_reason ? `: ${intake.fallback_reason}` : ''}; deterministic routing proceeded for non-sensitive cases.`
       );
-      applicableRules.push('RULE-AI-FALLBACK-01: Live AI unavailable or failed; diverted to Human Review.');
     }
 
     if (intake.public_safety_flag || intake.urgency === 'EMERGENCY' || priority === 'CRITICAL') {
@@ -580,19 +590,25 @@ export class PolicyService {
     }
 
     const autoRoutingAllowed = !mandatoryHumanReview && autoResolutionAllowed && intake.confidence >= confidenceThreshold;
-    const requiresSeniorApproval = isSensitive || intake.urgency === 'EMERGENCY' || intake.public_safety_flag || priority === 'CRITICAL';
+    const requiresSeniorApproval =
+      isSensitive || identityProtection || intake.urgency === 'EMERGENCY' || intake.public_safety_flag || priority === 'CRITICAL';
     const suggestedStatus = mandatoryHumanReview ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED';
 
     return {
       department_id: deptId,
       department_code: deptCode,
       department_name: deptName,
+      responsible_department_id: matchedMaster?.responsible_department_id,
+      responsible_department: matchedMaster?.responsible_department,
+      default_assignee: matchedMaster?.default_assignee ?? null,
       category_id: matchedMaster?.category_id,
       matched_category: matchedMaster?.category,
       matched_subcategory: matchedMaster?.subcategory,
       zone_id: matchedZoneId,
       zone_name: matchedZoneName,
+      sla_days: matchedMaster?.sla_days ?? Math.max(1, Math.ceil(defaultSlaHours / 24)),
       default_sla_hours: defaultSlaHours,
+      policy_note: matchedMaster?.policy_note ?? null,
       priority,
       urgency: intake.urgency,
       sensitive_case: isSensitive,

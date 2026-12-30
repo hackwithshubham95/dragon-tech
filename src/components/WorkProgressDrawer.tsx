@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -59,6 +60,15 @@ interface WorkProgressPayload {
     ward: { id: string; zone_code: string; name: string } | null;
     location: string;
     assigned_officer_name: string | null;
+    assignment_diagnostic?: {
+      needs_officer: boolean;
+      status: string;
+      department_email_configured: boolean;
+      department_email_verified: boolean;
+      requires_email_verification: boolean;
+      human_review_reason: string | null;
+      blocking_reason: string;
+    } | null;
     reopen_count: number;
     updated_at: string;
     is_cancelled: boolean;
@@ -406,10 +416,12 @@ export default function WorkProgressDrawer({
                   );
                   const Icon = vis.Icon;
                   const histOpen = Boolean(expandedHistory[stage.stage_number]);
+                  const hasAssignedOfficer = Boolean(data.complaint.assigned_officer_name);
                   const canEditThisStage =
                     canUpdate &&
                     isViewingActiveCycle &&
                     !data.complaint.is_cancelled &&
+                    hasAssignedOfficer &&
                     stage.stage_number >= 3 &&
                     stage.stage_number <= 8 &&
                     stage.status !== 'COMPLETED' &&
@@ -486,6 +498,37 @@ export default function WorkProgressDrawer({
                           </p>
                         )}
 
+                        {stage.stage_number === 2 &&
+                          !hasAssignedOfficer &&
+                          canUpdate &&
+                          isViewingActiveCycle &&
+                          !data.complaint.is_cancelled &&
+                          data.complaint.assignment_diagnostic && (
+                            <div className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 space-y-2">
+                              <p className="leading-relaxed">
+                                <span className="font-bold">Why Pending Assignment:</span>{' '}
+                                {data.complaint.assignment_diagnostic.blocking_reason}
+                              </p>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <Link
+                                  href={`/admin/case/${data.complaint.id}`}
+                                  className="px-2.5 py-1 rounded-md bg-[#1D4E89] text-white font-semibold hover:bg-blue-900"
+                                >
+                                  Open Case File to Assign
+                                </Link>
+                                {(data.complaint.assignment_diagnostic.requires_email_verification ||
+                                  data.complaint.assignment_diagnostic.needs_officer) && (
+                                  <Link
+                                    href="/admin/emails"
+                                    className="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100"
+                                  >
+                                    Email & Officer Setup
+                                  </Link>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
                         <div className="pt-1 flex items-center gap-3 flex-wrap">
                           {stage.history.length > 0 && (
                             <button
@@ -520,6 +563,18 @@ export default function WorkProgressDrawer({
                               Update Stage
                             </button>
                           )}
+                          {!hasAssignedOfficer &&
+                            canUpdate &&
+                            isViewingActiveCycle &&
+                            !data.complaint.is_cancelled &&
+                            stage.stage_number >= 3 &&
+                            stage.stage_number <= 8 &&
+                            stage.status !== 'COMPLETED' &&
+                            stage.status !== 'NOT_REQUIRED' && (
+                              <span className="text-[10.5px] text-slate-400 italic">
+                                Assign officer in Stage 2 first
+                              </span>
+                            )}
                         </div>
 
                         {histOpen && stage.history.length > 0 && (

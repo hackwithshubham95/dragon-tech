@@ -140,8 +140,7 @@ export async function GET(req: NextRequest) {
       })),
       needsOfficerComplaints: flaggedComplaints.map((c) => {
         const canSendNow = Boolean(
-          (c.assigned_officer?.configured_email && c.assigned_officer?.verified_at) ||
-            (c.department?.officer_email && c.department?.verified_at)
+          c.assigned_officer?.configured_email?.trim() || c.department?.officer_email?.trim()
         );
         return {
           id: c.id,

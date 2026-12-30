@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, UserPlus } from 'lucide-react';
 import { apiSend } from '@/lib/ui-api';
 import { useMeta } from '@/context/MetaContext';
@@ -22,6 +22,10 @@ export default function AdminAccountForm({
   onCreated?: () => void;
 }) {
   const meta = useMeta();
+  useEffect(() => {
+    if (open) meta.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const [form, setForm] = useState({
     full_name: '',
     email: '',

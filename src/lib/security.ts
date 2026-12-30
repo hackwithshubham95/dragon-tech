@@ -75,7 +75,7 @@ export class SecurityGuard {
   static isProtectedComplaintText(rawText?: string | null): boolean {
     const text = String(rawText || '').toLowerCase();
     if (!text) return false;
-    return /\b(?:bribe|bribery|corruption|extortion|kickback|hafta|harassment|molest|eve\s*teas|women\s*safety|child\s*(?:abuse|labour|labor|safety|harass)|whistleblow|threat|violence|assault|domestic\s*abuse|confidential|exposed\s*(?:live\s*)?wire|live\s*wire|electrocution|sexual)\b|लाच|भ्रष्टाचार|रिश्वत|घूस|हप्ता|छेडछाड|छेड़छाड़|महिला\s*सुरक्षा|बाल\s*(?:कामगार|मजदूरी|सुरक्षा|शोषण)|धमकी|मारहाण|मारपीट|जिवंत\s*तार|उघडी\s*तार|गोपनीय/i.test(
+    return /\b(?:bribe|bribery|corruption|extortion|kickback|hafta|harassment|sexual\s*harass|molest|stalking|eve[\s-]*teas|women\s*safety|woman\s*safety|domestic\s*(?:violence|abuse)|missing\s*child|child\s*(?:abuse|labour|labor|safety|harass|traffick|exploit)|whistleblow|threat|violence|assault|acid\s*attack|confidential(?:\s+(?:medical|health|treatment))?|patient\s*privacy|medical\s*record|hiv|aids|sti|std|abortion|mental\s*health|psychiatric|exposed\s+(?:live\s+|electrical\s+|bare\s+)*wire|live\s+(?:electrical\s+)?wire|bare\s+wire|open\s+wire|open\s+transformer|high\s+voltage|electric(?:al)?\s+shock|electrocution|sexual)\b|लाच|भ्रष्टाचार|रिश्वत|घूस|हप्ता|छेडछाड|छेड़छाड़|महिला\s*सुरक्षा|घरगुती\s*हिंसा|घरेलू\s*हिंसा|बाल\s*(?:कामगार|मजदूरी|सुरक्षा|शोषण)|धमकी|मारहाण|मारपीट|जिवंत\s*तार|उघडी\s*तार|नंगी\s*तार|खुली\s*तार|चिंगारी|शॉकचा\s*धोका|गोपनीय(?:\s*(?:आरोग्य|चिकित्सा|माहिती))?|वैद्यकीय\s*गोपनीयता|रुग्णाची\s*गोपनीय|मरीज\s*की\s*गोपनीयता|मानसिक\s*आरोग्य/i.test(
       text
     );
   }
