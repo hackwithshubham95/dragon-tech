@@ -256,6 +256,7 @@ export class SecurityGuard {
       before_photo_caption: null,
       after_photo_url: null,
       after_photo_caption: null,
+      evidence_verification: null,
       estimated_cost: null,
       ai_summary: '[REDACTED]',
       policy_gate_reason: 'Restricted sensitive case — access limited to Supervisor, Senior Officer, or Admin.',

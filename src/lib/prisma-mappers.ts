@@ -260,6 +260,15 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     before_photo_caption: beforeEvidence?.caption || (!afterEvidence && latestEvidence?.caption) || null,
     after_photo_url: afterEvidence?.file_url || null,
     after_photo_caption: afterEvidence?.caption || null,
+    evidence_verification: (() => {
+      const rawJson = afterEvidence?.verification_json || beforeEvidence?.verification_json;
+      if (!rawJson) return null;
+      try {
+        return JSON.parse(rawJson);
+      } catch {
+        return null;
+      }
+    })(),
     is_public: !c.sensitive_flag,
     upvotes: (upvotesMap ? upvotesMap[c.id] : isPostgresProvider() ? 0 : readGovStore().upvotes[c.id]) || 0,
     estimated_cost: latestInspection?.estimated_cost ?? latestApproval?.estimated_cost ?? null,

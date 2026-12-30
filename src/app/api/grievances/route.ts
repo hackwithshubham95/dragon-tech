@@ -534,6 +534,7 @@ export async function POST(req: NextRequest) {
       await prisma.complaintEvidence.create({
         data: {
           complaint_id: created.id,
+          role: 'BEFORE',
           file_type: 'IMAGE',
           file_url: b.photo_url,
           caption: 'Citizen intake evidence',

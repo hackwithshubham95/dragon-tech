@@ -83,6 +83,34 @@ export interface Grievance {
   before_photo_caption?: string | null;
   after_photo_url?: string | null;
   after_photo_caption?: string | null;
+  evidence_verification?: {
+    verdict?: 'MATCHED' | 'SUSPICIOUS' | 'UNCERTAIN' | string;
+    requiresHumanReview?: boolean;
+    canProveRepairAlone?: boolean;
+    matched?: string[];
+    suspicious?: string[];
+    uncertain?: string[];
+    sha256?: string;
+    perceptualHash?: string;
+    distanceKm?: number | null;
+    beforeCapturedAt?: string | null;
+    afterCapturedAt?: string | null;
+    verifiedAt?: string;
+    summary?: string;
+    aiVision?: {
+      analyzed?: boolean;
+      provider?: string;
+      model?: string;
+      same_issue_type?: boolean | null;
+      same_location_likely?: boolean | null;
+      repair_visible?: boolean | null;
+      confidence?: number | null;
+      before_summary?: string;
+      after_summary?: string;
+      ai_verdict?: 'LIKELY_VERIFIED' | 'NEEDS_HUMAN_REVIEW' | 'MISMATCH_SUSPECTED' | 'UNAVAILABLE' | string;
+      reason?: string;
+    } | null;
+  } | null;
   is_public: boolean;
   upvotes: number;
   estimated_cost: number | null;
