@@ -22,6 +22,7 @@ import { useI18n } from '@/lib/i18n';
 import { Button, Card, ErrorNote, Spinner, Textarea, cx } from '@/components/ui';
 import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/components/cases';
 import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
+import WorkProgressDrawer from '@/components/WorkProgressDrawer';
 import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
 
@@ -39,6 +40,7 @@ export default function GrievanceDetailView({ id }: { id: string }) {
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [voted, setVoted] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -107,7 +109,13 @@ export default function GrievanceDetailView({ id }: { id: string }) {
     return (
       <CitizenShell>
         <Spinner label={t('loading')} />
-      </CitizenShell>
+        <WorkProgressDrawer
+        complaintId={g?.id || null}
+        open={progressOpen}
+        onClose={() => setProgressOpen(false)}
+        canUpdate={false}
+      />
+    </CitizenShell>
     );
   }
 
@@ -120,7 +128,7 @@ export default function GrievanceDetailView({ id }: { id: string }) {
             <Button variant="outline">{t('back')}</Button>
           </Link>
         </Card>
-      </CitizenShell>
+    </CitizenShell>
     );
   }
 
@@ -152,6 +160,15 @@ export default function GrievanceDetailView({ id }: { id: string }) {
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
                 {t('reopenedCountLabel')}: {g.reopen_count} {t('timesSuffix')}
               </span>
+            )}
+            {myCase && (
+              <button
+                type="button"
+                onClick={() => setProgressOpen(true)}
+                className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+              >
+                Work Progress
+              </button>
             )}
             <span className="text-[12px] text-muted ml-auto">{tCategory(g.category)}</span>
           </div>
@@ -294,6 +311,12 @@ export default function GrievanceDetailView({ id }: { id: string }) {
           </div>
         </div>
       </div>
+      <WorkProgressDrawer
+        complaintId={g?.id || null}
+        open={progressOpen}
+        onClose={() => setProgressOpen(false)}
+        canUpdate={false}
+      />
     </CitizenShell>
   );
 }

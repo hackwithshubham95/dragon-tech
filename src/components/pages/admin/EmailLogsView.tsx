@@ -79,11 +79,35 @@ interface NeedsOfficerRow {
 
 function VerificationPill({
   status,
+  accountError,
+  emailFailed,
   t,
 }: {
   status: 'NOT_CONFIGURED' | 'UNVERIFIED' | 'VERIFIED';
+  accountError?: string;
+  emailFailed?: string;
   t: (k: string) => string;
 }) {
+  if (accountError) {
+    return (
+      <span
+        title={accountError}
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-red-50 text-red-700 border border-red-200"
+      >
+        <AlertTriangle className="w-3 h-3" /> Account creation failed
+      </span>
+    );
+  }
+  if (emailFailed) {
+    return (
+      <span
+        title={emailFailed}
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-red-50 text-red-700 border border-red-200"
+      >
+        <AlertTriangle className="w-3 h-3" /> Email delivery failed
+      </span>
+    );
+  }
   if (status === 'VERIFIED') {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -94,7 +118,7 @@ function VerificationPill({
   if (status === 'UNVERIFIED') {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-        <Clock className="w-3 h-3" /> {t('statusUnverified')}
+        <Clock className="w-3 h-3" /> Pending verification
       </span>
     );
   }
@@ -122,6 +146,8 @@ export default function EmailLogsView() {
   const [officers, setOfficers] = useState<OfficerContactRow[]>([]);
   const [flaggedComplaints, setFlaggedComplaints] = useState<NeedsOfficerRow[]>([]);
   const [deptEdits, setDeptEdits] = useState<Record<string, { officer_name: string; officer_email: string }>>({});
+  const [deptAccountErrors, setDeptAccountErrors] = useState<Record<string, string>>({});
+  const [deptEmailErrors, setDeptEmailErrors] = useState<Record<string, string>>({});
   const [officerEdits, setOfficerEdits] = useState<Record<string, string>>({});
 
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -195,6 +221,16 @@ export default function EmailLogsView() {
     setSavingId(deptId);
     setErr('');
     setNotice('');
+    setDeptAccountErrors((prev) => {
+      const next = { ...prev };
+      delete next[deptId];
+      return next;
+    });
+    setDeptEmailErrors((prev) => {
+      const next = { ...prev };
+      delete next[deptId];
+      return next;
+    });
     try {
       const res = await fetch('/api/admin/officer-contacts', {
         method: 'PUT',
@@ -207,15 +243,89 @@ export default function EmailLogsView() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save department contact');
-      setNotice(
-        data.emailResult
-          ? `Saved ${data.department?.code}. Verification email: ${data.emailResult.status} (${data.emailResult.provider}).`
-          : `Saved ${data.department?.code} contact.`
-      );
+      if (!res.ok) {
+        if (data.accountCreationFailed || res.status === 409) {
+          setDeptAccountErrors((prev) => ({
+            ...prev,
+            [deptId]: data.error || 'Account creation failed',
+          }));
+        }
+        throw new Error(data.error || 'Failed to save department contact');
+      }
+
+      if (data.emailResult?.status === 'FAILED') {
+        setDeptEmailErrors((prev) => ({
+          ...prev,
+          [deptId]: data.emailResult?.error || 'Email delivery failed',
+        }));
+        setNotice(
+          `Department assignment saved for ${data.department?.code}, but verification email delivery failed (${data.emailResult?.error || 'SMTP error'}). Use Resend Link after checking SMTP.`
+        );
+      } else if (data.account_action === 'CREATED') {
+        setNotice(
+          'Officer account created successfully. Department assignment saved and verification email sent.'
+        );
+      } else if (data.account_action === 'LINKED') {
+        setNotice(
+          data.emailResult
+            ? 'Existing staff account linked to department. Assignment saved and verification email sent.'
+            : 'Existing staff account linked to department and assignment saved.'
+        );
+      } else {
+        setNotice(
+          data.emailResult
+            ? `Saved ${data.department?.code}. Verification email: ${data.emailResult.status} (${data.emailResult.provider}).`
+            : `Saved ${data.department?.code} contact.`
+        );
+      }
       await load();
     } catch (e: any) {
       setErr(e?.message || 'Save failed');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleClearDepartment = async (deptId: string, deptCode: string) => {
+    const dept = departments.find((d) => d.id === deptId);
+    const hasSaved = Boolean(dept?.officer_email || dept?.officer_name);
+    if (
+      hasSaved &&
+      typeof window !== 'undefined' &&
+      !window.confirm(`Clear the assigned officer for ${deptCode}?`)
+    ) {
+      return;
+    }
+    setSavingId(deptId);
+    setErr('');
+    setNotice('');
+    setDeptAccountErrors((prev) => {
+      const next = { ...prev };
+      delete next[deptId];
+      return next;
+    });
+    setDeptEmailErrors((prev) => {
+      const next = { ...prev };
+      delete next[deptId];
+      return next;
+    });
+    try {
+      const res = await fetch('/api/admin/officer-contacts', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'department',
+          departmentId: deptId,
+          officerName: '',
+          officerEmail: '',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to clear department officer');
+      setNotice(`Cleared primary officer assignment for ${deptCode}.`);
+      await load();
+    } catch (e: any) {
+      setErr(e?.message || 'Clear failed');
     } finally {
       setSavingId(null);
     }
@@ -412,39 +522,61 @@ export default function EmailLogsView() {
         {err && <GError message={err} onRetry={load} />}
 
         {/* FEATURE 2: Department & Officer Contact Settings */}
-        <Panel className="p-4 mb-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <Panel className="p-5 mb-5 border-slate-200 bg-white">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
             <div>
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <UserCog className="w-4 h-4 text-orange-600" /> {t('officerSettingsTitle')}
+                <UserCog className="w-4 h-4 text-[#1D4E89]" /> {t('officerSettingsTitle')}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">{t('officerSettingsSub')}</p>
             </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+              <span className="px-2.5 py-1 rounded-full bg-blue-50 text-[#1D4E89] border border-blue-200">
+                {departments.length} Departments
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                {departments.filter((d) => d.verification_status === 'VERIFIED').length} Verified
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                {departments.filter((d) => d.verification_status === 'UNVERIFIED').length} Unverified
+              </span>
+            </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs min-w-[780px]">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-slate-500">
+          {/* Desktop Table View */}
+          <div className="hidden lg:block overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-blue-50/70 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-[#1D4E89]">
                 <tr>
-                  <th className="px-3 py-2">Department</th>
-                  <th className="px-3 py-2">Officer Name</th>
-                  <th className="px-3 py-2">Configured Officer Email</th>
-                  <th className="px-3 py-2">State</th>
-                  <th className="px-3 py-2 text-right">Actions</th>
+                  <th className="px-3.5 py-2.5">Department</th>
+                  <th className="px-3.5 py-2.5">Primary Officer Name</th>
+                  <th className="px-3.5 py-2.5">Official Email Address</th>
+                  <th className="px-3.5 py-2.5">Verification</th>
+                  <th className="px-3.5 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 bg-white">
                 {departments.map((d) => {
                   const draft = deptEdits[d.id] || { officer_name: '', officer_email: '' };
+                  const isDirty =
+                    draft.officer_name.trim() !== (d.officer_name || '').trim() ||
+                    draft.officer_email.trim().toLowerCase() !== (d.officer_email || '').trim().toLowerCase();
                   return (
-                    <tr key={d.id}>
-                      <td className="px-3 py-2 font-semibold text-slate-900">
-                        <span className="font-mono text-[11px] bg-slate-100 px-1.5 py-0.5 rounded mr-1.5">
-                          {d.code}
-                        </span>
-                        {d.name}
+                    <tr key={d.id} className="hover:bg-blue-50/20 transition-colors">
+                      <td className="px-3.5 py-3 align-top">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[10.5px] font-bold bg-blue-50 text-[#1D4E89] border border-blue-200 px-2 py-0.5 rounded">
+                            {d.code}
+                          </span>
+                          <span className="font-semibold text-slate-900">{d.name}</span>
+                        </div>
+                        {d.officer_email && (
+                          <p className="text-[10.5px] text-slate-500 mt-1">
+                            Current: <span className="font-medium text-slate-700">{d.officer_name || 'Duty Officer'}</span>
+                          </p>
+                        )}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3.5 py-3 align-top w-48">
                         <input
                           type="text"
                           value={draft.officer_name}
@@ -454,11 +586,11 @@ export default function EmailLogsView() {
                               [d.id]: { ...draft, officer_name: e.target.value },
                             }))
                           }
-                          placeholder="Duty officer name"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
+                          placeholder="Primary officer name"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-[#1D4E89]"
                         />
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3.5 py-3 align-top">
                         <input
                           type="email"
                           value={draft.officer_email}
@@ -468,9 +600,15 @@ export default function EmailLogsView() {
                               [d.id]: { ...draft, officer_email: e.target.value },
                             }))
                           }
-                          placeholder="verified-officer@example.com"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono"
+                          placeholder="officer@municipality.gov.in"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-[#1D4E89]"
                         />
+                        {d.officer_email.trim() !== '' && d.has_staff_account === true && (
+                          <p className="text-[10.5px] text-emerald-700 mt-1 flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Staff login account linked</span>
+                          </p>
+                        )}
                         {d.officer_email.trim() !== '' && d.has_staff_account === false && (
                           <p className="text-[10.5px] text-amber-700 mt-1 flex items-start gap-1">
                             <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
@@ -478,32 +616,170 @@ export default function EmailLogsView() {
                           </p>
                         )}
                       </td>
-                      <td className="px-3 py-2">
-                        <VerificationPill status={d.verification_status} t={t} />
+                      <td className="px-3.5 py-3 align-top whitespace-nowrap">
+                        <VerificationPill
+                          status={d.verification_status}
+                          accountError={deptAccountErrors[d.id]}
+                          emailFailed={deptEmailErrors[d.id]}
+                          t={t}
+                        />
+                        {deptAccountErrors[d.id] && (
+                          <p className="text-[10px] text-red-700 mt-1 max-w-[180px] whitespace-normal">
+                            {deptAccountErrors[d.id]}
+                          </p>
+                        )}
+                        {deptEmailErrors[d.id] && (
+                          <p className="text-[10px] text-red-700 mt-1 max-w-[180px] whitespace-normal">
+                            {deptEmailErrors[d.id]}
+                          </p>
+                        )}
+                        {d.verified_at && (
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            Verified {new Date(d.verified_at).toLocaleDateString()}
+                          </p>
+                        )}
+                        {isDirty && (
+                          <p className="text-[10px] text-[#1D4E89] font-semibold mt-1">
+                            Unsaved changes
+                          </p>
+                        )}
                       </td>
-                      <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
-                        <GButton
-                          variant="outline"
-                          disabled={savingId === d.id}
-                          onClick={() => handleSaveDepartment(d.id)}
-                        >
-                          {savingId === d.id ? '...' : t('saveAndVerifyLabel')}
-                        </GButton>
-                        {d.verification_status === 'UNVERIFIED' && (
+                      <td className="px-3.5 py-3 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <GButton
+                            variant="primary"
+                            disabled={savingId === d.id}
+                            onClick={() => handleSaveDepartment(d.id)}
+                          >
+                            {savingId === d.id ? '...' : t('saveAndVerifyLabel')}
+                          </GButton>
                           <GButton
                             variant="outline"
-                            disabled={savingId === d.id}
+                            disabled={savingId === d.id || !d.officer_email?.trim()}
                             onClick={() => handleResendVerify('department', d.id)}
                           >
                             {t('resendVerifyLabel')}
                           </GButton>
-                        )}
+                          <GButton
+                            variant="outline"
+                            disabled={
+                              savingId === d.id ||
+                              (!d.officer_email &&
+                                !d.officer_name &&
+                                !draft.officer_email &&
+                                !draft.officer_name)
+                            }
+                            onClick={() => handleClearDepartment(d.id, d.code)}
+                          >
+                            Clear
+                          </GButton>
+                        </div>
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Mobile & Tablet Card View */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 lg:hidden">
+            {departments.map((d) => {
+              const draft = deptEdits[d.id] || { officer_name: '', officer_email: '' };
+              return (
+                <div
+                  key={d.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="font-mono text-[10px] font-bold bg-blue-50 text-[#1D4E89] border border-blue-200 px-1.5 py-0.5 rounded">
+                        {d.code}
+                      </span>
+                      <p className="text-xs font-bold text-slate-900 mt-1">{d.name}</p>
+                    </div>
+                    <VerificationPill
+                      status={d.verification_status}
+                      accountError={deptAccountErrors[d.id]}
+                      emailFailed={deptEmailErrors[d.id]}
+                      t={t}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
+                      Primary Officer Name
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.officer_name}
+                      onChange={(e) =>
+                        setDeptEdits((prev) => ({
+                          ...prev,
+                          [d.id]: { ...draft, officer_name: e.target.value },
+                        }))
+                      }
+                      placeholder="Primary officer name"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
+                      Official Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={draft.officer_email}
+                      onChange={(e) =>
+                        setDeptEdits((prev) => ({
+                          ...prev,
+                          [d.id]: { ...draft, officer_email: e.target.value },
+                        }))
+                      }
+                      placeholder="officer@municipality.gov.in"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                    {d.officer_email.trim() !== '' && d.has_staff_account === false && (
+                      <p className="text-[10.5px] text-amber-700 mt-1 flex items-start gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                        <span>{t('officerNeedsStaffLoginNote')}</span>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <GButton
+                      variant="primary"
+                      disabled={savingId === d.id}
+                      onClick={() => handleSaveDepartment(d.id)}
+                    >
+                      {savingId === d.id ? '...' : t('saveAndVerifyLabel')}
+                    </GButton>
+                    <GButton
+                      variant="outline"
+                      disabled={savingId === d.id || !d.officer_email?.trim()}
+                      onClick={() => handleResendVerify('department', d.id)}
+                    >
+                      {t('resendVerifyLabel')}
+                    </GButton>
+                    <GButton
+                      variant="outline"
+                      disabled={
+                        savingId === d.id ||
+                        (!d.officer_email &&
+                          !d.officer_name &&
+                          !draft.officer_email &&
+                          !draft.officer_name)
+                      }
+                      onClick={() => handleClearDepartment(d.id, d.code)}
+                    >
+                      Clear
+                    </GButton>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {officers.length > 0 && (

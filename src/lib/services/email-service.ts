@@ -1226,6 +1226,43 @@ export class EmailService {
     return candidates.find((row) => row.recipient_email.trim().toLowerCase() === target) || null;
   }
 
+  private static extractOfficerEmailContext(c: {
+    category: string;
+    description: string | null;
+    original_text: string;
+    location: string | null;
+    ai_extracted_json: string | null;
+    created_at: Date;
+    citizen?: { name: string | null } | null;
+    zone?: { name: string | null; zone_code: string | null } | null;
+  }) {
+    let parsedTitle = '';
+    if (c.ai_extracted_json) {
+      try {
+        const parsed = JSON.parse(c.ai_extracted_json);
+        if (parsed && typeof parsed.title === 'string' && parsed.title.trim()) {
+          parsedTitle = parsed.title.trim();
+        }
+      } catch {}
+    }
+    const rawDesc = (c.description || c.original_text || '').trim();
+    const complaintTitle =
+      parsedTitle || (rawDesc.length > 0 ? rawDesc.slice(0, 80) : c.category);
+    const wardLabel =
+      c.zone?.zone_code && c.zone?.name
+        ? `${c.zone.zone_code} - ${c.zone.name}`
+        : c.zone?.name || c.zone?.zone_code || '';
+    const locationText = [wardLabel, (c.location || '').trim()]
+      .filter(Boolean)
+      .join(', ');
+    return {
+      citizenName: c.citizen?.name || null,
+      complaintTitle,
+      locationText: locationText || null,
+      submittedAt: c.created_at,
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // FEATURE 1B: New Complaint Notification -> Verified Department Officer only (no CC)
   // ---------------------------------------------------------------------------
@@ -1236,6 +1273,8 @@ export class EmailService {
         where: { id: complaintId },
         include: {
           department: true,
+          citizen: { select: { name: true } },
+          zone: { select: { name: true, zone_code: true } },
           assigned_officer: { include: { user: { select: { name: true } } } },
         },
       });
@@ -1281,9 +1320,14 @@ export class EmailService {
       }
 
       const restricted = await this.isComplaintRestricted(c);
+      const emailCtx = this.extractOfficerEmailContext(c);
       const tpl = renderNewComplaintOfficerEmail({
         recipientName: officerDisplayName,
         departmentName: c.department?.name || null,
+        citizenName: restricted ? null : emailCtx.citizenName,
+        complaintTitle: restricted ? null : emailCtx.complaintTitle,
+        locationText: restricted ? null : emailCtx.locationText,
+        submittedAt: emailCtx.submittedAt,
         complaintToken: c.complaint_id,
         category: c.category,
         description: c.description || c.original_text,
@@ -1695,9 +1739,10 @@ export class EmailService {
     recipientEmail: string;
     rawToken: string;
     tokenHashPrefix: string;
+    needsPasswordSetup?: boolean;
   }): Promise<EmailSendResult> {
     const providerStatus = getEmailProviderStatus();
-    const verifyUrl = `${getAppBaseUrl()}/api/officer-contacts/verify?token=${encodeURIComponent(
+    const verifyUrl = `${getAppBaseUrl()}/officer/activate?token=${encodeURIComponent(
       params.rawToken
     )}&type=${encodeURIComponent(params.targetType)}&id=${encodeURIComponent(params.targetId)}`;
 
@@ -1706,6 +1751,7 @@ export class EmailService {
       recipientName: params.recipientName,
       verifyUrl,
       expiresHours: 24,
+      needsPasswordSetup: params.needsPasswordSetup,
       simulated: providerStatus.mode !== 'real',
     });
 
@@ -1742,6 +1788,8 @@ export class EmailService {
         where: { id: params.complaintId },
         include: {
           department: true,
+          citizen: { select: { name: true } },
+          zone: { select: { name: true, zone_code: true } },
           assigned_officer: { include: { user: { select: { name: true } } } },
         },
       });
@@ -1804,11 +1852,16 @@ export class EmailService {
 
       // Verified officer email exists -> send assignment email & clear Needs officer flag
       const restricted = await this.isComplaintRestricted(c);
+      const emailCtx = this.extractOfficerEmailContext(c);
       const tpl = renderAssignmentEmail({
         eventType: params.mode,
         recipientName: officerDisplayName,
         departmentName: targetDept?.name || null,
         assignedOfficerName: targetOfficer?.user?.name || null,
+        citizenName: restricted ? null : emailCtx.citizenName,
+        complaintTitle: restricted ? null : emailCtx.complaintTitle,
+        locationText: restricted ? null : emailCtx.locationText,
+        submittedAt: emailCtx.submittedAt,
         complaintToken: c.complaint_id,
         category: c.category,
         description: c.description || c.original_text,

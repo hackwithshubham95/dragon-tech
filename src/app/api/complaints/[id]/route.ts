@@ -88,6 +88,17 @@ export async function GET(
 
     // Citizen Data Isolation & Sensitive Case Protection (verified via signed server session)
     const sessionUser = getAuthenticatedUser(req);
+    if (
+      sessionUser &&
+      (sessionUser.role === 'FIELD_OFFICER' || sessionUser.role === 'DEPARTMENT_SUPERVISOR') &&
+      sessionUser.department_id &&
+      complaint.department_id !== sessionUser.department_id
+    ) {
+      return NextResponse.json(
+        { error: 'Forbidden: You can only access grievances assigned to your department.' },
+        { status: 403 }
+      );
+    }
     const userRole = sessionUser?.role || null;
     const userId = sessionUser?.id || null;
 

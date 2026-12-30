@@ -54,7 +54,7 @@ export const UI_CATEGORY_MAP: Record<string, UiCategoryMapping> = {
   property_tax: { deptCode: 'SWM', masterCategoryId: 'C013', label: 'Property Tax & Certificates' },
   health: { deptCode: 'SAN', masterCategoryId: 'C011', label: 'Public Health & Sanitation' },
   garden: { deptCode: 'PWD', masterCategoryId: 'C016', label: 'Public Parks & Gardens' },
-  other: { deptCode: 'SWM', label: 'General Municipal Grievance' },
+  other: { deptCode: 'GENERAL', label: 'General Municipal Grievance' },
 };
 
 export function resolveMasterDeptCodeStrict(
@@ -93,7 +93,7 @@ export function mapMasterDeptToCode(
   masterDeptName?: string | null,
   categoryId?: string | null
 ): MunicipalDeptCode {
-  return resolveMasterDeptCodeStrict(masterDeptId, masterDeptName, categoryId) ?? 'SWM';
+  return resolveMasterDeptCodeStrict(masterDeptId, masterDeptName, categoryId) ?? 'GENERAL';
 }
 
 const KNOWN_PLACEHOLDER_CITIZEN_IDS = new Set(['citizen-demo-1', 'demo-citizen-id']);

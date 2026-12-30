@@ -6,6 +6,9 @@ import { isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth
 import { SecurityGuard } from '@/lib/security';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
+import { getSimulatedClock } from '@/lib/services/escalation-service';
+import { parseEscalationHours } from '@/lib/services/live-policy-engine';
 
 /** SLA extension assumed for reopened cases: 48 hours expedited re-remediation window from reopen timestamp. */
 const REOPENED_CASE_SLA_HOURS = 48;
@@ -298,6 +301,26 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      if (isDispute) {
+        await WorkProgressService.startNewCycleOnReopen(tx, {
+          complaintId: complaint.id,
+          actorId: auth.user.id,
+          actorName: auth.user.name || 'Citizen',
+          actorRole: auth.user.role,
+          reason: reasonText,
+        });
+      } else {
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 8,
+          toStatus: 'COMPLETED',
+          actorId: auth.user.id,
+          actorName: auth.user.name || 'Citizen',
+          actorRole: auth.user.role,
+          remark: `Citizen confirmed closure (rating: ${Number(b.rating) || 5}/5)`,
+        });
+      }
+
       return { updated, finalHistoryId };
     });
     const updatedComplaint = txResult.updated;
@@ -308,6 +331,61 @@ export async function POST(req: NextRequest) {
       toStatus: finalStatus,
       historyId: txResult.finalHistoryId,
     }).catch(() => {});
+
+    // Extension 07: Automatically link citizen disputes into the idempotent Escalation Ladder
+    if (isDispute) {
+      try {
+        const clock = await getSimulatedClock();
+        const masterRow = complaint.category_master_id
+          ? await prisma.grievanceCategoryMaster.findUnique({
+              where: { category_id: complaint.category_master_id },
+              select: { escalation_hours: true },
+            })
+          : null;
+        const escWin = parseEscalationHours(masterRow?.escalation_hours);
+        const fromLevel = complaint.escalation_level || 0;
+        const toLevel = Math.min(3, fromLevel + 1);
+        const hoursUsed = toLevel === 1 ? escWin.supervisorHours : toLevel === 2 ? escWin.seniorHours : 0;
+        const ownerRole = toLevel === 1 ? 'DEPARTMENT_SUPERVISOR' : toLevel === 2 ? 'SENIOR_OFFICER' : 'ADMIN';
+        const ownerName =
+          toLevel === 1
+            ? 'Er. Anand Gaikwad (Supervisor)'
+            : toLevel === 2
+              ? 'Dr. Pravin Salunkhe (Senior Officer)'
+              : 'Human Intervention Queue (Executive)';
+        const newDeadline = hoursUsed > 0 ? new Date(clock.effectiveNow.getTime() + hoursUsed * 3600_000) : null;
+        const triggerKey = `DISPUTE:${complaint.id}:R${updatedComplaint.reopen_count}`;
+        const existingEsc = await prisma.complaintEscalationEvent.findUnique({ where: { trigger_key: triggerKey } });
+        if (!existingEsc) {
+          await prisma.complaintEscalationEvent.create({
+            data: {
+              complaint_id: complaint.id,
+              trigger_key: triggerKey,
+              trigger_type: 'DISPUTE',
+              from_level: fromLevel,
+              to_level: toLevel,
+              new_owner_role: ownerRole,
+              new_owner_name: ownerName,
+              previous_deadline: complaint.escalation_deadline || complaint.sla_deadline,
+              new_deadline: newDeadline,
+              escalation_hours_used: hoursUsed || null,
+              reason: reasonText || 'Citizen disputed resolution — reopened under same complaint ID.',
+              simulated_now: clock.effectiveNow,
+            },
+          });
+          await prisma.complaint.update({
+            where: { id: complaint.id },
+            data: {
+              escalation_level: toLevel,
+              escalation_deadline: newDeadline,
+              human_intervention_required: toLevel >= 3,
+            },
+          });
+        }
+      } catch (escErr) {
+        console.warn('[EXT07] Dispute escalation sync warning:', escErr);
+      }
+    }
 
     const entry = await createCitizenFeedback({
       grievance_id: String(b.grievance_id || complaint.id),

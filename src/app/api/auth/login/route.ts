@@ -137,6 +137,16 @@ export async function POST(req: NextRequest) {
       }
 
       if (authMode === 'PASSWORD_SESSION') {
+        if (!user.password_hash) {
+          return NextResponse.json(
+            {
+              error:
+                'Account is pending activation. Please open the activation link sent to your email to set your password.',
+            },
+            { status: 401 }
+          );
+        }
+
         const isKnownDemoPassAttempt = ['demo123', 'demo1234', 'admin123'].includes(rawPassword.trim());
         const isSeededDemoAccount = DEMO_ACCOUNTS.some(
           (a) => a.email.toLowerCase() === String(user.email || '').toLowerCase()

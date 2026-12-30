@@ -166,6 +166,126 @@ export async function GET(req: NextRequest) {
   }
 }
 
+const STAFF_OFFICER_ROLES = new Set(['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR']);
+
+function buildUniqueEmployeeIds(deptCode: string) {
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return {
+    employeeId: `EMP-${deptCode}-${rand}`,
+    badgeNo: `${deptCode}-${rand.slice(0, 4)}`,
+  };
+}
+
+async function ensureStaffOfficerAccount(params: {
+  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+  email: string;
+  officerName: string;
+  departmentId: string;
+  departmentCode: string;
+  adminUserId: string;
+}): Promise<
+  | { ok: true; userId: string; action: 'CREATED' | 'LINKED'; needsPasswordSetup: boolean }
+  | { ok: false; status: number; error: string }
+> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const existingUser = await params.tx.user.findFirst({
+    where: {
+      OR: [{ email: normalizedEmail }, { email: params.email.trim() }],
+    },
+    include: { officer: true },
+  });
+
+  if (existingUser) {
+    if (!STAFF_OFFICER_ROLES.has(existingUser.role)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `An account with email ${normalizedEmail} already exists with role "${existingUser.role}" and cannot be converted into a department officer account.`,
+      };
+    }
+
+    await params.tx.user.update({
+      where: { id: existingUser.id },
+      data: {
+        name: params.officerName || existingUser.name,
+        department_id: params.departmentId,
+      },
+    });
+
+    if (existingUser.officer) {
+      await params.tx.officer.update({
+        where: { id: existingUser.officer.id },
+        data: {
+          department_id: params.departmentId,
+          configured_email: normalizedEmail,
+          updated_by: params.adminUserId,
+        },
+      });
+    } else {
+      const { employeeId, badgeNo } = buildUniqueEmployeeIds(params.departmentCode);
+      await params.tx.officer.create({
+        data: {
+          user_id: existingUser.id,
+          department_id: params.departmentId,
+          designation: `${params.departmentCode} Department Officer`,
+          employee_id: employeeId,
+          phone: existingUser.phone || '',
+          badge_no: badgeNo,
+          configured_email: normalizedEmail,
+          updated_by: params.adminUserId,
+        },
+      });
+    }
+
+    return {
+      ok: true,
+      userId: existingUser.id,
+      action: 'LINKED',
+      needsPasswordSetup: !existingUser.password_hash,
+    };
+  }
+
+  const createdUser = await params.tx.user.create({
+    data: {
+      name: params.officerName || normalizedEmail.split('@')[0] || 'Department Officer',
+      email: normalizedEmail,
+      role: 'FIELD_OFFICER',
+      department_id: params.departmentId,
+      password_hash: null, // Pending activation until officer sets password
+    },
+  });
+
+  const roleRow = await params.tx.role.findUnique({ where: { name: 'FIELD_OFFICER' } });
+  if (roleRow) {
+    await params.tx.userRole.upsert({
+      where: { user_id_role_id: { user_id: createdUser.id, role_id: roleRow.id } },
+      create: { user_id: createdUser.id, role_id: roleRow.id },
+      update: {},
+    });
+  }
+
+  const { employeeId, badgeNo } = buildUniqueEmployeeIds(params.departmentCode);
+  await params.tx.officer.create({
+    data: {
+      user_id: createdUser.id,
+      department_id: params.departmentId,
+      designation: `${params.departmentCode} Department Officer`,
+      employee_id: employeeId,
+      phone: '',
+      badge_no: badgeNo,
+      configured_email: normalizedEmail,
+      updated_by: params.adminUserId,
+    },
+  });
+
+  return {
+    ok: true,
+    userId: createdUser.id,
+    action: 'CREATED',
+    needsPasswordSetup: true,
+  };
+}
+
 async function handleSaveContact(req: NextRequest) {
   const auth = requireAuth(req);
   if ('response' in auth) return auth.response;
@@ -201,6 +321,11 @@ async function handleSaveContact(req: NextRequest) {
       const tokenHash = sha256Hex(rawToken);
       const expiresAt = new Date(Date.now() + 24 * 3600 * 1000);
 
+      const linkedUser = await prisma.user.findFirst({
+        where: { email: dept.officer_email.trim().toLowerCase() },
+        select: { password_hash: true },
+      });
+
       await prisma.department.update({
         where: { id: dept.id },
         data: {
@@ -230,12 +355,15 @@ async function handleSaveContact(req: NextRequest) {
         recipientEmail: dept.officer_email,
         rawToken,
         tokenHashPrefix: tokenHash.slice(0, 12),
-      }).catch(() => null);
+        needsPasswordSetup: !linkedUser?.password_hash,
+      }).catch((e) => ({ status: 'FAILED', provider: 'smtp', error: e?.message || 'Send failed' }));
 
       return NextResponse.json({
         success: true,
         verification_status: 'UNVERIFIED',
-        emailResult: emailRes ? { status: emailRes.status, provider: emailRes.provider } : null,
+        emailResult: emailRes
+          ? { status: emailRes.status, provider: emailRes.provider, error: (emailRes as any).error }
+          : null,
       });
     }
 
@@ -247,11 +375,14 @@ async function handleSaveContact(req: NextRequest) {
     }
 
     const emailChanged = rawEmail !== (dept.officer_email || '').trim().toLowerCase();
-    let rawToken: string | null = null;
-    let tokenHash: string | null = null;
-    let expiresAt: Date | null = null;
+    let rawToken = null as string | null;
+    let tokenHash = null as string | null;
+    let expiresAt = null as Date | null;
+    let accountAction: 'CREATED' | 'LINKED' | 'UPDATED' | 'CLEARED' = 'UPDATED';
+    let needsPasswordSetup = false;
 
     if (!rawEmail) {
+      accountAction = 'CLEARED';
       await prisma.department.update({
         where: { id: dept.id },
         data: {
@@ -263,29 +394,63 @@ async function handleSaveContact(req: NextRequest) {
           updated_by: auth.user.id,
         },
       });
-    } else if (emailChanged || !dept.verified_at) {
-      rawToken = crypto.randomBytes(32).toString('hex');
-      tokenHash = sha256Hex(rawToken);
-      expiresAt = new Date(Date.now() + 24 * 3600 * 1000);
-      await prisma.department.update({
-        where: { id: dept.id },
-        data: {
-          officer_name: officerName || null,
-          officer_email: rawEmail,
-          verified_at: emailChanged ? null : dept.verified_at,
-          verification_token_hash: emailChanged ? tokenHash : dept.verification_token_hash || tokenHash,
-          token_expires_at: emailChanged ? expiresAt : dept.token_expires_at || expiresAt,
-          updated_by: auth.user.id,
-        },
-      });
     } else {
-      await prisma.department.update({
-        where: { id: dept.id },
-        data: {
-          officer_name: officerName || null,
-          updated_by: auth.user.id,
-        },
+      const accountResult = await prisma.$transaction(async (tx) => {
+        const staffRes = await ensureStaffOfficerAccount({
+          tx,
+          email: rawEmail,
+          officerName,
+          departmentId: dept.id,
+          departmentCode: dept.code,
+          adminUserId: auth.user.id,
+        });
+        if (!staffRes.ok) {
+          return staffRes;
+        }
+
+        if (emailChanged || !dept.verified_at || staffRes.needsPasswordSetup) {
+          rawToken = crypto.randomBytes(32).toString('hex');
+          tokenHash = sha256Hex(rawToken);
+          expiresAt = new Date(Date.now() + 24 * 3600 * 1000);
+          await tx.department.update({
+            where: { id: dept.id },
+            data: {
+              officer_name: officerName || null,
+              officer_email: rawEmail,
+              verified_at: emailChanged || staffRes.needsPasswordSetup ? null : dept.verified_at,
+              verification_token_hash:
+                emailChanged || staffRes.needsPasswordSetup
+                  ? tokenHash
+                  : dept.verification_token_hash || tokenHash,
+              token_expires_at:
+                emailChanged || staffRes.needsPasswordSetup
+                  ? expiresAt
+                  : dept.token_expires_at || expiresAt,
+              updated_by: auth.user.id,
+            },
+          });
+        } else {
+          await tx.department.update({
+            where: { id: dept.id },
+            data: {
+              officer_name: officerName || null,
+              updated_by: auth.user.id,
+            },
+          });
+        }
+
+        return staffRes;
       });
+
+      if (!accountResult.ok) {
+        return NextResponse.json(
+          { error: accountResult.error, accountCreationFailed: true },
+          { status: accountResult.status }
+        );
+      }
+
+      accountAction = accountResult.action;
+      needsPasswordSetup = accountResult.needsPasswordSetup;
     }
 
     await prisma.auditLog.create({
@@ -303,13 +468,14 @@ async function handleSaveContact(req: NextRequest) {
         new_values: JSON.stringify({
           officer_name: officerName || null,
           officer_email: rawEmail || null,
-          verified: Boolean(!emailChanged && rawEmail && dept.verified_at),
+          account_action: accountAction,
+          verified: Boolean(!emailChanged && !needsPasswordSetup && rawEmail && dept.verified_at),
         }),
       },
     });
 
     let emailRes: any = null;
-    if (rawEmail && rawToken && tokenHash && (emailChanged || !dept.verified_at)) {
+    if (rawEmail && rawToken && tokenHash && (emailChanged || !dept.verified_at || needsPasswordSetup)) {
       emailRes = await EmailService.sendOfficerVerificationEmail({
         targetType: 'department',
         targetId: dept.id,
@@ -318,22 +484,28 @@ async function handleSaveContact(req: NextRequest) {
         recipientEmail: rawEmail,
         rawToken,
         tokenHashPrefix: tokenHash.slice(0, 12),
-      }).catch(() => null);
+        needsPasswordSetup,
+      }).catch((e) => ({ status: 'FAILED', provider: 'smtp', error: e?.message || 'Send failed' }));
     }
 
     const updated = await prisma.department.findUnique({ where: { id: dept.id } });
     return NextResponse.json({
       success: true,
+      account_action: accountAction,
+      needs_password_setup: needsPasswordSetup,
       department: {
         id: updated!.id,
         code: updated!.code,
         name: updated!.name,
         officer_name: updated!.officer_name || '',
         officer_email: updated!.officer_email || '',
+        has_staff_account: Boolean(rawEmail),
         verified_at: updated!.verified_at ? updated!.verified_at.toISOString() : null,
         verification_status: computeVerificationState(updated!.officer_email, updated!.verified_at),
       },
-      emailResult: emailRes ? { status: emailRes.status, provider: emailRes.provider } : null,
+      emailResult: emailRes
+        ? { status: emailRes.status, provider: emailRes.provider, error: emailRes.error || null }
+        : null,
     });
   }
 

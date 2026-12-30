@@ -337,7 +337,7 @@ export interface AiIntakeResult {
   sentiment_source?: 'LIVE_AI_MODEL' | 'DETERMINISTIC_LEXICON';
   public_safety_flag?: boolean;
   legal_or_enforcement_flag?: boolean;
-  suggested_department_code: 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE';
+  suggested_department_code: 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE' | 'GENERAL';
   clarification_questions?: string[];
   provider_mode: 'GEMINI_LIVE' | 'MOCK_FALLBACK';
   provider_name?: 'gemini' | 'mistral' | 'openrouter' | 'groq' | 'grok' | 'mock';
@@ -514,6 +514,7 @@ const VALID_DEPT_CODES: ReadonlySet<AiIntakeResult['suggested_department_code']>
   'WTR',
   'PWD',
   'ELE',
+  'GENERAL',
 ]);
 
 function normalizeDeptCode(rawCode: unknown): AiIntakeResult['suggested_department_code'] {
@@ -525,7 +526,8 @@ function normalizeDeptCode(rawCode: unknown): AiIntakeResult['suggested_departme
   if (cleaned === 'RDS' || cleaned === 'INF') return 'PWD';
   if (cleaned === 'WAT' || cleaned === 'DRINKING') return 'WTR';
   if (cleaned === 'PWR' || cleaned === 'ELC') return 'ELE';
-  return 'SWM';
+  if (cleaned === 'GEN' || cleaned === 'OTHER' || cleaned === 'MISC') return 'GENERAL';
+  return 'GENERAL';
 }
 
 /**

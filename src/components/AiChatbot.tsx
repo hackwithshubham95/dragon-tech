@@ -57,6 +57,7 @@ interface StructuredDraft {
   sensitive: boolean;
   identity_hidden: boolean;
   auto_resolution_permitted: boolean;
+  allow_submit?: boolean;
   missing_details: string[];
   raw_text: string;
   language: string;
@@ -428,6 +429,14 @@ const CHAT_COPY: Record<Lang, ChatLocaleCopy> = {
     humanReviewWarningLabel: 'AI फ़ॉलबैक सक्रिय — मानव समीक्षा के लिए चिह्नित',
   },
 };
+
+function isDraftSubmittable(draft?: StructuredDraft): boolean {
+  if (!draft) return false;
+  if (draft.allow_submit === false) return false;
+  return !/(?:non[- ]?civic|out[- ]?of[- ]?scope|not a civic|irrelevant|invalid request)/i.test(
+    `${draft.category || ''} ${draft.subcategory || ''}`
+  );
+}
 
 function isDraftReadyForSubmit(locationText?: string, description?: string): boolean {
   const loc = (locationText || '').trim();
@@ -1121,19 +1130,73 @@ export default function AiChatbot({
               )}
 
               {/* Citizen Confirmation Gate Card */}
-              {msg.structuredDraft && (
+              {msg.structuredDraft && (() => {
+                const canSubmitDraft = isDraftSubmittable(msg.structuredDraft);
+                return (
                 <div className="mt-3 p-3.5 rounded-xl bg-paper-2 border border-line space-y-3 text-ink shadow-xs">
                   <div className="flex items-center justify-between gap-2 border-b border-line pb-2">
                     <div className="flex items-center gap-1.5 text-ink font-bold text-xs">
                       <Shield className="w-4 h-4 text-brand shrink-0" />
                       <span>{copy.confirmationTitle}</span>
                     </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent-50 text-accent-600 border border-accent/30 font-semibold shrink-0">
-                      {copy.pendingApproval}
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold shrink-0 ${
+                        canSubmitDraft
+                          ? 'bg-accent-50 text-accent-600 border-accent/30'
+                          : 'bg-danger-50 text-danger border-danger/30'
+                      }`}
+                    >
+                      {canSubmitDraft
+                        ? copy.pendingApproval
+                        : lang === 'mr'
+                        ? 'सबमिट बंद (असंबंधित)'
+                        : lang === 'hi'
+                        ? 'सबमिट बंद (अप्रासंगिक)'
+                        : 'Out of Scope'}
                     </span>
                   </div>
 
-                  {editingDraftId !== msg.id ? (
+                  {canSubmitDraft && (msg.structuredDraft.sensitive || msg.structuredDraft.identity_hidden) && (
+                    <div
+                      className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                        msg.structuredDraft.sensitive
+                          ? 'bg-danger-50 border-danger/35 text-danger'
+                          : 'bg-accent-50 border-accent/40 text-accent-600'
+                      }`}
+                    >
+                      <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="block">
+                          {msg.structuredDraft.sensitive
+                            ? lang === 'mr'
+                              ? 'संवेदनशील तक्रार (Sensitive Case)'
+                              : lang === 'hi'
+                              ? 'संवेदनशील शिकायत (Sensitive Case)'
+                              : 'Sensitive Case — Protected Handling'
+                            : lang === 'mr'
+                            ? 'ओळख सुरक्षित (Identity Protected)'
+                            : lang === 'hi'
+                            ? 'पहचान सुरक्षित (Identity Protected)'
+                            : 'Identity Protected — Human Review'}
+                        </strong>
+                        <span className="text-[10.5px] opacity-90">
+                          {msg.structuredDraft.sensitive
+                            ? lang === 'mr'
+                              ? 'तुमची ओळख गोपनीय राहील · ऑटो-क्लोज बंद · वरिष्ठ अधिकारी तपासणी आवश्यक'
+                              : lang === 'hi'
+                              ? 'आपकी पहचान छिपी रहेगी · ऑटो-क्लोज़ बंद · वरिष्ठ अधिकारी समीक्षा अनिवार्य'
+                              : 'Identity masked · Auto-close disabled · Authorized senior human review required'
+                            : lang === 'mr'
+                            ? 'तुमची वैयक्तिक माहिती सुरक्षित राहील · ऑटो-क्लोज बंद'
+                            : lang === 'hi'
+                            ? 'आपकी व्यक्तिगत जानकारी सुरक्षित रहेगी · ऑटो-क्लोज़ बंद'
+                            : 'Personal details masked · Auto-close disabled · Officer review required'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {!canSubmitDraft || editingDraftId !== msg.id ? (
                     <div className="space-y-2 text-[11px]">
                       <div className="grid grid-cols-2 gap-2">
                         <div className="p-2 rounded-lg bg-surface border border-line">
@@ -1171,7 +1234,9 @@ export default function AiChatbot({
                         </span>
                       </div>
 
-                      {/* Optional Photo Evidence (same as 5-step form) */}
+                      {/* Optional Photo Evidence & Public Toggle (hidden for irrelevant / non-civic questions) */}
+                      {canSubmitDraft && (
+                        <>
                       <div className="p-2 rounded-lg bg-surface border border-line space-y-1.5">
                         <span className="text-[10px] text-muted block">
                           {t('photoLabel')} ({t('optional')})
@@ -1240,6 +1305,8 @@ export default function AiChatbot({
                           </span>
                         </span>
                       </label>
+                        </>
+                      )}
 
                       <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
                         <div>
@@ -1274,65 +1341,78 @@ export default function AiChatbot({
                         </div>
                       )}
 
-                      <div className="pt-1 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const parsed = parseDraftLocation(
-                              msg.structuredDraft?.location_text || '',
-                              meta.wards
-                            );
-                            setEditingDraftId(msg.id);
-                            setEditedDepartmentId(msg.structuredDraft?.department_id || '');
-                            setEditedDepartmentName(msg.structuredDraft?.department_name || '');
-                            setEditedCategory(msg.structuredDraft?.category || '');
-                            setEditedSubcategory(msg.structuredDraft?.subcategory || '');
-                            setEditedTitle(
-                              msg.structuredDraft?.title ||
-                                deriveTitleFromDraft(
-                                  msg.structuredDraft?.description,
-                                  msg.structuredDraft?.category
-                                )
-                            );
-                            setEditedWardId(msg.structuredDraft?.ward_id || parsed.wardId);
-                            setEditedAddress(msg.structuredDraft?.address || parsed.address);
-                            setEditedLandmark(msg.structuredDraft?.landmark || parsed.landmark);
-                            setEditedLocation(msg.structuredDraft?.location_text || '');
-                            setEditedDescription(msg.structuredDraft?.description || '');
-                            setEditedUrgency(msg.structuredDraft?.urgency || 'MEDIUM');
-                            setEditedPhoto(
-                              msg.structuredDraft?.photo_url || draftPhotos[msg.id] || ''
-                            );
-                            setEditedIsPublic(
-                              msg.structuredDraft?.is_public ?? draftPublicMap[msg.id] ?? true
-                            );
-                          }}
-                          className="py-2 px-3 rounded-xl bg-surface hover:bg-paper border border-line text-ink font-semibold text-[11px] transition cursor-pointer"
-                        >
-                          {copy.editBtn}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmRegistration(msg.id, msg.structuredDraft!)}
-                          disabled={
-                            isSubmittingTicket ||
-                            !isDraftReadyForSubmit(
-                              msg.structuredDraft.location_text,
-                              msg.structuredDraft.description
-                            )
-                          }
-                          className="flex-1 py-2 px-4 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                        >
-                          {isSubmittingTicket ? (
-                            copy.submittingBtn
-                          ) : (
-                            <>
-                              <CheckCircle2 className="w-4 h-4" />
-                              <span>{copy.confirmBtn}</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
+                      {canSubmitDraft ? (
+                        <div className="pt-1 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const parsed = parseDraftLocation(
+                                msg.structuredDraft?.location_text || '',
+                                meta.wards
+                              );
+                              setEditingDraftId(msg.id);
+                              setEditedDepartmentId(msg.structuredDraft?.department_id || '');
+                              setEditedDepartmentName(msg.structuredDraft?.department_name || '');
+                              setEditedCategory(msg.structuredDraft?.category || '');
+                              setEditedSubcategory(msg.structuredDraft?.subcategory || '');
+                              setEditedTitle(
+                                msg.structuredDraft?.title ||
+                                  deriveTitleFromDraft(
+                                    msg.structuredDraft?.description,
+                                    msg.structuredDraft?.category
+                                  )
+                              );
+                              setEditedWardId(msg.structuredDraft?.ward_id || parsed.wardId);
+                              setEditedAddress(msg.structuredDraft?.address || parsed.address);
+                              setEditedLandmark(msg.structuredDraft?.landmark || parsed.landmark);
+                              setEditedLocation(msg.structuredDraft?.location_text || '');
+                              setEditedDescription(msg.structuredDraft?.description || '');
+                              setEditedUrgency(msg.structuredDraft?.urgency || 'MEDIUM');
+                              setEditedPhoto(
+                                msg.structuredDraft?.photo_url || draftPhotos[msg.id] || ''
+                              );
+                              setEditedIsPublic(
+                                msg.structuredDraft?.is_public ?? draftPublicMap[msg.id] ?? true
+                              );
+                            }}
+                            className="py-2 px-3 rounded-xl bg-surface hover:bg-paper border border-line text-ink font-semibold text-[11px] transition cursor-pointer"
+                          >
+                            {copy.editBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmRegistration(msg.id, msg.structuredDraft!)}
+                            disabled={
+                              isSubmittingTicket ||
+                              !isDraftReadyForSubmit(
+                                msg.structuredDraft.location_text,
+                                msg.structuredDraft.description
+                              )
+                            }
+                            className="flex-1 py-2 px-4 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {isSubmittingTicket ? (
+                              copy.submittingBtn
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>{copy.confirmBtn}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-xl bg-danger-50 border border-danger/30 text-danger text-[11px] font-medium flex items-start gap-2">
+                          <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            {lang === 'mr'
+                              ? 'हा प्रश्न नागरी तक्रारीशी संबंधित नाही, त्यामुळे सबमिट पर्याय बंद ठेवला आहे.'
+                              : lang === 'hi'
+                              ? 'यह प्रश्न नागरिक शिकायत से संबंधित नहीं है, इसलिए सबमिट विकल्प बंद है।'
+                              : 'This is not a civic grievance, so the Submit button is disabled.'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-2 text-[11px]">
@@ -1583,7 +1663,8 @@ export default function AiChatbot({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* Confirmed Official Ticket Success Card */}
               {msg.confirmedTicket && (
@@ -1651,7 +1732,14 @@ export default function AiChatbot({
             {/* Quick Reply Chips */}
             {msg.quickReplies && msg.quickReplies.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-2 ml-1 max-w-[90%]">
-                {msg.quickReplies.map((qr, idx) => (
+                {msg.quickReplies
+                  .filter(
+                    (qr) =>
+                      !msg.structuredDraft ||
+                      isDraftSubmittable(msg.structuredDraft) ||
+                      !/(?:confirm and submit|edit location|add photo|होय,\s*तक्रार दाखल करा|हाँ,\s*शिकायत दर्ज करें)/i.test(qr)
+                  )
+                  .map((qr, idx) => (
                   <button
                     key={idx}
                     type="button"

@@ -4,6 +4,7 @@ import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 const SAFE_DEPARTMENT_SELECT = {
   id: true,
@@ -240,6 +241,19 @@ export async function POST(
             },
           });
         }
+
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 2,
+          toStatus: 'COMPLETED',
+          actorId: assignerId,
+          actorName: sessionUser.name,
+          actorRole: sessionUser.role,
+          responsibleOfficerId: officer.id,
+          responsibleName: officer.user.name,
+          remark: `Department: ${officer.department.name} (${officer.department.code}) | Method: Admin Manual${notes ? ` | ${notes}` : ''}`,
+          reason: 'Admin Manual',
+        });
 
         await tx.complaintEvent.create({
           data: {

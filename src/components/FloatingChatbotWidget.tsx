@@ -17,6 +17,42 @@ const MIN_HEIGHT = 400;
 const DEFAULT_WIDTH = 430;
 const DEFAULT_HEIGHT = 580;
 const MARGIN = 8;
+const FAB_STORAGE_KEY = 'jansahayak_chat_fab_pos';
+
+interface FabPos {
+  left: number;
+  top: number;
+}
+
+function getFabSize(): number {
+  if (typeof window === 'undefined') return 56;
+  return window.innerWidth >= 640 ? 56 : 48;
+}
+
+function getDefaultFabPos(): FabPos {
+  if (typeof window === 'undefined') return { left: 320, top: 520 };
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const size = getFabSize();
+  const rightGap = vw >= 640 ? 24 : 14;
+  // Sit well above the mobile bottom navigation bar so "Track by token" is never covered
+  const bottomGap = vw >= 640 ? 24 : 84;
+  return {
+    left: Math.max(MARGIN, vw - size - rightGap),
+    top: Math.max(MARGIN, vh - size - bottomGap),
+  };
+}
+
+function clampFabPos(pos: FabPos): FabPos {
+  if (typeof window === 'undefined') return pos;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const size = getFabSize();
+  return {
+    left: Math.min(Math.max(MARGIN, pos.left), Math.max(MARGIN, vw - size - MARGIN)),
+    top: Math.min(Math.max(MARGIN, pos.top), Math.max(MARGIN, vh - size - MARGIN)),
+  };
+}
 
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
@@ -61,16 +97,36 @@ function clampRect(rect: WindowRect): WindowRect {
 export default function FloatingChatbotWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [rect, setRect] = useState<WindowRect | null>(null);
+  const [fabPos, setFabPos] = useState<FabPos | null>(null);
   const interactionRef = useRef<{
-    kind: 'drag' | 'resize';
+    kind: 'drag' | 'resize' | 'fab';
     dir?: ResizeDir;
     startX: number;
     startY: number;
     startRect: WindowRect;
+    startFab?: FabPos;
+    moved?: boolean;
   } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const { lang } = useI18n();
   const labels = TRIGGER_LABELS[lang] || TRIGGER_LABELS.en;
+
+  // Load saved launcher button position (or default safely above mobile bottom nav bar)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = window.localStorage.getItem(FAB_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as FabPos;
+        if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number') {
+          setFabPos(clampFabPos(parsed));
+          return;
+        }
+      }
+    } catch {}
+    setFabPos(getDefaultFabPos());
+  }, []);
 
   // Initialize default bottom-right position on first open and clamp on viewport resize
   useEffect(() => {
@@ -82,6 +138,7 @@ export default function FloatingChatbotWidget() {
   useEffect(() => {
     const handleResize = () => {
       setRect((prev) => (prev ? clampRect(prev) : prev));
+      setFabPos((prev) => (prev ? clampFabPos(prev) : getDefaultFabPos()));
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
@@ -93,6 +150,22 @@ export default function FloatingChatbotWidget() {
       if (!active) return;
       const dx = e.clientX - active.startX;
       const dy = e.clientY - active.startY;
+
+      if (active.kind === 'fab' && active.startFab) {
+        if (!active.moved && Math.hypot(dx, dy) > 6) {
+          active.moved = true;
+        }
+        if (active.moved) {
+          setFabPos(
+            clampFabPos({
+              left: active.startFab.left + dx,
+              top: active.startFab.top + dy,
+            })
+          );
+        }
+        return;
+      }
+
       const sr = active.startRect;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
@@ -137,7 +210,22 @@ export default function FloatingChatbotWidget() {
       setRect({ left, top, width, height });
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      const active = interactionRef.current;
+      if (active?.kind === 'fab' && active.startFab && active.moved) {
+        suppressClickRef.current = true;
+        const finalPos = clampFabPos({
+          left: active.startFab.left + (e.clientX - active.startX),
+          top: active.startFab.top + (e.clientY - active.startY),
+        });
+        setFabPos(finalPos);
+        try {
+          window.localStorage.setItem(FAB_STORAGE_KEY, JSON.stringify(finalPos));
+        } catch {}
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 60);
+      }
       interactionRef.current = null;
     };
 
@@ -184,11 +272,32 @@ export default function FloatingChatbotWidget() {
     [rect]
   );
 
+  const handleFabPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const startFab = fabPos || getDefaultFabPos();
+      interactionRef.current = {
+        kind: 'fab',
+        startX: e.clientX,
+        startY: e.clientY,
+        startRect: rect || getDefaultRect(),
+        startFab,
+        moved: false,
+      };
+    },
+    [fabPos, rect]
+  );
+
   const handleResetRect = useCallback(() => {
     setRect(getDefaultRect());
   }, []);
 
   const activeRect = rect || getDefaultRect();
+  // Smoothly scale text, icons, cards, and inputs proportionally when the user resizes the chatbot
+  const widthScale = activeRect.width / DEFAULT_WIDTH;
+  const heightScale = activeRect.height / DEFAULT_HEIGHT;
+  const blendedScale = Math.sqrt(Math.max(0.25, widthScale * heightScale));
+  const uiScale = Number(Math.min(1.5, Math.max(0.86, 1 + (blendedScale - 1) * 0.6)).toFixed(3));
 
   return (
     <>
@@ -203,12 +312,21 @@ export default function FloatingChatbotWidget() {
           }}
           className="fixed z-50 rounded-2xl animate-rise"
         >
-          <AiChatbot
-            isInline={false}
-            onClose={() => setIsOpen(false)}
-            onHeaderPointerDown={handleHeaderPointerDown}
-            onHeaderDoubleClick={handleResetRect}
-          />
+          <div
+            style={{
+              width: `${activeRect.width / uiScale}px`,
+              height: `${activeRect.height / uiScale}px`,
+              zoom: uiScale,
+            }}
+            className="overflow-hidden rounded-2xl"
+          >
+            <AiChatbot
+              isInline={false}
+              onClose={() => setIsOpen(false)}
+              onHeaderPointerDown={handleHeaderPointerDown}
+              onHeaderDoubleClick={handleResetRect}
+            />
+          </div>
 
           {/* Edge & Corner Resize Handles (mouse + touch) */}
           <div
@@ -260,8 +378,17 @@ export default function FloatingChatbotWidget() {
         </div>
       )}
 
-      {/* Floating AI Assistant Launcher Button */}
-      <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 flex flex-col items-end">
+      {/* Movable Floating AI Assistant Launcher Button (sits above mobile bottom nav & drags anywhere) */}
+      <div
+        style={
+          fabPos
+            ? { left: `${fabPos.left}px`, top: `${fabPos.top}px` }
+            : undefined
+        }
+        className={`fixed z-50 flex flex-col items-end ${
+          fabPos ? '' : 'bottom-20 right-3.5 sm:bottom-6 sm:right-6'
+        }`}
+      >
         <div className="relative flex items-center justify-end">
           {!isOpen && (
             <span
@@ -272,11 +399,15 @@ export default function FloatingChatbotWidget() {
 
           <button
             type="button"
-            onClick={() => setIsOpen((prev) => !prev)}
+            onPointerDown={handleFabPointerDown}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              setIsOpen((prev) => !prev);
+            }}
             aria-label={isOpen ? labels.close : labels.open}
             aria-expanded={isOpen}
-            title={isOpen ? labels.close : labels.open}
-            className="group relative flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-brand hover:bg-brand-600 text-white border-2 border-accent shadow-[0_6px_22px_rgba(13,92,86,0.38),0_0_16px_rgba(223,138,28,0.28)] hover:shadow-[0_8px_28px_rgba(13,92,86,0.48),0_0_22px_rgba(223,138,28,0.45)] hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
+            title={`${isOpen ? labels.close : labels.open} · Drag to move`}
+            className="group relative flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-brand hover:bg-brand-600 text-white border-2 border-accent shadow-[0_6px_22px_rgba(13,92,86,0.38),0_0_16px_rgba(223,138,28,0.28)] hover:shadow-[0_8px_28px_rgba(13,92,86,0.48),0_0_22px_rgba(223,138,28,0.45)] hover:scale-105 active:scale-95 transition-shadow transition-colors duration-200 cursor-grab active:cursor-grabbing touch-none select-none focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
           >
             {isOpen ? (
               <X className="w-5 h-5 sm:w-6 sm:h-6 text-white transition-transform duration-200" />

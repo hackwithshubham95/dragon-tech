@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { Button, Card, ErrorNote, Field, Input, Modal, Select, Tabs, Textarea } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
 import AdminShell from '@/components/AdminShell';
+import WorkProgressDrawer from '@/components/WorkProgressDrawer';
 import { AccessGate, PageHead, QueueState, useCases } from './shared';
 
 type Tab = 'queue' | 'revision' | 'sanctioned';
@@ -28,6 +29,7 @@ export default function FieldInspectionView() {
   const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [progressTarget, setProgressTarget] = useState<{ id: string; trigger: HTMLElement | null } | null>(null);
 
   const queue = useMemo(() => rows.filter((g) => ['assigned', 'inspection'].includes(g.stage)), [rows]);
   const revision = useMemo(() => rows.filter((g) => g.approval_status === 'revision_required'), [rows]);
@@ -131,6 +133,13 @@ export default function FieldInspectionView() {
               <div key={g.id}>
                 <CaseRow g={g} to={`/admin/case/${g.id}`} index={i} />
                 <div className="flex flex-wrap gap-2 mt-2 ml-1">
+                  <button
+                    type="button"
+                    onClick={(e) => setProgressTarget({ id: g.id, trigger: e.currentTarget })}
+                    className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+                  >
+                    Work Progress
+                  </button>
                   {tab === 'sanctioned' ? (
                     <Button size="sm" onClick={() => completeWork(g)}>
                       {t('markResolved')}
@@ -221,6 +230,14 @@ export default function FieldInspectionView() {
             </div>
           )}
         </Modal>
+        <WorkProgressDrawer
+          complaintId={progressTarget?.id || null}
+          open={Boolean(progressTarget)}
+          onClose={() => setProgressTarget(null)}
+          canUpdate={true}
+          onUpdated={reload}
+          returnFocusTo={progressTarget?.trigger || null}
+        />
       </AccessGate>
     </AdminShell>
   );

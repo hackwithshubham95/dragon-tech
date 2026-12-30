@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
   req: NextRequest,
@@ -136,6 +137,64 @@ export async function POST(
       where: { id: complaint.id },
       data: { status: targetStatus },
     });
+
+    await prisma.$transaction(async (tx) => {
+      if (decision === 'APPROVED') {
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 4,
+          toStatus: 'COMPLETED',
+          actorId: approverUser?.id,
+          actorName: approverUser?.name,
+          actorRole: approverUser?.role,
+          approverId: approverUser?.id,
+          approverName: approverUser?.name,
+          approvalDecision: 'APPROVED',
+          approvalAmount: latestCost,
+          remark: comments || 'Estimate accepted with sanction',
+        });
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 5,
+          toStatus: 'COMPLETED',
+          actorId: approverUser?.id,
+          actorName: approverUser?.name,
+          actorRole: approverUser?.role,
+          approverId: approverUser?.id,
+          approverName: approverUser?.name,
+          approvalDecision: 'APPROVED',
+          approvalAmount: latestCost,
+          approvalReference: workOrder?.order_code || approvalRecord.id,
+          remark: comments || 'Sanction granted',
+        });
+      } else if (decision === 'RETURNED_FOR_CORRECTION') {
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 4,
+          toStatus: 'RETURNED',
+          actorId: approverUser?.id,
+          actorName: approverUser?.name,
+          actorRole: approverUser?.role,
+          approverId: approverUser?.id,
+          approverName: approverUser?.name,
+          approvalDecision: 'RETURNED_FOR_CORRECTION',
+          reason: comments || 'Returned for correction',
+        });
+      } else {
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 5,
+          toStatus: 'REJECTED',
+          actorId: approverUser?.id,
+          actorName: approverUser?.name,
+          actorRole: approverUser?.role,
+          approverId: approverUser?.id,
+          approverName: approverUser?.name,
+          approvalDecision: 'REJECTED',
+          reason: comments || 'Sanction rejected',
+        });
+      }
+    }).catch(() => {});
 
     // Record Status History
     const statusHist = await prisma.complaintStatusHistory.create({

@@ -13,6 +13,7 @@ import { hasPermission, UserRole } from '@/lib/permissions';
 import { SecurityGuard } from '@/lib/security';
 import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import { EmailService } from './email-service';
+import { WorkProgressService } from './work-progress-service';
 
 export type AgentToolName =
   | 'tool_update_database_state'
@@ -432,14 +433,66 @@ export class AgentToolExecutor {
           orderBy: { created_at: 'asc' },
         });
 
-        if (departmentOfficers.length === 0) {
+        const primaryEmail = (deptExists.officer_email || '').trim().toLowerCase();
+        const deptVerified = Boolean(primaryEmail && deptExists.verified_at);
+
+        // Eligible officer for AI Automatic Assignment must be:
+        // 1. Active staff account (FIELD_OFFICER or DEPARTMENT_SUPERVISOR with password_hash set)
+        // 2. Verified email (either matching verified Department.officer_email or verified Officer.configured_email)
+        const eligibleOfficers = departmentOfficers.filter((o) => {
+          if (!o.user) return false;
+          if (!['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(o.user.role)) return false;
+          if (!o.user.password_hash) return false;
+          const offEmail = (o.configured_email || o.user.email || '').trim().toLowerCase();
+          const matchesVerifiedDept = deptVerified && offEmail === primaryEmail;
+          const hasVerifiedOfficerEmail = Boolean(o.configured_email && o.verified_at);
+          return matchesVerifiedDept || hasVerifiedOfficerEmail;
+        });
+
+        if (eligibleOfficers.length === 0) {
+          // Keep unassigned ("Pending Assignment"), flag needs_officer, and notify Admin
+          await prisma.$transaction(async (tx) => {
+            await tx.complaint.update({
+              where: { id: complaint.id },
+              data: { needs_officer: true },
+            });
+            const adminUsers = await tx.user.findMany({
+              where: { role: 'ADMIN' },
+              select: { id: true },
+              take: 5,
+            });
+            if (adminUsers.length > 0) {
+              await tx.notification.createMany({
+                data: adminUsers.map((a) => ({
+                  user_id: a.id,
+                  complaint_id: complaint.id,
+                  channel: 'IN_APP',
+                  title: `Pending Assignment: #${complaint.complaint_id}`,
+                  message: `No active, verified officer is configured for ${deptExists.name} (${deptExists.code}). Please assign an officer manually.`,
+                })),
+              });
+            }
+            await tx.complaintEvent.create({
+              data: {
+                complaint_id: complaint.id,
+                event_type: 'PENDING_OFFICER_ASSIGNMENT',
+                actor_role: 'AI_SYSTEM',
+                description: `No active verified officer available for ${deptExists.name} (${deptExists.code}); kept as Pending Assignment.`,
+              },
+            });
+          });
           throw new Error(
-            `No available municipal officer found in department '${deptExists.name}' (${deptExists.code}). Requires Supervisor manual allocation.`
+            `No active verified officer configured for '${deptExists.name}' (${deptExists.code}). Kept as Pending Assignment.`
           );
         }
 
-        departmentOfficers.sort((a, b) => a._count.complaints - b._count.complaints);
-        selectedOfficer = departmentOfficers[0];
+        eligibleOfficers.sort((a, b) => a._count.complaints - b._count.complaints);
+        const primaryOfficer = deptVerified
+          ? eligibleOfficers.find(
+              (o) => (o.configured_email || o.user?.email || '').trim().toLowerCase() === primaryEmail
+            )
+          : null;
+        selectedOfficer = primaryOfficer || eligibleOfficers[0];
       }
 
       // Resolve valid assigner User ID (prefer actorId, else department supervisor, else senior officer)
@@ -460,9 +513,11 @@ export class AgentToolExecutor {
         assignerUserId = sup?.id || selectedOfficer.user_id;
       }
 
-      const nextStatus = ['REGISTERED', 'TRIAGED'].includes(complaint.status)
-        ? 'ASSIGNED'
-        : complaint.status;
+      const nextStatus =
+        ['REGISTERED', 'TRIAGED'].includes(complaint.status) ||
+        (!complaint.sensitive_flag && complaint.status === 'HUMAN_REVIEW_REQUIRED')
+          ? 'ASSIGNED'
+          : complaint.status;
 
       const deptChanged = deptId !== complaint.department_id;
       const priorAssignCount =
@@ -521,6 +576,19 @@ export class AgentToolExecutor {
           });
           assignHistId = histRow.id;
         }
+
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 2,
+          toStatus: 'COMPLETED',
+          actorId: assignerUserId,
+          actorName: 'JanSahayak AI',
+          actorRole,
+          responsibleOfficerId: selectedOfficer!.id,
+          responsibleName: selectedOfficer!.user.name,
+          remark: `Department: ${deptExists.name} (${deptExists.code}) | Method: AI Automatic`,
+          reason: 'AI Automatic',
+        });
 
         await tx.complaintEvent.create({
           data: {
@@ -1155,9 +1223,38 @@ export class AgentToolExecutor {
     let stateResult: any = { success: false, skipped: false };
     let assignmentResult: any = { success: false, skipped: false };
 
-    if (complaint?.status === 'HUMAN_REVIEW_REQUIRED') {
-      stateResult = { success: false, skipped: true, reason: 'Human Review Guard active' };
-      assignmentResult = { success: false, skipped: true, reason: 'Human Review Guard active' };
+    const lowConfidence =
+      typeof complaint?.confidence_score === 'number' && complaint.confidence_score < 0.6;
+
+    if (complaint?.sensitive_flag || lowConfidence) {
+      if (complaint && complaint.status !== 'HUMAN_REVIEW_REQUIRED') {
+        await this.toolUpdateDatabaseState({
+          complaintId: complaint.id,
+          toStatus: 'HUMAN_REVIEW_REQUIRED',
+          remarks: complaint.sensitive_flag
+            ? 'Sensitive grievance routed to Admin/Human Review before officer assignment.'
+            : 'Low AI department confidence (< 0.60); routed to Human Review.',
+          skipCitizenStatusEmail: true,
+        }).catch(() => {});
+      }
+      if (complaint) {
+        const admins = await prisma.user.findMany({ where: { role: 'ADMIN' }, select: { id: true }, take: 5 });
+        if (admins.length > 0) {
+          await prisma.notification.createMany({
+            data: admins.map((a) => ({
+              user_id: a.id,
+              complaint_id: complaint.id,
+              channel: 'IN_APP',
+              title: `Admin Review Required: #${complaint.complaint_id}`,
+              message: complaint.sensitive_flag
+                ? 'Sensitive grievance requires Admin-supervised officer assignment.'
+                : 'Uncertain department classification requires Admin review.',
+            })),
+          }).catch(() => {});
+        }
+      }
+      stateResult = { success: false, skipped: true, reason: complaint?.sensitive_flag ? 'Sensitive Human Review Guard active' : 'Low AI confidence routed to Human Review' };
+      assignmentResult = { success: false, skipped: true, reason: stateResult.reason };
     } else {
       if (complaint?.status === 'REGISTERED') {
         stateResult = await this.toolUpdateDatabaseState({

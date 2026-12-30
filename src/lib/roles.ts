@@ -14,7 +14,8 @@ export type ModuleId =
   | 'supervisor'
   | 'field'
   | 'estimation'
-  | 'emails';
+  | 'emails'
+  | 'extensions';
 
 export interface ModuleDef {
   id: ModuleId;
@@ -71,6 +72,15 @@ export const MODULES: ModuleDef[] = [
     icon: 'Sparkles',
     group: 'governance',
     blurb: 'End-to-end workbench for all 6 HackFusion agents and datasheet',
+  },
+  {
+    id: 'extensions',
+    path: '/admin/extensions',
+    label: 'Extensions 01–07 Lab',
+    label_mr: 'विस्तार ०१–०७ प्रयोगशाळा',
+    icon: 'Layers',
+    group: 'governance',
+    blurb: 'Live V2–V4 policy updates, prompt guard, tasks, evidence, offline sync, hotspots & clock',
   },
   {
     id: 'agentic',
@@ -238,14 +248,14 @@ export const ROLE_ACCESS: Record<string, ModuleId[]> = {
   clerk: ['command', 'grid', 'clerk'],
   desk_operator: ['command', 'grid', 'clerk', 'desk', 'agents_hub', 'agentic'],
   grievance_desk: ['command', 'grid', 'clerk', 'desk', 'agents_hub', 'agentic'],
-  supervisor: ['command', 'grid', 'charter', 'staff', 'desk', 'supervisor', 'field', 'agents_hub', 'agentic', 'trace'],
+  supervisor: ['command', 'grid', 'charter', 'staff', 'desk', 'supervisor', 'field', 'agents_hub', 'agentic', 'trace', 'extensions'],
   field_je: ['command', 'grid', 'field'],
   field_engineer: ['command', 'grid', 'field'],
   senior_engineer: ['command', 'grid', 'ledger', 'field', 'estimation'],
-  senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation', 'agents_hub', 'trace'],
-  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  auditor: ['command', 'grid', 'audit', 'charter', 'ai', 'agents_hub', 'trace'],
+  senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation', 'agents_hub', 'trace', 'extensions'],
+  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  auditor: ['command', 'grid', 'audit', 'charter', 'ai', 'agents_hub', 'trace', 'extensions'],
 };
 
 export const READ_ONLY_ROLES = ['auditor'];

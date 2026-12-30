@@ -219,6 +219,26 @@ model Complaint {
   updated_at               DateTime  @updatedAt
   root_incident_id         String?
 
+  // HackFusion 4.0 Extensions (01–07)
+  taluka                       String?
+  category_master_id           String?
+  master_department_id         String?
+  master_department_name       String?
+  policy_version               String    @default("V1")
+  effective_sla_days           Int?
+  answers_json                 String?
+  missing_fields_json          String?
+  evidence_mode                String?
+  escalation_level             Int       @default(0)
+  escalation_deadline          DateTime?
+  human_intervention_required  Boolean   @default(false)
+  client_request_id            String?   @unique
+  draft_step                   Int?
+  injection_detected           Boolean   @default(false)
+  reminder_count               Int       @default(0)
+  last_reminder_at             DateTime?
+  awaiting_citizen_reply_since DateTime?
+
   citizen            User                    @relation("CitizenComplaints", fields: [citizen_id], references: [id])
   department         Department              @relation(fields: [department_id], references: [id])
   zone               DepartmentZone?         @relation(fields: [zone_id], references: [id], onDelete: SetNull)
@@ -242,6 +262,8 @@ model Complaint {
   email_logs                 EmailNotificationLog[]
   upvotes                    ComplaintUpvote[]
   feedbacks                  CitizenFeedback[]
+  tasks                      ComplaintTask[]
+  escalation_events          ComplaintEscalationEvent[]
 
   @@index([department_id, status, created_at])
   @@index([root_incident_id])
@@ -290,6 +312,18 @@ model ComplaintEvidence {
   uploaded_by_id String?
   is_internal    Boolean  @default(false)
   created_at     DateTime @default(now())
+
+  // Ext 04 Field Verification & Anti-Spoofing
+  role                String?
+  sha256_hash         String?
+  perceptual_hash     String?
+  captured_at         DateTime?
+  exif_lat            Float?
+  exif_lng            Float?
+  width               Int?
+  height              Int?
+  verification_status String?
+  verification_json   String?
 
   complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
 
@@ -376,6 +410,8 @@ model WorkOrder {
   scheduled_start    DateTime?
   scheduled_end      DateTime?
   status             String    @default("PENDING")
+  idempotency_key    String?   @unique
+  policy_version_tag String?
   created_at         DateTime  @default(now())
   updated_at         DateTime  @updatedAt
 
@@ -545,6 +581,9 @@ model GrievanceCategoryMaster {
   default_priority          String   @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
   auto_resolution_allowed   Boolean  @default(false)
   policy_note               String?
+  required_fields           String?
+  evidence_mode             String?
+  escalation_hours          String?
   data_origin               String   @default("SYNTHETIC_DEMO")
   created_at                DateTime @default(now())
   updated_at                DateTime @updatedAt
@@ -908,5 +947,142 @@ model ComplaintUpvote {
   @@unique([complaint_id, user_id])
   @@index([complaint_id])
   @@map("complaint_upvotes")
+}
+
+// ============================================================================
+// HACKFUSION 4.0 EXTENSIONS (01–07) MODELS
+// ============================================================================
+
+model PolicySnapshot {
+  id               String   @id @default(uuid())
+  version_label    String   @unique
+  is_active        Boolean  @default(false)
+  department_count Int      @default(0)
+  category_count   Int      @default(0)
+  local_rule_count Int      @default(0)
+  field_count      Int      @default(0)
+  summary_json     String?
+  activated_by     String?
+  activated_at     DateTime @default(now())
+  created_at       DateTime @default(now())
+
+  @@map("policy_snapshots")
+}
+
+model PolicyLocalRule {
+  id             String   @id @default(uuid())
+  category_id    String
+  taluka         String
+  department_id  String
+  sla_days       Int
+  require_review Boolean  @default(false)
+  policy_version String   @default("V1")
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  @@unique([category_id, taluka])
+  @@index([taluka])
+  @@map("policy_local_rules")
+}
+
+model PolicyFieldDef {
+  field_id       String   @id
+  prompt         String
+  field_type     String
+  constraint     String?
+  policy_version String   @default("V1")
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  @@map("policy_field_defs")
+}
+
+model PolicyActivationLog {
+  id                   String   @id @default(uuid())
+  attempted_version    String
+  source_label         String?
+  status               String   // ACTIVATED | REJECTED | NOOP_REPEAT
+  errors_json          String?
+  affected_open_cases  Int      @default(0)
+  created_work_orders  Int      @default(0)
+  skipped_work_orders  Int      @default(0)
+  actor_name           String?
+  summary              String?
+  created_at           DateTime @default(now())
+
+  @@index([created_at])
+  @@map("policy_activation_logs")
+}
+
+model ComplaintTask {
+  id                 String    @id @default(uuid())
+  complaint_id       String
+  title              String
+  department_code    String
+  department_name    String
+  owner_name         String
+  owner_role         String    @default("FIELD_OFFICER")
+  deadline_at        DateTime?
+  status             String    @default("READY") // READY | BLOCKED | IN_PROGRESS | COMPLETED | LOOP_FROZEN
+  depends_on_task_id String?
+  required           Boolean   @default(true)
+  last_progress_hash String?
+  transfer_count     Int       @default(0)
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  complaint Complaint     @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  handoffs  TaskHandoff[]
+
+  @@index([complaint_id, status])
+  @@map("complaint_tasks")
+}
+
+model TaskHandoff {
+  id             String   @id @default(uuid())
+  task_id        String
+  from_dept      String
+  to_dept        String
+  actor_name     String?
+  reason         String?
+  progress_made  Boolean  @default(false)
+  triggered_loop Boolean  @default(false)
+  created_at     DateTime @default(now())
+
+  task ComplaintTask @relation(fields: [task_id], references: [id], onDelete: Cascade)
+
+  @@index([task_id, created_at])
+  @@map("task_handoffs")
+}
+
+model ComplaintEscalationEvent {
+  id                    String    @id @default(uuid())
+  complaint_id          String
+  trigger_key           String    @unique
+  trigger_type          String    // DISPUTE | SLA_MISS | MANUAL
+  from_level            Int
+  to_level              Int
+  new_owner_role        String
+  new_owner_name        String
+  previous_deadline     DateTime?
+  new_deadline          DateTime?
+  escalation_hours_used Int?
+  reason                String
+  simulated_now         DateTime?
+  created_at            DateTime  @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@index([complaint_id, created_at])
+  @@map("complaint_escalation_events")
+}
+
+model SystemClockState {
+  id            String    @id @default("default")
+  simulated_now DateTime?
+  offset_hours  Int       @default(0)
+  updated_at    DateTime  @updatedAt
+
+  @@map("system_clock_state")
 }
 

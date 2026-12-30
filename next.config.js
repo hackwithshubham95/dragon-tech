@@ -4,6 +4,9 @@ const nextConfig = {
   experimental: {
     instrumentationHook: true,
     serverComponentsExternalPackages: ['exceljs-hardened'],
+    outputFileTracingIncludes: {
+      '/api/admin/extensions/**': ['./data/policy_updates/**/*'],
+    },
   },
 };
 

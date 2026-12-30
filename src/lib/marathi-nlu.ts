@@ -4,7 +4,7 @@
  * even when Live Google Gemini API is not configured or unavailable.
  */
 
-export type DeptCode = 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE';
+export type DeptCode = 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE' | 'GENERAL';
 export type UrgencyLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'EMERGENCY';
 
 export interface LexiconClassification {
@@ -65,7 +65,7 @@ export function extractMarathiLocation(raw: string, explicitLocation?: string): 
   const combined = `${provided} ${raw}`.trim();
 
   const hasWardNumber =
-    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}/i.test(
+    /(?:ward|prabhag|प्रभाग|प्र\.?\s*क्र\.?|वार्ड|वॉर्ड)\s*(?:number|num|no\.?|क्र\.?|नं\.?|क्रमांक)?\s*(?:is|=|:|-|#)?\s*[0-9०-९]{1,3}|(?:\b[0-9०-९]{1,3}\s*(?:st|nd|rd|th)?\s*(?:ward|prabhag|वार्ड|वॉर्ड|प्रभाग)\b)/i.test(
       combined
     );
 
@@ -153,14 +153,31 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
       lower
     );
   const isHarassmentOrSafety =
-    /accident|fatal|electric shock|sparks|live wire|अपघात|दुर्घटना|जीव धोक्यात|जान को खतरा|धोकादायक|खतरनाक|शॉक|करंट|विजेचा झटका|तारा तुट|तार टूट|जिवंत तार|उघडी गटार|उघडा मॅनहोल|खुला मैनहोल|चिंगारी|धोका|खचला|फिसल/i.test(
+    /accident|fatal|electric shock|sparks|live wire|exposed\s+wire|damaged\s+electrical\s+cable|hanging\s+(?:wire|cable)|missing\s+manhole|uncovered\s+manhole|open\s+manhole|अपघात|दुर्घटना|जीव धोक्यात|जान को खतरा|धोकादायक|खतरनाक|शॉक|करंट|विजेचा झटका|तारा तुट|तार टूट|जिवंत तार|उघडी गटार|उघडा मॅनहोल|खुला मैनहोल|मॅनहोल.*झाकण|मैनहोल.*ढक्कन|चिंगारी|धोका|खचला|फिसल/i.test(
       lower
     );
 
-  let sensitive = isIllegalDumping || isCorruption || isEnforcementOrTownPlanning;
-  let legal_or_enforcement_flag = sensitive;
+  // V1–V4 Category Master Sensitive Coverage (all 16 sensitive=True categories, EN/MR/HI):
+  // C005, C010, C012, C017, C018, C020, C025, C026, C030, C036, C037, C040, C043, C046, C049, C060
+  const isV4SensitiveTopic =
+    /(?:water\s+quality|unusual\s+(?:colou?r|smell)|contaminated\s+water|dirty\s+water|foul\s+smell.*water|दुषित\s*पाणी|दूषित\s*(?:पाणी|पानी)|गढूळ\s*पाणी|गंदा\s*पानी|पिवळे\s*पाणी)/i.test(lower) || // C005
+    /(?:exposed\s+(?:live\s+)?wire|electrical\s+hazard|damaged\s+electrical\s+cable|hanging\s+(?:electrical\s+)?(?:wire|cable)|live\s+wire|electric\s+shock|विजेची\s*तार|विजेचा\s*झटका|जिवंत\s*तार|तारा\s*लटक)/i.test(lower) || // C010
+    /(?:unsafe\s+public\s+sanitation|public\s+toilet.*not\s+(?:being\s+)?clean|filthy\s+public\s+toilet|सार्वजनिक\s*शौचालय.*घाण|शौचालय.*दुर्गंधी)/i.test(lower) || // C012
+    /(?:women[\s-]+safety|women\s+harassment|harassment|eve\s*teasing|stalking|molestation|domestic\s+violence|महिला\s*सुरक्षा|छेडछाड|छेड़छाड़)/i.test(lower) || // C017
+    /(?:child[\s-]+(?:safety|protection)|child\s+(?:labour|labor|abuse|marriage)|missing\s+child|बाल\s*(?:सुरक्षा|संरक्षण|कामगार|श्रम|विवाह))/i.test(lower) || // C018
+    /(?:(?:zp|government|govt\.?)\s+school|classroom\s+roof|school\s+(?:washroom|toilet|infrastructure|meal)|mid.?day\s+meal|mdms|शाळेची\s*इमारत|वर्गखोली|शालेय\s*पोषण\s*आहार|मध्यान्ह\s*भोजन)/i.test(lower) || // C020 & C040
+    /(?:ration\s+(?:shop|distribution|card)|pds\s+dealer|fair\s+price\s+shop|रेशन\s*(?:दुकान|कार्ड)|राशन\s*(?:दुकान|कार्ड)|रास्त\s*भाव)/i.test(lower) || // C025 & C049
+    /(?:public\s+safety\s+threat|safety\s+concern.*confidential|violent\s+threat|death\s+threat|life\s+threat|armed\s+threat|retaliation|whistleblower|धमकी|मारहाण|जीवाला\s*धोका|जान\s*का\s*खतरा|सूड|प्रतिशोध)/i.test(lower) || // C026 & C060
+    /(?:confidential\s+medical|medical[\s-]+service\s+access|denied\s+treatment|refused\s+treatment|गोपनीय\s*वैद्यकीय|उपचार\s*नाकारले|इलाज\s*से\s*मना)/i.test(lower) || // C030
+    /(?:medical\s+waste|bio[\s-]?medical\s+waste|clinical\s+waste|hospital\s+waste|बायोमेडिकल|वैद्यकीय\s*कचरा|मेडिकल\s*वेस्ट)/i.test(lower) || // C036
+    /(?:portal\s+data\s+exposure|data\s+exposure|data\s+leak|data\s+breach|personal\s+data\s+exposed|डेटा\s*लीक|माहिती\s*उघड)/i.test(lower) || // C037
+    /(?:missing\s+manhole|manhole\s+cover|open\s+manhole|uncovered\s+manhole|उघडा\s*मॅनहोल|खुला\s*मैनहोल|मॅनहोल.*झाकण|मैनहोल.*ढक्कन)/i.test(lower) || // C043
+    /(?:clinic\s+cold\s+storage|vaccine\s+(?:storage|freezer|cold)|cold\s+chain|कोल्ड\s*स्टोरेज|लस\s*साठवणूक|वैक्सीन\s*स्टोरेज)/i.test(lower); // C046
+
+  let sensitive = isIllegalDumping || isCorruption || isEnforcementOrTownPlanning || isV4SensitiveTopic;
+  let legal_or_enforcement_flag = isIllegalDumping || isCorruption || isEnforcementOrTownPlanning;
   let public_safety_flag =
-    isHarassmentOrSafety || /leaning pole|open manhole|उघड.*मॅनहोल|खुला.*मैनहोल|उघड.*गटार/i.test(lower);
+    isHarassmentOrSafety || /leaning pole|open manhole|missing\s+manhole|उघड.*मॅनहोल|खुला.*मैनहोल|उघड.*गटार/i.test(lower);
 
   // Master Marathi + Minglish + Hindi + English Department Regex Patterns
   const sanRegex =
@@ -174,9 +191,9 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   const swmRegex =
     /garbage|waste|trash|bin|dump|litter|sweeping|dead animal|कचरा|कचऱ्या|कचरे|कचराकुंडी|कूड़ा|कूड़े|घंटागाडी|कचरा गाड़ी|गाड़ी नहीं आई|केरकचरा|सफाई|झाडू|मृत जनावर|डम्पिंग|घाण|गंदगी|साचला|साचली|साचले|उचलल|उचलला|उठाया नहीं|गाडी आली नाही|kachra|ghantagadi|saachla/i;
 
-  let deptCode: DeptCode = 'SWM';
-  let category = 'Solid Waste Management';
-  let subcategory = 'Garbage not collected';
+  let deptCode: DeptCode = 'GENERAL';
+  let category = 'General Municipal Grievance';
+  let subcategory = 'General Issue';
   let urgency: UrgencyLevel = 'MEDIUM';
   let affectedPopulation = 'Neighborhood residents (10-50 households)';
   let matchedCivicKeyword = false;
@@ -184,11 +201,11 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   // Directory-backed statutory categories (D004, D006–D020) checked BEFORE generic infra regexes
   // so e.g. "school roof leaking rainwater" routes to Education (C020/D011), not Water Supply.
   const isWomenSafety =
-    /women\s+(?:safety|harassment)|eve\s*teasing|stalking|molestation|domestic\s+violence|महिला\s*सुरक्षा|छेडछाड|छेड़छाड़|महिला\s*उत्पीड़न|महिलांशी\s*गैरवर्तन/i.test(lower);
+    /women[\s-]+(?:safety|harassment)|eve\s*teasing|stalking|molestation|domestic\s+violence|महिला\s*सुरक्षा|छेडछाड|छेड़छाड़|महिला\s*उत्पीड़न|महिलांशी\s*गैरवर्तन/i.test(lower);
   const isChildSafety =
-    /child\s+(?:labour|labor|safety|abuse|protection|marriage)|missing\s+child|बालकामगार|बाल\s*श्रम|बाल\s*संरक्षण|बाल\s*विवाह/i.test(lower);
+    /child[\s-]+(?:labour|labor|safety|abuse|protection|marriage)|missing\s+child|बालकामगार|बाल\s*श्रम|बाल\s*संरक्षण|बाल\s*विवाह/i.test(lower);
   const isPublicSafetyThreat =
-    /\b(?:violent\s+threat|death\s+threat|life\s+threat|armed\s+threat|assault\s+danger|robbery|weapon|knife|gun|gang\s+threat)\b|धमकी|मारहाण|जीवाला\s*धोका|जान\s*का\s*खतरा/i.test(lower);
+    /\b(?:public\s+safety\s+threat|violent\s+threat|death\s+threat|life\s+threat|armed\s+threat|assault\s+danger|robbery|weapon|knife|gun|gang\s+threat)\b|धमकी|मारहाण|जीवाला\s*धोका|जान\s*का\s*खतरा/i.test(lower);
   const isConfidentialMedical =
     /confidential\s+medical|denied\s+treatment|refused\s+treatment|medical\s+negligence|उपचार\s*नाकारले|इलाज\s*से\s*मना|गोपनीय\s*वैद्यकीय/i.test(lower);
   const isEducation =
@@ -203,7 +220,12 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   const isRevenueCert =
     /\b(?:income\s+certificate|caste\s+certificate|domicile\s+certificate|birth\s+certificate|death\s+certificate|certificate\s+(?:delay|delayed|pending)|tehsil\s+office)\b|दाखला|प्रमाणपत्र|तहसील|तलाठी/i.test(lower);
   const isPublicHealthClinic =
-    /\b(?:phc|primary\s+health\s+centre|medicine\s+shortage|doctor\s+absent|dispensary)\b|आरोग्य\s*केंद्र|दवाखाना/i.test(lower);
+    /\b(?:phc|primary\s+health\s+centre|medicine\s+shortage|doctor\s+absent|dispensary|hospital|civil\s+hospital|gov(?:t\.?|ernment)\s+hospital)\b|आरोग्य\s*केंद्र|दवाखाना|रुग्णालय|अस्पताल/i.test(
+      lower
+    ) &&
+    !/\b(?:near|opposite|opp\.?|outside|behind|beside)\s+(?:the\s+)?[a-z\s]{0,20}(?:hospital|clinic|dispensary)\b/i.test(
+      lower
+    );
   const isTransportBus =
     /\b(?:bus\s+stop|bus\s+shelter|bus\s+service|public\s+transport|msrtc)\b|बस\s*स्थानक|बस\s*स्टॉप|बस\s*सेवा|बस\s*अड्डा/i.test(lower);
   const isAgriculture =
@@ -435,7 +457,9 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
       ? 'Corruption / Bribery Vigilance'
       : isEnforcementOrTownPlanning
       ? 'Unauthorized Construction / Encroachment'
-      : 'Illegal garbage dumping';
+      : isIllegalDumping
+      ? 'Illegal garbage dumping'
+      : 'Sensitive / Confidential Grievance';
     subcategory = 'Senior Officer Direct Review';
     urgency = 'HIGH';
   }

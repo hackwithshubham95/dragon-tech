@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser, isReadOnlyStaffRole } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
+import { canCloseComplaint } from '@/lib/services/task-dependency-service';
 
 export async function POST(
   req: NextRequest,
@@ -62,6 +64,18 @@ export async function POST(
       }
     }
 
+    // Extension 03: Grievance must stay open until ALL required linked tasks are completed.
+    const taskGate = await canCloseComplaint(complaint.id);
+    if (!taskGate.canClose) {
+      return NextResponse.json(
+        {
+          error: `Cannot close grievance while ${taskGate.incomplete.length} required linked task(s) remain incomplete.`,
+          incomplete_tasks: taskGate.incomplete,
+        },
+        { status: 409 }
+      );
+    }
+
     // Update Complaint Status to CLOSED
     const updated = await prisma.complaint.update({
       where: { id: complaint.id },
@@ -69,6 +83,22 @@ export async function POST(
         status: 'CLOSED',
       },
     });
+
+    await prisma.$transaction(async (tx) => {
+      await WorkProgressService.syncStageDirect(tx, {
+        complaintId: complaint.id,
+        stageNumber: 8,
+        toStatus: 'COMPLETED',
+        actorId: user?.id,
+        actorName: user?.name,
+        actorRole: user?.role,
+        remark: closure_remarks,
+      });
+      await tx.complaintWorkCycle.updateMany({
+        where: { complaint_id: complaint.id, is_active: true },
+        data: { is_active: false, closed_at: new Date() },
+      });
+    }).catch(() => {});
 
     // Record Status History
     const statusHist = await prisma.complaintStatusHistory.create({

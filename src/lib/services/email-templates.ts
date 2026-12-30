@@ -136,6 +136,10 @@ function buildComplaintSummaryTable(input: {
   complaintToken: string;
   departmentName?: string | null;
   assignedOfficerName?: string | null;
+  citizenName?: string | null;
+  complaintTitle?: string | null;
+  locationText?: string | null;
+  submittedAt?: Date | string | null;
   category: string;
   description?: string | null;
   priority: string;
@@ -145,6 +149,30 @@ function buildComplaintSummaryTable(input: {
     ? null
     : SecurityGuard.redactPiiText(String(input.description || '')).trim().slice(0, 600);
 
+  const safeTitle = input.sensitive
+    ? null
+    : SecurityGuard.redactPiiText(String(input.complaintTitle || '')).trim().slice(0, 140);
+
+  const safeLocation = input.sensitive
+    ? null
+    : SecurityGuard.redactPiiText(String(input.locationText || '')).trim().slice(0, 200);
+
+  const formattedDate = input.submittedAt
+    ? new Date(input.submittedAt).toLocaleString('en-IN', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      })
+    : null;
+
+  const citizenRow =
+    !input.sensitive && input.citizenName
+      ? `<tr><td style="color:#6B7280;"><strong>Citizen Name</strong></td><td>${escapeHtml(input.citizenName)}</td></tr>`
+      : '';
+
+  const titleRow = safeTitle
+    ? `<tr><td style="color:#6B7280;"><strong>Complaint Title</strong></td><td>${escapeHtml(safeTitle)}</td></tr>`
+    : '';
+
   const deptRow = input.departmentName
     ? `<tr><td style="color:#6B7280;"><strong>Department</strong></td><td>${escapeHtml(input.departmentName)}</td></tr>`
     : '';
@@ -153,8 +181,16 @@ function buildComplaintSummaryTable(input: {
     ? `<tr><td style="color:#6B7280;"><strong>Assigned Officer</strong></td><td>${escapeHtml(input.assignedOfficerName)}</td></tr>`
     : '';
 
+  const locationRow = safeLocation
+    ? `<tr><td style="color:#6B7280;"><strong>Location / Ward</strong></td><td>${escapeHtml(safeLocation)}</td></tr>`
+    : '';
+
+  const dateRow = formattedDate
+    ? `<tr><td style="color:#6B7280;"><strong>Submission Date</strong></td><td>${escapeHtml(formattedDate)}</td></tr>`
+    : '';
+
   const descRow = safeDescription
-    ? `<tr><td style="color:#6B7280;vertical-align:top;"><strong>Summary (Sanitised)</strong></td><td>${escapeHtml(safeDescription)}</td></tr>`
+    ? `<tr><td style="color:#6B7280;vertical-align:top;"><strong>Description</strong></td><td>${escapeHtml(safeDescription)}</td></tr>`
     : '';
 
   const restrictedNote = input.sensitive
@@ -162,12 +198,16 @@ function buildComplaintSummaryTable(input: {
     : '';
 
   return `
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#FAF8F4;border:1px solid #E5DFD3;border-radius:8px;font-size:13px;">
-      <tr><td style="color:#6B7280;width:38%;"><strong>Complaint ID</strong></td><td style="font-family:monospace;font-weight:700;color:#0D5C56;">${escapeHtml(input.complaintToken)}</td></tr>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#6B7280;width:38%;"><strong>Grievance ID</strong></td><td style="font-family:monospace;font-weight:700;color:#1D4E89;">${escapeHtml(input.complaintToken)}</td></tr>
+      ${citizenRow}
+      ${titleRow}
       ${deptRow}
       ${officerRow}
       <tr><td style="color:#6B7280;"><strong>Category</strong></td><td>${escapeHtml(input.category)}</td></tr>
-      <tr><td style="color:#6B7280;"><strong>Priority</strong></td><td><strong>${escapeHtml(input.priority)}</strong></td></tr>
+      ${locationRow}
+      ${dateRow}
+      <tr><td style="color:#6B7280;"><strong>Urgency / Priority</strong></td><td><strong>${escapeHtml(input.priority)}</strong></td></tr>
       ${descRow}
     </table>
     ${restrictedNote}
@@ -206,6 +246,10 @@ export function renderNewComplaintAdminEmail(input: {
 export function renderNewComplaintOfficerEmail(input: {
   recipientName?: string | null;
   departmentName?: string | null;
+  citizenName?: string | null;
+  complaintTitle?: string | null;
+  locationText?: string | null;
+  submittedAt?: Date | string | null;
   complaintToken: string;
   category: string;
   description?: string | null;
@@ -240,6 +284,10 @@ export function renderAssignmentEmail(input: {
   recipientName?: string | null;
   departmentName?: string | null;
   assignedOfficerName?: string | null;
+  citizenName?: string | null;
+  complaintTitle?: string | null;
+  locationText?: string | null;
+  submittedAt?: Date | string | null;
   complaintToken: string;
   category: string;
   description?: string | null;
@@ -277,25 +325,34 @@ export function renderOfficerVerificationEmail(input: {
   recipientName?: string | null;
   verifyUrl: string;
   expiresHours?: number;
+  needsPasswordSetup?: boolean;
   simulated?: boolean;
 }): { subject: string; html: string } {
   const hrs = input.expiresHours || 24;
+  const actionLine = input.needsPasswordSetup
+    ? 'A staff officer account has been created for you. Click the activation button below to <strong>set your password</strong>, activate your account, and verify your email address:'
+    : 'Click the one-time verification button below to activate email notifications for this desk:';
+
   const bodyHtml = `
     <p style="margin:0 0 12px 0;">Hello <strong>${escapeHtml(input.recipientName || 'Municipal Officer')}</strong>,</p>
-    <p style="margin:0 0 14px 0;">The Main Administrator configured your email address to receive grievance assignment notifications for <strong>${escapeHtml(input.targetLabel)}</strong>.</p>
-    <p style="margin:0 0 14px 0;">Click the one-time verification button below within <strong>${hrs} hours</strong> to activate email notifications for this desk:</p>
+    <p style="margin:0 0 14px 0;">The Main Administrator assigned you to receive grievance notifications for <strong>${escapeHtml(input.targetLabel)}</strong>.</p>
+    <p style="margin:0 0 14px 0;">${actionLine} (Expires in <strong>${hrs} hours</strong>.)</p>
   `;
 
   return {
-    subject: stripHeaderNewlines(`[JanSahayak AI] Verify Officer Notification Email (${input.targetLabel})`),
+    subject: stripHeaderNewlines(
+      input.needsPasswordSetup
+        ? `[JanSahayak AI] Activate Officer Account & Set Password (${input.targetLabel})`
+        : `[JanSahayak AI] Verify Officer Notification Email (${input.targetLabel})`
+    ),
     html: renderEmailShell({
-      preheader: `Verify your officer notification email for ${input.targetLabel}`,
-      heading: 'Verify Officer Notification Email',
+      preheader: `Activate and verify notification email for ${input.targetLabel}`,
+      heading: input.needsPasswordSetup ? 'Activate Officer Account' : 'Verify Officer Notification Email',
       badgeText: `Expires in ${hrs} hours · One-Time Link`,
-      badgeColor: '#0D5C56',
+      badgeColor: '#1D4E89',
       bodyHtml,
       ctaUrl: input.verifyUrl,
-      ctaLabel: 'Verify Email Address',
+      ctaLabel: input.needsPasswordSetup ? 'Activate Account & Set Password' : 'Verify Email Address',
       simulated: input.simulated,
       footerNote: 'If you did not expect this assignment configuration, you may ignore this email without clicking the link.',
     }),
