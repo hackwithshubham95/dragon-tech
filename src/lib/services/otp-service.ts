@@ -1,7 +1,10 @@
-// JanSahayak AI - DB-Backed Email OTP Challenge Service
-// Zero-migration PostgreSQL table (auto-created idempotently via CREATE TABLE IF NOT EXISTS)
-// Stores ONLY HMAC-SHA256 hashes of OTP codes — never plaintext OTPs.
-// Enforces 10-min TTL, 60s resend cooldown, max 5 failed attempts, and atomic single-use.
+// JanSahayak AI - DB-Backed 2-Step Email OTP Challenge Service
+// Zero-migration PostgreSQL table (auto-created/upgraded idempotently).
+// Stores ONLY HMAC-SHA256 hashes of OTP codes — never plaintext OTPs or plaintext passwords.
+// Supports both:
+//   (a) 2-Step Sign-In (existing Citizen & Admin accounts, password checked first)
+//   (b) Verified Citizen Registration (full profile saved with scrypt password hash,
+//       created in public.users ONLY after email OTP verification succeeds)
 
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
@@ -12,8 +15,15 @@ export const OTP_MAX_ATTEMPTS = 5;
 
 export type OtpPortal = 'citizen' | 'admin';
 
+export interface SignupPayload {
+  name: string;
+  phone: string;
+  password_hash: string;
+  language?: string;
+}
+
 const globalForOtp = globalThis as unknown as {
-  __jansahayakOtpTableReady?: Promise<void>;
+  __jansahayakOtpTableReadyV2?: Promise<void>;
   __jansahayakDevOtpSecret?: string;
 };
 
@@ -48,8 +58,8 @@ function timingSafeHexEqual(a: string, b: string): boolean {
 }
 
 export async function ensureOtpTable(): Promise<void> {
-  if (!globalForOtp.__jansahayakOtpTableReady) {
-    globalForOtp.__jansahayakOtpTableReady = (async () => {
+  if (!globalForOtp.__jansahayakOtpTableReadyV2) {
+    globalForOtp.__jansahayakOtpTableReadyV2 = (async () => {
       await prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS login_otp_challenges (
           id TEXT PRIMARY KEY,
@@ -59,21 +69,26 @@ export async function ensureOtpTable(): Promise<void> {
           nonce TEXT NOT NULL,
           otp_hash TEXT NOT NULL,
           attempts INTEGER NOT NULL DEFAULT 0,
+          signup_payload TEXT,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           expires_at TIMESTAMPTZ NOT NULL,
           used_at TIMESTAMPTZ
         )
       `);
       await prisma.$executeRawUnsafe(`
+        ALTER TABLE login_otp_challenges
+        ADD COLUMN IF NOT EXISTS signup_payload TEXT
+      `);
+      await prisma.$executeRawUnsafe(`
         CREATE INDEX IF NOT EXISTS idx_login_otp_email_portal_created
         ON login_otp_challenges (email, portal, created_at DESC)
       `);
     })().catch((err) => {
-      globalForOtp.__jansahayakOtpTableReady = undefined;
+      globalForOtp.__jansahayakOtpTableReadyV2 = undefined;
       throw err;
     });
   }
-  await globalForOtp.__jansahayakOtpTableReady;
+  await globalForOtp.__jansahayakOtpTableReadyV2;
 }
 
 export function generateOtpCode(): string {
@@ -84,6 +99,7 @@ export async function issueOtpChallenge(params: {
   email: string;
   portal: OtpPortal;
   userId: string;
+  signupPayload?: SignupPayload | null;
 }): Promise<
   | { ok: true; id: string; otpCode: string; expiresAt: Date }
   | { ok: false; retryAfterSeconds: number }
@@ -92,7 +108,6 @@ export async function issueOtpChallenge(params: {
 
   const normalizedEmail = params.email.trim().toLowerCase();
 
-  // Check 60-second resend cooldown for this email & portal
   const recent = await prisma.$queryRaw<Array<{ created_at: Date }>>`
     SELECT created_at
     FROM login_otp_challenges
@@ -126,10 +141,11 @@ export async function issueOtpChallenge(params: {
   const otpCode = generateOtpCode();
   const otpHash = hashOtp(normalizedEmail, params.portal, nonce, otpCode);
   const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
+  const serializedSignup = params.signupPayload ? JSON.stringify(params.signupPayload) : null;
 
   await prisma.$executeRaw`
-    INSERT INTO login_otp_challenges (id, email, portal, user_id, nonce, otp_hash, attempts, expires_at)
-    VALUES (${id}, ${normalizedEmail}, ${params.portal}, ${params.userId}, ${nonce}, ${otpHash}, 0, ${expiresAt})
+    INSERT INTO login_otp_challenges (id, email, portal, user_id, nonce, otp_hash, attempts, signup_payload, expires_at)
+    VALUES (${id}, ${normalizedEmail}, ${params.portal}, ${params.userId}, ${nonce}, ${otpHash}, 0, ${serializedSignup}, ${expiresAt})
   `;
 
   return { ok: true, id, otpCode, expiresAt };
@@ -153,7 +169,7 @@ export async function verifyAndConsumeOtp(params: {
   portal: OtpPortal;
   otpCode: string;
 }): Promise<
-  | { ok: true; userId: string }
+  | { ok: true; userId: string; signupPayload: SignupPayload | null }
   | { ok: false; status: number; error: string }
 > {
   await ensureOtpTable();
@@ -172,11 +188,12 @@ export async function verifyAndConsumeOtp(params: {
       nonce: string;
       otp_hash: string;
       attempts: number;
+      signup_payload: string | null;
       expires_at: Date;
       used_at: Date | null;
     }>
   >`
-    SELECT id, user_id, nonce, otp_hash, attempts, expires_at, used_at
+    SELECT id, user_id, nonce, otp_hash, attempts, signup_payload, expires_at, used_at
     FROM login_otp_challenges
     WHERE email = ${normalizedEmail}
       AND portal = ${params.portal}
@@ -225,7 +242,6 @@ export async function verifyAndConsumeOtp(params: {
     };
   }
 
-  // Atomic single-use mark so concurrent requests cannot reuse the same OTP
   const consumed = await prisma.$executeRaw`
     UPDATE login_otp_challenges
     SET used_at = NOW()
@@ -239,5 +255,14 @@ export async function verifyAndConsumeOtp(params: {
     return { ok: false, status: 401, error: 'This OTP is no longer valid. Please request a new OTP.' };
   }
 
-  return { ok: true, userId: challenge.user_id };
+  let signupPayload: SignupPayload | null = null;
+  if (challenge.signup_payload) {
+    try {
+      signupPayload = JSON.parse(challenge.signup_payload) as SignupPayload;
+    } catch {
+      signupPayload = null;
+    }
+  }
+
+  return { ok: true, userId: challenge.user_id, signupPayload };
 }

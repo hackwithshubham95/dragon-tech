@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from '@/lib/motion';
-import { Building2, CheckCircle2, Eye, EyeOff, KeyRound, MailCheck, Shield, Sparkles, UserRound } from 'lucide-react';
+import { Building2, CheckCircle2, Eye, EyeOff, Shield, ShieldCheck, Sparkles, UserRound } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import { Mark } from '@/components/Brand';
@@ -26,32 +26,49 @@ const DEMO_OFFICIALS = [
   { email: 'admin@jansahayak.gov.in', password: 'demo123', name: 'Sachin Thorat — Administrator' },
 ];
 
+function formatCountdown(totalSeconds: number): string {
+  const s = Math.max(0, totalSeconds);
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export default function LoginView() {
   const { t, lang } = useI18n();
-  const { login, demoMode, refreshProfile } = useAuth();
+  const { demoMode, refreshProfile } = useAuth();
   const router = useRouter();
+
   const [portal, setPortal] = useState<Portal>('citizen');
   const [mode, setMode] = useState<'in' | 'up'>('in');
-  const [authMethod, setAuthMethod] = useState<'password' | 'otp'>('password');
+  const [step, setStep] = useState<1 | 2>(1);
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [show, setShow] = useState(false);
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
+
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpExpiresIn, setOtpExpiresIn] = useState(0);
   const [devPreviewOtp, setDevPreviewOtp] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
 
+  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const isSignup = mode === 'up' && portal === 'citizen';
+
   useEffect(() => {
     setErr('');
     setNotice('');
-    setOtpSent(false);
-    setOtpCode('');
+    setStep(1);
+    setOtpDigits(['', '', '', '', '', '']);
     setDevPreviewOtp('');
-  }, [portal, mode, authMethod]);
+    setOtpCooldown(0);
+    setOtpExpiresIn(0);
+  }, [portal, mode]);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
@@ -59,23 +76,40 @@ export default function LoginView() {
     return () => clearTimeout(timer);
   }, [otpCooldown]);
 
-  const sendOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  useEffect(() => {
+    if (step !== 2 || otpExpiresIn <= 0) return;
+    const timer = setTimeout(() => setOtpExpiresIn((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [step, otpExpiresIn]);
+
+  useEffect(() => {
+    if (step === 2) {
+      setTimeout(() => otpInputRefs.current[0]?.focus(), 80);
+    }
+  }, [step]);
+
+  const requestOtp = async (payload: {
+    email: string;
+    password: string;
+    full_name?: string;
+    phone?: string;
+    signup: boolean;
+  }) => {
     setErr('');
     setNotice('');
     setDevPreviewOtp('');
-    if (!email.trim() || !email.includes('@')) {
-      setErr('Enter a valid email address to receive an OTP.');
-      return;
-    }
     setBusy(true);
     try {
       const res = await fetch('/api/auth/otp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: email.trim(),
+          email: payload.email,
+          password: payload.password,
           portal,
+          signup: payload.signup,
+          full_name: payload.full_name,
+          phone: payload.phone,
           language: lang,
         }),
       });
@@ -84,29 +118,143 @@ export default function LoginView() {
         if (typeof data.retryAfterSeconds === 'number') {
           setOtpCooldown(data.retryAfterSeconds);
         }
-        setErr(data.error || 'Failed to send OTP.');
+        setErr(data.error || 'Request failed. Please check your details.');
         return;
       }
-      setOtpSent(true);
-      setOtpCode('');
+
+      // Synthetic @jansahayak.gov.in demo accounts sign in cleanly right after password verification
+      if (data.otpRequired === false && data.user) {
+        await refreshProfile();
+        if (data.user.role !== 'CITIZEN') {
+          router.push('/admin');
+        } else {
+          router.push('/');
+        }
+        return;
+      }
+
+      setStep(2);
+      setOtpDigits(['', '', '', '', '', '']);
       setOtpCooldown(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 60);
-      setNotice(data.message || `A 6-digit OTP has been sent to ${email.trim()}.`);
+      setOtpExpiresIn((typeof data.expiresInMinutes === 'number' ? data.expiresInMinutes : 10) * 60);
       if (data.simulatedPreviewCode) {
         setDevPreviewOtp(String(data.simulatedPreviewCode));
       }
+      if (data.status === 'SENT') {
+        setNotice(`Verification code sent to ${payload.email}.`);
+      }
     } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : 'Network error sending OTP.');
+      setErr(e2 instanceof Error ? e2.message : 'Network error. Please try again.');
     } finally {
       setBusy(false);
     }
   };
 
-  const verifyOtp = async (e: React.FormEvent) => {
+  const handleStep1Submit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    // Read FormData directly so browser autofill values are never missed by React state
+    const fd = new FormData(e.currentTarget);
+    const emailVal = String(fd.get('email') || email || '').trim();
+    const passVal = String(fd.get('password') || password || '');
+    const nameVal = String(fd.get('full_name') || name || '').trim();
+    const phoneVal = String(fd.get('phone') || phone || '').trim();
+
+    if (emailVal !== email) setEmail(emailVal);
+    if (passVal !== password) setPassword(passVal);
+    if (isSignup) {
+      if (nameVal !== name) setName(nameVal);
+      if (phoneVal !== phone) setPhone(phoneVal);
+    }
+
+    if (!emailVal || !emailVal.includes('@')) {
+      setErr('Please enter a valid email address.');
+      return;
+    }
+    if (isSignup) {
+      if (nameVal.length < 2) {
+        setErr('Please enter your full name.');
+        return;
+      }
+      if (phoneVal.replace(/\D/g, '').length < 10) {
+        setErr('Please enter a valid 10-digit phone number.');
+        return;
+      }
+      if (passVal.trim().length < 6) {
+        setErr('Password must be at least 6 characters.');
+        return;
+      }
+    } else if (passVal.length < 4) {
+      setErr('Please enter your password.');
+      return;
+    }
+
+    await requestOtp({
+      email: emailVal,
+      password: passVal,
+      full_name: isSignup ? nameVal : undefined,
+      phone: isSignup ? phoneVal : undefined,
+      signup: isSignup,
+    });
+  };
+
+  const handleOtpChange = (index: number, raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '');
+    if (!digitsOnly) {
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[index] = '';
+        return next;
+      });
+      return;
+    }
+
+    if (digitsOnly.length > 1) {
+      const next = ['', '', '', '', '', ''];
+      for (let i = 0; i < Math.min(6, digitsOnly.length); i++) {
+        next[i] = digitsOnly[i];
+      }
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, digitsOnly.length);
+      otpInputRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    setOtpDigits((prev) => {
+      const next = [...prev];
+      next[index] = digitsOnly;
+      return next;
+    });
+    if (index < 5) {
+      otpInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpInputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      otpInputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      otpInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ['', '', '', '', '', ''];
+    for (let i = 0; i < pasted.length; i++) next[i] = pasted[i];
+    setOtpDigits(next);
+    otpInputRefs.current[Math.min(5, pasted.length)]?.focus();
+  };
+
+  const handleVerifySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
-    const cleaned = otpCode.replace(/\D/g, '').slice(0, 6);
-    if (cleaned.length !== 6) {
-      setErr('Enter the 6-digit OTP code from your email.');
+    const code = otpDigits.join('');
+    if (!/^\d{6}$/.test(code)) {
+      setErr('Please enter all 6 digits of the verification code.');
       return;
     }
     setBusy(true);
@@ -116,7 +264,7 @@ export default function LoginView() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: email.trim(),
-          otp: cleaned,
+          otp: code,
           portal,
         }),
       });
@@ -138,41 +286,15 @@ export default function LoginView() {
     }
   };
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErr('');
-    setNotice('');
-    if (!email.trim() || password.length < 4) {
-      setErr('Enter a valid email and password.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await login({
-        email: email.trim(),
-        password,
-        signup: mode === 'up' && portal === 'citizen',
-        full_name: name.trim(),
-        language: mode === 'up' && portal === 'citizen' ? lang : undefined,
-      });
-      if (!res.success || !res.user) {
-        setErr(res.error || 'Sign in failed');
-        return;
-      }
-      if (portal === 'admin' && res.user.role === 'CITIZEN') {
-        setErr(t('notOfficial'));
-        return;
-      }
-      if (res.user.role !== 'CITIZEN') {
-        router.push('/admin');
-      } else {
-        router.push('/');
-      }
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : 'Sign in failed');
-    } finally {
-      setBusy(false);
-    }
+  const handleResend = async () => {
+    if (busy || otpCooldown > 0) return;
+    await requestOtp({
+      email: email.trim(),
+      password,
+      full_name: isSignup ? name.trim() : undefined,
+      phone: isSignup ? phone.trim() : undefined,
+      signup: isSignup,
+    });
   };
 
   const demos = portal === 'citizen' ? DEMO_CITIZENS : DEMO_OFFICIALS;
@@ -197,8 +319,8 @@ export default function LoginView() {
 
           <div className="mt-9 space-y-3">
             {[
+              ['2-step email verification for real accounts', 'Password verified first, then 6-digit OTP sent to Gmail'],
               ['Token-based tracking with a 9-stage audit trail', 'Clerk → desk → engineer → sanction, all visible'],
-              ['SLA clocks on every department', 'Automatic escalation when deadlines slip'],
               ['Trilingual by design', 'English · मराठी · हिंदी across both portals'],
             ].map(([a, b]) => (
               <motion.div key={a} className="flex gap-3">
@@ -242,6 +364,7 @@ export default function LoginView() {
               ] as const).map(({ id, Icon, title, desc }) => (
                 <button
                   key={id}
+                  type="button"
                   onClick={() => {
                     setPortal(id);
                     setMode('in');
@@ -264,199 +387,216 @@ export default function LoginView() {
 
             <Card className="p-6">
               <AnimatePresence mode="wait">
-                <motion.div key={portal + mode}>
-                  <h2 className="font-display text-2xl">
-                    {portal === 'admin' ? t('adminPortal') : mode === 'up' ? t('signUp') : t('citizenPortal')}
-                  </h2>
-                  <p className="text-[13px] text-muted mt-1 mb-4">
-                    {portal === 'admin' ? t('adminPortalDesc') : t('citizenPortalDesc')}
-                  </p>
+                {step === 2 ? (
+                  <motion.div key={`${portal}-${mode}-otp`}>
+                    <h2 className="font-display text-2xl">Verify your email</h2>
 
-                  {mode === 'in' && (
-                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-paper border border-line mb-5">
+                    <div className="mt-3 mb-5 rounded-xl bg-paper border border-line px-3.5 py-2.5 text-[12.5px] text-muted flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        Code sent to <strong className="text-ink">{email.trim()}</strong>
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setAuthMethod('password')}
-                        className={cx(
-                          'flex items-center justify-center gap-1.5 py-2 rounded-lg text-[12.5px] font-bold transition',
-                          authMethod === 'password'
-                            ? 'bg-white text-ink shadow-sm border border-line'
-                            : 'text-muted hover:text-ink'
-                        )}
+                        onClick={() => {
+                          setStep(1);
+                          setErr('');
+                          setNotice('');
+                          setOtpDigits(['', '', '', '', '', '']);
+                          setDevPreviewOtp('');
+                        }}
+                        className="text-brand font-bold hover:underline shrink-0"
                       >
-                        <KeyRound className="w-3.5 h-3.5" /> Password
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAuthMethod('otp')}
-                        className={cx(
-                          'flex items-center justify-center gap-1.5 py-2 rounded-lg text-[12.5px] font-bold transition',
-                          authMethod === 'otp'
-                            ? 'bg-white text-brand shadow-sm border border-line'
-                            : 'text-muted hover:text-ink'
-                        )}
-                      >
-                        <MailCheck className="w-3.5 h-3.5" /> Email OTP
+                        Change
                       </button>
                     </div>
-                  )}
 
-                  {mode === 'in' && authMethod === 'otp' ? (
-                    otpSent ? (
-                      <form onSubmit={verifyOtp} className="space-y-4">
-                        <div className="rounded-xl bg-paper border border-line px-3.5 py-2.5 text-[12.5px] text-muted flex items-center justify-between gap-2">
-                          <span className="truncate">
-                            Code sent to <strong className="text-ink">{email.trim()}</strong>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOtpSent(false);
-                              setOtpCode('');
-                              setErr('');
-                              setNotice('');
-                              setDevPreviewOtp('');
+                    <form onSubmit={handleVerifySubmit} className="space-y-4">
+                      <div className="grid grid-cols-6 gap-2 sm:gap-2.5">
+                        {otpDigits.map((digit, idx) => (
+                          <input
+                            key={idx}
+                            ref={(el) => {
+                              otpInputRefs.current[idx] = el;
                             }}
-                            className="text-brand font-bold hover:underline shrink-0"
-                          >
-                            Change
-                          </button>
-                        </div>
-
-                        <Field label="Enter 6-digit Email OTP" required>
-                          <Input
                             type="text"
                             inputMode="numeric"
-                            autoComplete="one-time-code"
+                            autoComplete={idx === 0 ? 'one-time-code' : 'off'}
                             maxLength={6}
-                            value={otpCode}
-                            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                            placeholder="123456"
-                            className="text-center font-mono text-xl tracking-[0.45em] font-bold"
-                            required
+                            value={digit}
+                            onChange={(e) => handleOtpChange(idx, e.target.value)}
+                            onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                            onPaste={handleOtpPaste}
+                            aria-label={`OTP digit ${idx + 1}`}
+                            className="h-12 sm:h-14 w-full rounded-xl border border-line bg-white text-center font-mono text-xl font-bold text-ink focus:outline-none focus:border-brand focus:ring-2 focus:ring-accent/40 transition"
                           />
-                        </Field>
+                        ))}
+                      </div>
 
-                        {devPreviewOtp && (
-                          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-900">
-                            Simulated email mode (local preview): OTP is{' '}
-                            <span className="font-mono font-bold tracking-widest">{devPreviewOtp}</span>
-                          </div>
-                        )}
-
-                        {err && <ErrorNote message={err} />}
-                        {notice && (
-                          <div className="rounded-xl border border-[#BCDCC7] bg-ok-50 text-[#1F5E3A] px-4 py-3 text-sm font-medium">{notice}</div>
-                        )}
-
-                        <Button type="submit" loading={busy} size="lg" variant={portal === 'admin' ? 'dark' : 'primary'} className="w-full">
-                          Verify OTP & Sign In
-                        </Button>
-
-                        <div className="flex items-center justify-between text-[12px] text-muted pt-1">
-                          <span>Expires in 10 minutes</span>
-                          <button
-                            type="button"
-                            disabled={busy || otpCooldown > 0}
-                            onClick={() => void sendOtp()}
-                            className="font-bold text-brand hover:underline disabled:text-muted disabled:no-underline"
-                          >
-                            {otpCooldown > 0 ? `Resend in ${otpCooldown}s` : 'Resend OTP'}
-                          </button>
-                        </div>
-                      </form>
-                    ) : (
-                      <form onSubmit={sendOtp} className="space-y-4">
-                        <Field label={t('email')} required>
-                          <Input
-                            type="email"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            placeholder="yourname@gmail.com"
-                            required
-                          />
-                        </Field>
-                        <p className="text-[11.5px] text-muted leading-relaxed">
-                          We&apos;ll email a 6-digit one-time code to sign in securely (works for real email accounts; use Password for demo <span className="font-mono">@jansahayak.gov.in</span> accounts).
-                        </p>
-
-                        {err && <ErrorNote message={err} />}
-                        {notice && (
-                          <div className="rounded-xl border border-[#BCDCC7] bg-ok-50 text-[#1F5E3A] px-4 py-3 text-sm font-medium">{notice}</div>
-                        )}
-
-                        <Button type="submit" loading={busy} size="lg" variant={portal === 'admin' ? 'dark' : 'primary'} className="w-full">
-                          Send OTP to Email
-                        </Button>
-                      </form>
-                    )
-                  ) : (
-                  <form onSubmit={submit} className="space-y-4">
-                    {mode === 'up' && portal === 'citizen' && (
-                      <Field label={t('fullName')} required>
-                        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Sunita Pawar" required />
-                      </Field>
-                    )}
-                    <Field label={t('email')} required>
-                      <Input
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder={portal === 'admin' ? 'admin@jansahayak.gov.in' : 'citizen@jansahayak.gov.in'}
-                        required
-                      />
-                    </Field>
-                    <Field label={t('password')} required>
-                      <div className="relative">
-                        <Input
-                          type={show ? 'text' : 'password'}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className="pr-11"
-                          required
-                        />
+                      <div className="flex items-center justify-between text-[12px] text-muted pt-0.5">
+                        <span>
+                          {otpExpiresIn > 0
+                            ? `Expires in ${formatCountdown(otpExpiresIn)}`
+                            : 'Code expired — please resend'}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => setShow((s) => !s)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                          disabled={busy || otpCooldown > 0}
+                          onClick={() => void handleResend()}
+                          className="font-bold text-brand hover:underline disabled:text-muted disabled:no-underline"
                         >
-                          {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {otpCooldown > 0 ? `Resend OTP (${otpCooldown}s)` : 'Resend OTP'}
                         </button>
                       </div>
-                    </Field>
 
-                    {err && <ErrorNote message={err} />}
-                    {notice && (
-                      <div className="rounded-xl border border-[#BCDCC7] bg-ok-50 text-[#1F5E3A] px-4 py-3 text-sm font-medium">{notice}</div>
+                      {devPreviewOtp && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-900">
+                          Simulated email mode (local preview): OTP is{' '}
+                          <span className="font-mono font-bold tracking-widest">{devPreviewOtp}</span>
+                        </div>
+                      )}
+
+                      {err && <ErrorNote message={err} />}
+                      {notice && !err && (
+                        <div className="rounded-xl border border-[#BCDCC7] bg-ok-50 text-[#1F5E3A] px-4 py-2.5 text-[12.5px] font-medium">
+                          {notice}
+                        </div>
+                      )}
+
+                      <Button
+                        type="submit"
+                        loading={busy}
+                        size="lg"
+                        variant={portal === 'admin' ? 'dark' : 'primary'}
+                        className="w-full"
+                      >
+                        {isSignup ? 'Verify & Create Account' : 'Verify & Sign In'}
+                      </Button>
+
+                      <p className="text-center text-[11.5px] text-muted flex items-center justify-center gap-1.5 pt-1">
+                        <ShieldCheck className="w-3.5 h-3.5 text-brand" />
+                        Protected by 2-step email verification
+                      </p>
+                    </form>
+                  </motion.div>
+                ) : (
+                  <motion.div key={`${portal}-${mode}-step1`}>
+                    <h2 className="font-display text-2xl">
+                      {isSignup ? t('signUp') : portal === 'admin' ? t('adminPortal') : t('login')}
+                    </h2>
+                    <p className="text-[13px] text-muted mt-1 mb-5">
+                      {isSignup
+                        ? 'Enter your details to create a verified citizen account.'
+                        : portal === 'admin'
+                          ? t('adminPortalDesc')
+                          : t('citizenPortalDesc')}
+                    </p>
+
+                    <form onSubmit={handleStep1Submit} noValidate className="space-y-4">
+                      {isSignup && (
+                        <Field label={t('fullName')} required>
+                          <Input
+                            name="full_name"
+                            autoComplete="name"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="Sunita Pawar"
+                            required
+                          />
+                        </Field>
+                      )}
+
+                      <Field label={t('email')} required>
+                        <Input
+                          type="email"
+                          name="email"
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder={portal === 'admin' ? 'official@gmail.com' : 'yourname@gmail.com'}
+                          required
+                        />
+                      </Field>
+
+                      {isSignup && (
+                        <Field label={t('phone')} required>
+                          <Input
+                            type="tel"
+                            name="phone"
+                            autoComplete="tel"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="+91 98220 12345"
+                            required
+                          />
+                        </Field>
+                      )}
+
+                      <Field label={t('password')} required>
+                        <div className="relative">
+                          <Input
+                            type={show ? 'text' : 'password'}
+                            name="password"
+                            autoComplete={isSignup ? 'new-password' : 'current-password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="••••••••"
+                            className="pr-11"
+                            required
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShow((s) => !s)}
+                            aria-label={show ? 'Hide password' : 'Show password'}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                          >
+                            {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </Field>
+
+                      {err && <ErrorNote message={err} />}
+                      {notice && (
+                        <div className="rounded-xl border border-[#BCDCC7] bg-ok-50 text-[#1F5E3A] px-4 py-3 text-sm font-medium">
+                          {notice}
+                        </div>
+                      )}
+
+                      <Button
+                        type="submit"
+                        loading={busy}
+                        size="lg"
+                        variant={portal === 'admin' ? 'dark' : 'primary'}
+                        className="w-full"
+                      >
+                        {isSignup ? 'Send Verification OTP' : 'Continue & Send OTP'}
+                      </Button>
+                    </form>
+
+                    {portal === 'citizen' && (
+                      <p className="text-center text-[13px] text-muted mt-5">
+                        {mode === 'in' ? 'New to JanSahayak?' : 'Already registered?'}{' '}
+                        <button
+                          type="button"
+                          onClick={() => setMode(mode === 'in' ? 'up' : 'in')}
+                          className="font-bold text-brand hover:underline"
+                        >
+                          {mode === 'in' ? t('signUp') : t('login')}
+                        </button>
+                      </p>
                     )}
 
-                    <Button type="submit" loading={busy} size="lg" variant={portal === 'admin' ? 'dark' : 'primary'} className="w-full">
-                      {mode === 'up' ? t('signUp') : t('login')}
-                    </Button>
-                  </form>
-                  )}
-
-                  {portal === 'citizen' && (
-                    <p className="text-center text-[13px] text-muted mt-5">
-                      {mode === 'in' ? 'New to JanSahayak?' : 'Already registered?'}{' '}
-                      <button type="button" onClick={() => setMode(mode === 'in' ? 'up' : 'in')} className="font-bold text-brand hover:underline">
-                        {mode === 'in' ? t('signUp') : t('login')}
-                      </button>
-                    </p>
-                  )}
-
-                  {portal === 'admin' && (
-                    <p className="text-[12px] text-muted mt-4 flex items-start gap-2 bg-paper rounded-xl p-3 border border-line">
-                      <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-brand" />
-                      {t('adminPortalDesc')}
-                    </p>
-                  )}
-                </motion.div>
+                    {portal === 'admin' && (
+                      <p className="text-[12px] text-muted mt-4 flex items-start gap-2 bg-paper rounded-xl p-3 border border-line">
+                        <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-brand" />
+                        Real official emails verify via a 6-digit OTP after password check.
+                      </p>
+                    )}
+                  </motion.div>
+                )}
               </AnimatePresence>
             </Card>
 
-            {demoMode && (
+            {demoMode && step === 1 && (
               <Card className="mt-4 p-4">
                 <p className="text-[11px] uppercase tracking-wider text-muted font-bold flex items-center gap-1.5 mb-2.5">
                   <Sparkles className="w-3.5 h-3.5 text-accent" /> {t('demoAccounts')}
@@ -470,7 +610,6 @@ export default function LoginView() {
                         setEmail(d.email);
                         setPassword(d.password);
                         setMode('in');
-                        setAuthMethod('password');
                       }}
                       className="flex items-center justify-between gap-3 text-left px-3 py-2 rounded-xl border border-line bg-white hover:border-brand-400 hover:bg-brand-50/50 transition group"
                     >
@@ -485,7 +624,7 @@ export default function LoginView() {
                   ))}
                 </div>
                 <p className="text-[11px] text-muted mt-2.5">
-                  Password for every demo account: <span className="font-mono font-bold">demo123</span>
+                  Password: <span className="font-mono font-bold">demo123</span> · Demo <span className="font-mono">@jansahayak.gov.in</span> accounts skip email OTP automatically.
                 </p>
               </Card>
             )}
