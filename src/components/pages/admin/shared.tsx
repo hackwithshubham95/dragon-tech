@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Lock, RefreshCw } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
 import { useAuth } from '@/context/AuthContext';
-import { canAccess, canonicalRole, type ModuleId } from '@/lib/roles';
+import { canAccess, canonicalRole, defaultDashboardForDesignation, type ModuleId } from '@/lib/roles';
 import { GButton, GEmpty, Panel } from '@/components/gov-ui';
 import { Button, Card, EmptyState, ErrorNote, SkeletonRows } from '@/components/ui';
 
@@ -13,6 +13,7 @@ export function AccessGate({ module, children }: { module: ModuleId; children: R
   const { designation } = useAuth();
   if (designation === 'citizen' || !canAccess(designation, module)) {
     const label = designation === 'citizen' ? 'Citizen' : canonicalRole(designation).label;
+    const homeHref = designation === 'citizen' ? '/' : defaultDashboardForDesignation(designation);
     return (
       <Panel>
         <GEmpty
@@ -20,8 +21,8 @@ export function AccessGate({ module, children }: { module: ModuleId; children: R
           title="This module is outside your role scope"
           hint={`The ${label} role does not carry rights for this console. Request elevation from the Administrator.`}
           action={
-            <Link href="/admin">
-              <GButton variant="outline">Back to Command Center</GButton>
+            <Link href={homeHref}>
+              <GButton variant="outline">Go to my workspace</GButton>
             </Link>
           }
         />

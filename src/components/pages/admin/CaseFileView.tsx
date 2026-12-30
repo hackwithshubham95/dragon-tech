@@ -37,7 +37,7 @@ import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import { AccessGate } from './shared';
-import { isReadOnly } from '@/lib/roles';
+import { canRoleAction, defaultDashboardForDesignation, isReadOnly } from '@/lib/roles';
 import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 
 export default function CaseFileView({ id }: { id: string }) {
@@ -45,6 +45,9 @@ export default function CaseFileView({ id }: { id: string }) {
   const { profile, designation } = useAuth();
   const meta = useMeta();
   const { maskPII } = useGov();
+  const canEmailAdmin = canRoleAction(designation, 'email_admin');
+  const effectiveMaskPII = canRoleAction(designation, 'unmask_pii') ? maskPII : true;
+  const homeHref = defaultDashboardForDesignation(designation);
 
   const [g, setG] = useState<Grievance | null>(null);
   const [events, setEvents] = useState<GEvent[]>([]);
@@ -74,9 +77,11 @@ export default function CaseFileView({ id }: { id: string }) {
         fetch(`/api/complaints/${encodeURIComponent(id)}/trace?view=OFFICER`)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
-        fetch(`/api/admin/emails?complaint_id=${encodeURIComponent(id)}`, { cache: 'no-store' })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+        canEmailAdmin
+          ? fetch(`/api/admin/emails?complaint_id=${encodeURIComponent(id)}`, { cache: 'no-store' })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (rows[0] || !silent) setG(rows[0] || null);
       if (ev !== null) setEvents(ev);
@@ -94,7 +99,7 @@ export default function CaseFileView({ id }: { id: string }) {
         setLoading(false);
       }
     }
-  }, [id, t]);
+  }, [id, t, canEmailAdmin]);
 
   useEffect(() => {
     load(false);
@@ -139,7 +144,7 @@ export default function CaseFileView({ id }: { id: string }) {
       <AdminShell>
         <Card className="p-10 text-center">
           <p className="font-display text-lg">{t('noData')}</p>
-          <Link href="/admin" className="inline-block mt-4">
+          <Link href={homeHref} className="inline-block mt-4">
             <Button variant="outline">{t('navOverview')}</Button>
           </Link>
         </Card>
@@ -154,8 +159,8 @@ export default function CaseFileView({ id }: { id: string }) {
     <AdminShell>
       <AccessGate module="grid">
       <div className="max-w-6xl mx-auto space-y-5">
-        <Link href="/admin" className="inline-flex items-center gap-1.5 text-[13px] font-bold text-muted hover:text-brand">
-          <ArrowLeft className="w-4 h-4" /> {t('navOverview')}
+        <Link href={homeHref} className="inline-flex items-center gap-1.5 text-[13px] font-bold text-muted hover:text-brand">
+          <ArrowLeft className="w-4 h-4" /> Back to workspace
         </Link>
 
         {err && <ErrorNote message={err} onRetry={() => load(false)} />}
@@ -439,7 +444,7 @@ export default function CaseFileView({ id }: { id: string }) {
                         <Star key={i} className={cx('w-4 h-4', i < f.rating ? 'fill-accent text-accent' : 'text-[#D9D2C4]')} />
                       ))}
                       <span className="text-[11px] text-muted ml-1.5">
-                        {pii(f.citizen_name, maskPII)} · {fmtDate(f.created_at)}
+                        {pii(f.citizen_name, effectiveMaskPII)} · {fmtDate(f.created_at)}
                       </span>
                     </div>
                     <p className="text-[13px] text-muted">{f.comment || '—'}</p>
@@ -448,83 +453,85 @@ export default function CaseFileView({ id }: { id: string }) {
               </Card>
             )}
 
-            <Card className="p-5">
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="font-display text-xl flex items-center gap-2">
-                  <Mail className="w-5 h-5 text-brand" /> {t('caseEmailStatusTitle')}
-                </h2>
-                {g.needs_officer && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    loading={emailBusyId === 'SEND_NOW'}
-                    onClick={async () => {
-                      setEmailBusyId('SEND_NOW');
-                      try {
-                        await fetch('/api/admin/emails', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ action: 'SEND_NOW', complaintId: g.id }),
-                        });
-                        await load();
-                      } finally {
-                        setEmailBusyId(null);
-                      }
-                    }}
-                  >
-                    <Send className="w-3.5 h-3.5" /> {t('sendNowLabel')}
-                  </Button>
-                )}
-              </div>
-              {emailLogs.length === 0 ? (
-                <p className="text-[12.5px] text-muted">
-                  No email notification rows recorded for this grievance yet (or admin access required).
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {emailLogs.map((el) => (
-                    <div key={el.id} className="rounded-xl border border-line bg-paper p-3 text-xs space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono font-bold text-ink">{el.notification_type}</span>
-                        <span className="px-2 py-0.5 rounded-full font-bold text-[10.5px] bg-white border border-line">
-                          {el.status} · {el.provider === 'simulated' || el.status === 'SIMULATED' ? 'Simulated' : 'Real'}
-                        </span>
-                      </div>
-                      <p className="text-muted">
-                        To: <strong className="text-ink">{el.recipient_email}</strong>
-                        {el.cc ? ` · ${t('ccLabel')}: ${el.cc}` : ''}
-                      </p>
-                      <p className="text-[11px] text-muted">
-                        Attempts: {el.attempt_count} · {fmtDate(el.sent_at || el.created_at)}
-                      </p>
-                      {el.error_message && <p className="text-[11px] text-danger">{el.error_message}</p>}
-                      {el.status === 'FAILED' && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          loading={emailBusyId === el.id}
-                          onClick={async () => {
-                            setEmailBusyId(el.id);
-                            try {
-                              await fetch('/api/admin/emails', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ action: 'RETRY', logId: el.id }),
-                              });
-                              await load();
-                            } finally {
-                              setEmailBusyId(null);
-                            }
-                          }}
-                        >
-                          {t('retryEmailLabel')}
-                        </Button>
-                      )}
-                    </div>
-                  ))}
+            {canEmailAdmin && (
+              <Card className="p-5">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h2 className="font-display text-xl flex items-center gap-2">
+                    <Mail className="w-5 h-5 text-brand" /> {t('caseEmailStatusTitle')}
+                  </h2>
+                  {g.needs_officer && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={emailBusyId === 'SEND_NOW'}
+                      onClick={async () => {
+                        setEmailBusyId('SEND_NOW');
+                        try {
+                          await fetch('/api/admin/emails', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ action: 'SEND_NOW', complaintId: g.id }),
+                          });
+                          await load();
+                        } finally {
+                          setEmailBusyId(null);
+                        }
+                      }}
+                    >
+                      <Send className="w-3.5 h-3.5" /> {t('sendNowLabel')}
+                    </Button>
+                  )}
                 </div>
-              )}
-            </Card>
+                {emailLogs.length === 0 ? (
+                  <p className="text-[12.5px] text-muted">
+                    No email notification rows recorded for this grievance yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {emailLogs.map((el) => (
+                      <div key={el.id} className="rounded-xl border border-line bg-paper p-3 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-ink">{el.notification_type}</span>
+                          <span className="px-2 py-0.5 rounded-full font-bold text-[10.5px] bg-white border border-line">
+                            {el.status} · {el.provider === 'simulated' || el.status === 'SIMULATED' ? 'Simulated' : 'Real'}
+                          </span>
+                        </div>
+                        <p className="text-muted">
+                          To: <strong className="text-ink">{el.recipient_email}</strong>
+                          {el.cc ? ` · ${t('ccLabel')}: ${el.cc}` : ''}
+                        </p>
+                        <p className="text-[11px] text-muted">
+                          Attempts: {el.attempt_count} · {fmtDate(el.sent_at || el.created_at)}
+                        </p>
+                        {el.error_message && <p className="text-[11px] text-danger">{el.error_message}</p>}
+                        {el.status === 'FAILED' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            loading={emailBusyId === el.id}
+                            onClick={async () => {
+                              setEmailBusyId(el.id);
+                              try {
+                                await fetch('/api/admin/emails', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ action: 'RETRY', logId: el.id }),
+                                });
+                                await load();
+                              } finally {
+                                setEmailBusyId(null);
+                              }
+                            }}
+                          >
+                            {t('retryEmailLabel')}
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            )}
 
             <Card className="p-5">
               <h2 className="font-display text-xl mb-2">Audit summary</h2>

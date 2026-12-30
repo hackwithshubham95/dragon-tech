@@ -7,10 +7,14 @@ import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
 import { uploadEvidence, type Lang } from '@/lib/ui-api';
 import {
+  broadcastChatHistorySync,
+  clearAccountChatHistory,
   getChatHistoryStorageKey,
   isChatSessionExpired,
   loadAccountChatHistory,
+  normalizeChatAccountEmail,
   saveAccountChatHistory,
+  subscribeChatHistorySync,
 } from '@/lib/chat-history';
 import {
   Send,
@@ -505,7 +509,8 @@ export default function AiChatbot({
   const meta = useMeta();
   const { lang, t } = useI18n();
   const copy = CHAT_COPY[lang] || CHAT_COPY.en;
-  const accountKey = getChatHistoryStorageKey(user?.id);
+  const accountEmail = normalizeChatAccountEmail(user?.email);
+  const accountKey = getChatHistoryStorageKey(user?.id, accountEmail);
 
   const [messages, setMessages] = useState<Message[]>(() => [
     {
@@ -519,6 +524,12 @@ export default function AiChatbot({
 
   const loadedAccountKeyRef = useRef<string | null>(null);
   const sessionCreatedAtRef = useRef<number | null>(null);
+  const sessionUpdatedAtRef = useRef<number | null>(null);
+  const applyingRemoteRef = useRef(false);
+  const serverSyncAvailableRef = useRef<boolean | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const instanceIdRef = useRef<string>(`chat-${Math.random().toString(36).slice(2, 10)}`);
+  const [serverSynced, setServerSynced] = useState(false);
 
   const [inputText, setInputText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
@@ -715,45 +726,319 @@ export default function AiChatbot({
     };
   }, []);
 
-  // Restore per-account 48h chat history whenever auth settles or the signed-in account switches
-  useEffect(() => {
-    if (authLoading || typeof window === 'undefined') return;
-    if (loadedAccountKeyRef.current === accountKey) return;
-
-    const activeCopy = CHAT_COPY[lang] || CHAT_COPY.en;
-    const welcomeMsg: Message = {
+  // Helper to construct localized welcome message
+  const makeWelcomeMessage = (targetLang: Lang): Message => {
+    const activeCopy = CHAT_COPY[targetLang] || CHAT_COPY.en;
+    return {
       id: 'welcome-msg',
       role: 'assistant',
       content: activeCopy.welcomeContent,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       quickReplies: activeCopy.welcomeQuickReplies,
     };
+  };
 
-    const restored = loadAccountChatHistory(window.localStorage, user?.id, welcomeMsg);
+  // Restore per-account-email 48h chat history locally, then pull canonical server history
+  useEffect(() => {
+    if (authLoading || typeof window === 'undefined') return;
+    if (loadedAccountKeyRef.current === accountKey) return;
+
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+
+    const welcomeMsg = makeWelcomeMessage(lang);
+    const restored = loadAccountChatHistory(
+      window.localStorage,
+      user?.id,
+      welcomeMsg,
+      Date.now(),
+      accountEmail
+    );
+    applyingRemoteRef.current = true;
     sessionCreatedAtRef.current = restored.createdAt;
+    sessionUpdatedAtRef.current = restored.updatedAt;
     loadedAccountKeyRef.current = accountKey;
+    serverSyncAvailableRef.current = null;
+    setServerSynced(false);
     setEditingDraftId(null);
     setVoiceError('');
     setInputText('');
     setMessages(restored.messages);
-  }, [authLoading, accountKey, user?.id, lang]);
 
-  // Persist account chat history while keeping the original creation timestamp for 48h expiry
+    if (!accountEmail) return;
+
+    let cancelled = false;
+    fetch('/api/ai/chat/history', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data || loadedAccountKeyRef.current !== accountKey) return;
+        if (data.synced === false && data.reason === 'TABLE_NOT_MIGRATED') {
+          serverSyncAvailableRef.current = false;
+          setServerSynced(false);
+          return;
+        }
+        if (data.synced !== true) return;
+        serverSyncAvailableRef.current = true;
+        setServerSynced(true);
+
+        const serverMsgs: Message[] = Array.isArray(data.messages)
+          ? data.messages.filter((m: any) => m && typeof m.id === 'string' && m.id !== 'welcome-msg')
+          : [];
+        const serverUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+        const localUpdatedAt = sessionUpdatedAtRef.current || 0;
+        const localHasMsgs = restored.messages.some((m) => m.id !== 'welcome-msg');
+
+        if (serverMsgs.length > 0 && serverUpdatedAt >= localUpdatedAt) {
+          const merged = [makeWelcomeMessage(lang), ...serverMsgs];
+          applyingRemoteRef.current = true;
+          sessionCreatedAtRef.current =
+            typeof data.createdAt === 'number' ? data.createdAt : sessionCreatedAtRef.current;
+          sessionUpdatedAtRef.current = serverUpdatedAt;
+          saveAccountChatHistory(
+            window.localStorage,
+            user?.id,
+            merged,
+            sessionCreatedAtRef.current,
+            Date.now(),
+            accountEmail,
+            serverUpdatedAt
+          );
+          setMessages(merged);
+        } else if (localHasMsgs && serverMsgs.length === 0) {
+          // Promote existing local email history to Neon once
+          fetch('/api/ai/chat/history', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              messages: restored.messages.filter((m) => m.id !== 'welcome-msg'),
+              createdAt: sessionCreatedAtRef.current,
+              updatedAt: sessionUpdatedAtRef.current || Date.now(),
+            }),
+          })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((saved) => {
+              if (!cancelled && saved?.synced && typeof saved.updatedAt === 'number') {
+                sessionUpdatedAtRef.current = saved.updatedAt;
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, accountKey, accountEmail, user?.id, lang]);
+
+  // Persist account chat history locally, broadcast across open tabs/widgets (0ms),
+  // and sync to Neon PostgreSQL for cross-device real-time updates by account email.
   useEffect(() => {
     if (authLoading || typeof window === 'undefined') return;
     if (loadedAccountKeyRef.current !== accountKey) return;
-    sessionCreatedAtRef.current = saveAccountChatHistory(
+
+    if (applyingRemoteRef.current) {
+      applyingRemoteRef.current = false;
+      return;
+    }
+
+    const nonWelcome = messages.filter((m) => m && m.id !== 'welcome-msg');
+    if (nonWelcome.length === 0) return;
+
+    const nowMs = Math.max(Date.now(), (sessionUpdatedAtRef.current || 0) + 1);
+    const createdAt = saveAccountChatHistory(
       window.localStorage,
       user?.id,
       messages,
-      sessionCreatedAtRef.current
+      sessionCreatedAtRef.current,
+      nowMs,
+      accountEmail,
+      nowMs
     );
-  }, [messages, authLoading, accountKey, user?.id]);
+    sessionCreatedAtRef.current = createdAt;
+    sessionUpdatedAtRef.current = nowMs;
+
+    broadcastChatHistorySync({
+      storageKey: accountKey,
+      accountEmail,
+      createdAt,
+      updatedAt: nowMs,
+      messages,
+      sourceId: instanceIdRef.current,
+    });
+
+    if (accountEmail && serverSyncAvailableRef.current !== false) {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        fetch('/api/ai/chat/history', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: nonWelcome,
+            createdAt,
+            updatedAt: nowMs,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((saved) => {
+            if (!saved || loadedAccountKeyRef.current !== accountKey) return;
+            if (saved.synced === false && saved.reason === 'TABLE_NOT_MIGRATED') {
+              serverSyncAvailableRef.current = false;
+              setServerSynced(false);
+              return;
+            }
+            if (saved.synced !== true) return;
+            serverSyncAvailableRef.current = true;
+            setServerSynced(true);
+            if (saved.conflict && Array.isArray(saved.messages)) {
+              const serverMsgs = saved.messages.filter(
+                (m: any) => m && typeof m.id === 'string' && m.id !== 'welcome-msg'
+              );
+              const merged = [makeWelcomeMessage(lang), ...serverMsgs];
+              applyingRemoteRef.current = true;
+              sessionCreatedAtRef.current = saved.createdAt ?? sessionCreatedAtRef.current;
+              sessionUpdatedAtRef.current = saved.updatedAt ?? sessionUpdatedAtRef.current;
+              saveAccountChatHistory(
+                window.localStorage,
+                user?.id,
+                merged,
+                sessionCreatedAtRef.current,
+                Date.now(),
+                accountEmail,
+                sessionUpdatedAtRef.current
+              );
+              setMessages(merged);
+            } else if (typeof saved.updatedAt === 'number') {
+              sessionUpdatedAtRef.current = saved.updatedAt;
+            }
+          })
+          .catch(() => {});
+      }, 200);
+    }
+  }, [messages, authLoading, accountKey, accountEmail, user?.id, lang]);
+
+  // Real-time sync listeners: BroadcastChannel + same-tab custom event + storage event (0ms)
+  // plus lightweight server polling every 5s while tab is visible (cross-device sync by email).
+  useEffect(() => {
+    if (authLoading || typeof window === 'undefined') return;
+    if (loadedAccountKeyRef.current !== accountKey) return;
+
+    const applyLocalReload = () => {
+      const restored = loadAccountChatHistory(
+        window.localStorage,
+        user?.id,
+        makeWelcomeMessage(lang),
+        Date.now(),
+        accountEmail
+      );
+      if ((restored.updatedAt || 0) === (sessionUpdatedAtRef.current || 0) && restored.messages.length === messages.length) {
+        return;
+      }
+      applyingRemoteRef.current = true;
+      sessionCreatedAtRef.current = restored.createdAt;
+      sessionUpdatedAtRef.current = restored.updatedAt;
+      setMessages(restored.messages);
+    };
+
+    const unsubscribe = subscribeChatHistorySync<Message>(
+      accountKey,
+      instanceIdRef.current,
+      (payload) => {
+        if (payload.cleared) {
+          applyingRemoteRef.current = true;
+          sessionCreatedAtRef.current = null;
+          sessionUpdatedAtRef.current = payload.updatedAt;
+          setMessages([makeWelcomeMessage(lang)]);
+          return;
+        }
+        if ((payload.updatedAt || 0) <= (sessionUpdatedAtRef.current || 0)) return;
+        const incoming = payload.messages.filter((m) => m && m.id !== 'welcome-msg');
+        if (incoming.length === 0) return;
+        applyingRemoteRef.current = true;
+        sessionCreatedAtRef.current = payload.createdAt;
+        sessionUpdatedAtRef.current = payload.updatedAt;
+        setMessages([makeWelcomeMessage(lang), ...incoming]);
+      },
+      applyLocalReload
+    );
+
+    const pullServer = () => {
+      if (!accountEmail || serverSyncAvailableRef.current === false) return;
+      if (document.visibilityState !== 'visible') return;
+      const since = sessionUpdatedAtRef.current || 0;
+      fetch(`/api/ai/chat/history?since=${since}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!data || loadedAccountKeyRef.current !== accountKey) return;
+          if (data.synced === false && data.reason === 'TABLE_NOT_MIGRATED') {
+            serverSyncAvailableRef.current = false;
+            setServerSynced(false);
+            return;
+          }
+          if (data.synced !== true || data.unchanged) return;
+          serverSyncAvailableRef.current = true;
+          setServerSynced(true);
+
+          const serverMsgs: Message[] = Array.isArray(data.messages)
+            ? data.messages.filter((m: any) => m && typeof m.id === 'string' && m.id !== 'welcome-msg')
+            : [];
+          const serverUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+
+          if (serverMsgs.length === 0 && data.updatedAt === null) {
+            // Remote cleared history on another device
+            if (sessionUpdatedAtRef.current) {
+              clearAccountChatHistory(window.localStorage, user?.id, accountEmail);
+              applyingRemoteRef.current = true;
+              sessionCreatedAtRef.current = null;
+              sessionUpdatedAtRef.current = null;
+              setMessages([makeWelcomeMessage(lang)]);
+            }
+            return;
+          }
+          if (serverMsgs.length > 0 && serverUpdatedAt > (sessionUpdatedAtRef.current || 0)) {
+            const merged = [makeWelcomeMessage(lang), ...serverMsgs];
+            applyingRemoteRef.current = true;
+            sessionCreatedAtRef.current =
+              typeof data.createdAt === 'number' ? data.createdAt : sessionCreatedAtRef.current;
+            sessionUpdatedAtRef.current = serverUpdatedAt;
+            saveAccountChatHistory(
+              window.localStorage,
+              user?.id,
+              merged,
+              sessionCreatedAtRef.current,
+              Date.now(),
+              accountEmail,
+              serverUpdatedAt
+            );
+            setMessages(merged);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const timer = accountEmail ? setInterval(pullServer, 5000) : null;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pullServer();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', pullServer);
+
+    return () => {
+      unsubscribe();
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', pullServer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, accountKey, accountEmail, user?.id, lang]);
 
   // Keep welcome message synchronized with website language without wiping conversation history
   useEffect(() => {
     const activeCopy = CHAT_COPY[lang] || CHAT_COPY.en;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    applyingRemoteRef.current = true;
     setMessages((prev) =>
       prev.map((m) =>
         m.id === 'welcome-msg'
@@ -767,6 +1052,34 @@ export default function AiChatbot({
       )
     );
   }, [lang]);
+
+  const handleClearChat = () => {
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (typeof window !== 'undefined') {
+      clearAccountChatHistory(window.localStorage, user?.id, accountEmail);
+    }
+    const clearedAt = Date.now();
+    applyingRemoteRef.current = true;
+    sessionCreatedAtRef.current = null;
+    sessionUpdatedAtRef.current = clearedAt;
+    setMessages([makeWelcomeMessage(lang)]);
+    setEditingDraftId(null);
+    broadcastChatHistorySync({
+      storageKey: accountKey,
+      accountEmail,
+      createdAt: null,
+      updatedAt: clearedAt,
+      messages: [],
+      cleared: true,
+      sourceId: instanceIdRef.current,
+    });
+    if (accountEmail) {
+      fetch('/api/ai/chat/history', { method: 'DELETE' }).catch(() => {});
+    }
+  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1313,6 +1626,19 @@ export default function AiChatbot({
             {ttsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
 
+          {/* Clear active account chat history */}
+          {messages.some((m) => m.id !== 'welcome-msg') && (
+            <button
+              type="button"
+              onClick={handleClearChat}
+              className="p-1.5 rounded-lg bg-white/10 text-white/80 hover:bg-white/20 transition border border-white/15 cursor-pointer"
+              title="Clear chat history for this account"
+              aria-label="Clear chat history"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+
           {/* Close button for floating drawer */}
           {!isInline && onClose && (
             <button
@@ -1327,6 +1653,23 @@ export default function AiChatbot({
           )}
         </div>
       </div>
+
+      {/* Account-Email History Sync Status Bar */}
+      {accountEmail && (
+        <div className="px-3.5 py-1.5 bg-brand-50/70 border-b border-[#DCE8E4] flex items-center justify-between gap-2 text-[10.5px] text-slate-700 shrink-0">
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                serverSynced ? 'bg-emerald-600' : 'bg-amber-500'
+              }`}
+            />
+            <span className="truncate font-medium">{accountEmail}</span>
+          </span>
+          <span className="text-[10px] font-semibold text-slate-500 shrink-0">
+            {serverSynced ? 'Real-time cloud sync' : 'Live tab sync'}
+          </span>
+        </div>
+      )}
 
       {/* Messages Scroll Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-paper/55 text-xs">

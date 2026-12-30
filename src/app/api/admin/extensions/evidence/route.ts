@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { requireStaff } from '@/lib/server-auth';
+import { requireMutableStaff, requireStaff } from '@/lib/server-auth';
 import { verifyAndSaveEvidence } from '@/lib/services/evidence-verifier';
 
 export const dynamic = 'force-dynamic';
@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireStaff(req);
+  const auth = requireMutableStaff(req);
   if ('response' in auth) return auth.response;
 
   try {

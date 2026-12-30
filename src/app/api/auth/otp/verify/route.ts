@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getDefaultDashboardPath, UserRole } from '@/lib/permissions';
+import { getDefaultDashboardPath, resolveEffectiveStaffRole, UserRole } from '@/lib/permissions';
 import { isDemoMode, setAuthCookies, ServerSessionUser } from '@/lib/server-auth';
 import { EmailService, isValidEmailAddress } from '@/lib/services/email-service';
 import { verifyAndConsumeOtp, type OtpPortal } from '@/lib/services/otp-service';
@@ -13,6 +13,7 @@ export async function POST(req: NextRequest) {
     const rawEmail = String(body?.email || '').trim().toLowerCase();
     const otp = String(body?.otp || '').replace(/\s+/g, '');
     const portal: OtpPortal = body?.portal === 'admin' ? 'admin' : 'citizen';
+    const staffPosition = body?.staffPosition;
 
     if (!isValidEmailAddress(rawEmail)) {
       return NextResponse.json({ error: 'Please enter a valid email address.' }, { status: 400 });
@@ -82,22 +83,35 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const resolvedRole =
+      portal === 'admin'
+        ? resolveEffectiveStaffRole(user.role as UserRole, staffPosition)
+        : ({ ok: true as const, role: user.role as UserRole, scopedFromAdmin: false });
+    if (!resolvedRole.ok) {
+      return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
+    }
+
     const sessionData: ServerSessionUser = {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role as UserRole,
+      role: resolvedRole.role,
       phone: user.phone || null,
       department_id: user.department_id || null,
       officer_id: user.officer?.id || null,
     };
 
-    const redirectUrl = getDefaultDashboardPath(user.role);
+    const redirectUrl = getDefaultDashboardPath(resolvedRole.role);
     const response = NextResponse.json({
       success: true,
       user: sessionData,
       redirectUrl,
-      authMode: check.userId === 'SIGNUP_PENDING' ? 'VERIFIED_OTP_SIGNUP_SESSION' : 'EMAIL_OTP_2STEP_SESSION',
+      authMode:
+        check.userId === 'SIGNUP_PENDING'
+          ? 'VERIFIED_OTP_SIGNUP_SESSION'
+          : resolvedRole.scopedFromAdmin
+          ? 'ADMIN_SCOPED_OTP_SESSION'
+          : 'EMAIL_OTP_2STEP_SESSION',
       demoMode: isDemoMode(),
     });
 

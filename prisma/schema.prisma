@@ -1158,3 +1158,16 @@ model SystemClockState {
   @@map("system_clock_state")
 }
 
+model ChatConversation {
+  id                 String   @id @default(uuid())
+  account_email      String   @unique
+  user_id            String?
+  messages_json      String
+  session_created_at DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  @@index([user_id])
+  @@index([updated_at])
+  @@map("chat_conversations")
+}
+

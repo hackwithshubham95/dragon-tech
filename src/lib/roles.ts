@@ -245,17 +245,42 @@ export const ROLES: RoleDef[] = [
 ];
 
 export const ROLE_ACCESS: Record<string, ModuleId[]> = {
-  clerk: ['command', 'grid', 'clerk'],
-  desk_operator: ['command', 'grid', 'clerk', 'desk', 'agents_hub', 'agentic'],
-  grievance_desk: ['command', 'grid', 'clerk', 'desk', 'agents_hub', 'agentic'],
-  supervisor: ['command', 'grid', 'charter', 'staff', 'desk', 'supervisor', 'field', 'agents_hub', 'agentic', 'trace', 'extensions'],
-  field_je: ['command', 'grid', 'field'],
-  field_engineer: ['command', 'grid', 'field'],
-  senior_engineer: ['command', 'grid', 'ledger', 'field', 'estimation'],
-  senior_officer: ['command', 'grid', 'charter', 'ledger', 'audit', 'staff', 'supervisor', 'estimation', 'agents_hub', 'trace', 'extensions'],
+  clerk: ['clerk'],
+  desk_operator: ['desk', 'grid'],
+  grievance_desk: ['desk', 'grid'],
+  supervisor: ['supervisor', 'grid', 'field'],
+  field_je: ['field', 'grid'],
+  field_engineer: ['field', 'grid'],
+  senior_engineer: ['ledger', 'estimation', 'grid'],
+  senior_officer: ['ledger', 'estimation', 'grid'],
   admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
   executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  auditor: ['command', 'grid', 'audit', 'charter', 'ai', 'agents_hub', 'trace', 'extensions'],
+  auditor: ['audit', 'trace', 'grid'],
+};
+
+export type RoleUiAction =
+  | 'excel_admin'
+  | 'manage_accounts'
+  | 'unmask_pii'
+  | 'email_admin'
+  | 'export_csv'
+  | 'reassign_officer'
+  | 'extend_sla'
+  | 'cluster_duplicates'
+  | 'sanction'
+  | 'update_progress';
+
+const ROLE_UI_ACTIONS: Record<RoleUiAction, string[]> = {
+  excel_admin: ['admin'],
+  manage_accounts: ['admin'],
+  unmask_pii: ['admin'],
+  email_admin: ['admin'],
+  export_csv: ['admin', 'auditor', 'senior_officer', 'supervisor'],
+  reassign_officer: ['admin', 'desk_operator', 'supervisor', 'senior_officer'],
+  extend_sla: ['admin', 'supervisor'],
+  cluster_duplicates: ['admin', 'desk_operator', 'supervisor'],
+  sanction: ['admin', 'senior_officer'],
+  update_progress: ['admin', 'desk_operator', 'supervisor', 'field_je', 'senior_officer'],
 };
 
 export const READ_ONLY_ROLES = ['auditor'];
@@ -268,15 +293,71 @@ export function canonicalRole(designation: string) {
 }
 
 export function allowedModules(designation: string): ModuleId[] {
-  return ROLE_ACCESS[designation] || ROLE_ACCESS[canonicalRole(designation).id] || ['command'];
+  if (!designation || designation === 'citizen') return [];
+  return ROLE_ACCESS[designation] || ROLE_ACCESS[canonicalRole(designation).id] || [];
 }
 
 export function canAccess(designation: string, id: ModuleId) {
+  if (!designation || designation === 'citizen') return false;
   return allowedModules(designation).includes(id);
+}
+
+export function canRoleAction(designation: string, action: RoleUiAction): boolean {
+  if (!designation || designation === 'citizen') return false;
+  const canonical = canonicalRole(designation).id;
+  return ROLE_UI_ACTIONS[action].includes(canonical);
 }
 
 export function isReadOnly(designation: string) {
   return READ_ONLY_ROLES.includes(canonicalRole(designation).id);
+}
+
+export function defaultDashboardForDesignation(designation?: string | null): string {
+  if (!designation || designation === 'citizen') return '/';
+  switch (canonicalRole(designation).id) {
+    case 'clerk':
+      return '/staff/clerk';
+    case 'desk_operator':
+      return '/staff/grievance-desk';
+    case 'supervisor':
+      return '/staff/supervisor';
+    case 'field_je':
+      return '/staff/field-officer';
+    case 'senior_officer':
+      return '/staff/ledger';
+    case 'auditor':
+      return '/admin/audit';
+    case 'admin':
+      return '/admin';
+    default:
+      return '/';
+  }
+}
+
+export function moduleIdForPathname(pathname: string): ModuleId | null {
+  const p = (pathname || '').split('?')[0].replace(/\/+$/, '') || '/';
+  if (p === '/admin' || p === '/staff/admin') return 'command';
+  if (p === '/admin/grid' || p === '/staff/grid' || p.startsWith('/admin/case/') || p.startsWith('/staff/incidents/')) {
+    return 'grid';
+  }
+  if (p.startsWith('/admin/charter') || p.startsWith('/staff/charter')) return 'charter';
+  if (p.startsWith('/admin/ai') || p.startsWith('/staff/ai')) return 'ai';
+  if (p.startsWith('/admin/agents-hub') || p.startsWith('/staff/agents-hub')) return 'agents_hub';
+  if (p.startsWith('/staff/agentic-tools')) return 'agentic';
+  if (p.startsWith('/admin/extensions')) return 'extensions';
+  if (p.startsWith('/trace')) return 'trace';
+  if (p.startsWith('/admin/ledger') || p.startsWith('/staff/ledger') || p.startsWith('/staff/senior-officer')) {
+    return 'ledger';
+  }
+  if (p.startsWith('/admin/audit') || p.startsWith('/staff/audit')) return 'audit';
+  if (p.startsWith('/admin/staff') || p.startsWith('/staff/staff')) return 'staff';
+  if (p.startsWith('/admin/emails')) return 'emails';
+  if (p.startsWith('/admin/clerk') || p.startsWith('/staff/clerk')) return 'clerk';
+  if (p.startsWith('/admin/desk') || p.startsWith('/staff/grievance-desk')) return 'desk';
+  if (p.startsWith('/admin/supervisor') || p.startsWith('/staff/supervisor')) return 'supervisor';
+  if (p.startsWith('/admin/field') || p.startsWith('/staff/field-officer')) return 'field';
+  if (p.startsWith('/admin/estimation') || p.startsWith('/staff/estimation')) return 'estimation';
+  return null;
 }
 
 export function mapRoleToDesignation(role?: string | null): string {

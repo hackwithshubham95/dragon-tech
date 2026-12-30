@@ -77,6 +77,17 @@ const D: Record<string, Tri> = {
   avgDays: ['Avg. resolution', 'सरासरी वेळ', 'औसत समय'],
   cityPulse: ['City pulse this month', 'या महिन्याची शहर नोंद', 'इस महीने की शहर नब्ज'],
   recentNotices: ['Latest notices', 'ताज्या सूचना', 'नवीनतम सूचनाएँ'],
+  schemeUpdatesTitle: ['Scheme updates & notes', 'योजना अद्यतने व नोंदी', 'योजना अपडेट और नोट्स'],
+  schemeUpdatesSub: [
+    'Latest municipal scheme updates, policy notes, and citizen circulars.',
+    'नवीनतम महानगरपालिका योजना अद्यतने, धोरण नोंदी आणि नागरिक परिपत्रके.',
+    'नवीनतम नगर निगम योजना अपडेट, नीति नोट्स और नागरिक परिपत्र।',
+  ],
+  schemeUpdatesEmpty: [
+    'No scheme updates posted yet. Check notices for future announcements.',
+    'सध्या कोणतीही योजना अद्यतने नोंदवलेली नाहीत. पुढील घोषणांसाठी सूचना पहा.',
+    'अभी कोई योजना अपडेट पोस्ट नहीं किया गया है। आगामी घोषणाओं के लिए सूचनाएँ देखें।',
+  ],
   yourCases: ['Your recent cases', 'तुमच्या अलीकडच्या तक्रारी', 'आपके हालिया मामले'],
   viewAll: ['View all', 'सर्व पहा', 'सभी देखें'],
 
