@@ -16,6 +16,7 @@ import {
   Send,
   Mic,
   MicOff,
+  Loader2,
   Bot,
   User,
   Shield,
@@ -521,6 +522,10 @@ export default function AiChatbot({
 
   const [inputText, setInputText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [micLang, setMicLang] = useState<'auto' | 'mr' | 'hi' | 'en'>('auto');
+  const [lastVoiceProvider, setLastVoiceProvider] = useState<string>('');
   const [voiceError, setVoiceError] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
@@ -598,10 +603,61 @@ export default function AiChatbot({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const peakRmsRef = useRef<number>(0);
+  const volumePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const finalSpeechChunksRef = useRef<string>('');
   const userStoppedVoiceRef = useRef(true);
   const voiceBaseTextRef = useRef('');
   const latestInputTextRef = useRef('');
   const voiceRestartTimestampsRef = useRef<number[]>([]);
+  const micLangRef = useRef<'auto' | 'mr' | 'hi' | 'en'>('auto');
+
+  useEffect(() => {
+    micLangRef.current = micLang;
+  }, [micLang]);
+
+  const mergeTranscriptText = (base: string, chunk: string) => {
+    const cleanBase = base.trimEnd();
+    const cleanChunk = chunk.replace(/\s+/g, ' ').trim();
+    if (!cleanChunk) return cleanBase;
+    if (!cleanBase) return cleanChunk;
+    return `${cleanBase} ${cleanChunk}`;
+  };
+
+  const clearRecordingTimer = () => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    setRecordingSeconds(0);
+  };
+
+  const releaseMediaStream = () => {
+    if (volumePollRef.current) {
+      clearInterval(volumePollRef.current);
+      volumePollRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try {
+        void audioContextRef.current.close();
+      } catch {}
+      audioContextRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      mediaStreamRef.current = null;
+    }
+  };
 
   useEffect(() => {
     latestInputTextRef.current = inputText;
@@ -614,6 +670,18 @@ export default function AiChatbot({
 
   const stopVoiceRecognition = () => {
     userStoppedVoiceRef.current = true;
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+      return;
+    }
+    clearRecordingTimer();
+    releaseMediaStream();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -626,6 +694,18 @@ export default function AiChatbot({
   useEffect(() => {
     return () => {
       userStoppedVoiceRef.current = true;
+      if (restartTimerRef.current) {
+        clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+      clearRecordingTimer();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.onstop = null;
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      releaseMediaStream();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -692,7 +772,7 @@ export default function AiChatbot({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, editingDraftId, isSending]);
 
-  const startRecognitionSession = (preserveCurrentAsBase: boolean) => {
+  const startBrowserSpeechFallback = (preserveCurrentAsBase: boolean) => {
     const SpeechRecognition =
       typeof window !== 'undefined'
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
@@ -707,34 +787,45 @@ export default function AiChatbot({
 
     if (preserveCurrentAsBase) {
       voiceBaseTextRef.current = latestInputTextRef.current.trimEnd();
+      finalSpeechChunksRef.current = '';
     }
 
     try {
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
+      const targetLang = micLangRef.current === 'auto' ? lang : micLangRef.current;
+      recognition.lang = targetLang === 'mr' ? 'mr-IN' : targetLang === 'hi' ? 'hi-IN' : 'en-IN';
 
       recognition.onstart = () => {
         setVoiceError('');
         setIsRecording(true);
+        setLastVoiceProvider('browser');
       };
       recognition.onresult = (event: any) => {
-        const sessionTranscript = Array.from(event.results)
-          .map((r: any) => r[0].transcript)
-          .join('')
-          .replace(/\s+/g, ' ');
-        const base = voiceBaseTextRef.current;
-        const merged = base
-          ? `${base}${sessionTranscript.trimStart() ? ' ' + sessionTranscript.trimStart() : ''}`
-          : sessionTranscript;
+        let finalizedInSession = '';
+        let interimInSession = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const res = event.results[i];
+          const text = String(res?.[0]?.transcript || '').trim();
+          if (!text) continue;
+          if (res.isFinal) {
+            finalizedInSession = finalizedInSession ? `${finalizedInSession} ${text}` : text;
+          } else {
+            interimInSession = interimInSession ? `${interimInSession} ${text}` : text;
+          }
+        }
+        const combinedFinal = mergeTranscriptText(finalSpeechChunksRef.current, finalizedInSession);
+        const merged = mergeTranscriptText(
+          mergeTranscriptText(voiceBaseTextRef.current, combinedFinal),
+          interimInSession
+        );
         latestInputTextRef.current = merged;
         setInputText(merged);
         setVoiceError('');
       };
       recognition.onerror = (event: any) => {
         const errCode = event?.error || '';
-        // Ignore silence/abort events while user wants the mic to stay open
         if ((errCode === 'no-speech' || errCode === 'aborted') && !userStoppedVoiceRef.current) {
           return;
         }
@@ -749,17 +840,23 @@ export default function AiChatbot({
           setIsRecording(false);
           return;
         }
-        // Browser auto-stopped after a pause; keep listening seamlessly without erasing words
         const now = Date.now();
-        voiceRestartTimestampsRef.current = voiceRestartTimestampsRef.current.filter((ts) => now - ts < 3000);
-        if (voiceRestartTimestampsRef.current.length >= 5) {
+        voiceRestartTimestampsRef.current = voiceRestartTimestampsRef.current.filter((ts) => now - ts < 5000);
+        if (voiceRestartTimestampsRef.current.length >= 4) {
           userStoppedVoiceRef.current = true;
           recognitionRef.current = null;
           setIsRecording(false);
           return;
         }
         voiceRestartTimestampsRef.current.push(now);
-        startRecognitionSession(true);
+        // Lock only current text once and delay slightly so syllables don't duplicate
+        voiceBaseTextRef.current = latestInputTextRef.current.trimEnd();
+        finalSpeechChunksRef.current = '';
+        restartTimerRef.current = setTimeout(() => {
+          if (!userStoppedVoiceRef.current) {
+            startBrowserSpeechFallback(false);
+          }
+        }, 250);
       };
 
       recognitionRef.current = recognition;
@@ -773,15 +870,193 @@ export default function AiChatbot({
     }
   };
 
+  const transcribeRecordedBlob = async (blob: Blob, baseText: string, mimeType: string) => {
+    setIsTranscribing(true);
+    setVoiceError('');
+    try {
+      const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm';
+      const formData = new FormData();
+      formData.append('audio', blob, `voice-complaint.${ext}`);
+      formData.append('language', micLangRef.current);
+
+      const res = await fetch('/api/ai/transcribe', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        const transcript = String(data.transcript || '').trim();
+        if (!transcript) {
+          setVoiceError(
+            lang === 'mr'
+              ? 'स्पष्ट आवाज ऐकू आला नाही. कृपया पुन्हा बोलून प्रयत्न करा.'
+              : lang === 'hi'
+                ? 'स्पष्ट आवाज़ सुनाई नहीं दी। कृपया फिर से बोलकर प्रयास करें।'
+                : 'No clear speech detected. Please speak closer to the mic and try again.'
+          );
+          return;
+        }
+        const merged = mergeTranscriptText(baseText, transcript);
+        latestInputTextRef.current = merged;
+        setInputText(merged);
+        setLastVoiceProvider(String(data.provider || 'ai'));
+        return;
+      }
+
+      setVoiceError(
+        data?.error ||
+          (lang === 'mr'
+            ? 'आवाज रूपांतरित करता आले नाही. कृपया पुन्हा प्रयत्न करा.'
+            : 'Voice transcription failed. Please try again.')
+      );
+    } catch {
+      setVoiceError(
+        lang === 'mr'
+          ? 'नेटवर्कमुळे आवाज रूपांतरित करता आले नाही.'
+          : 'Network error while transcribing voice. Please try again.'
+      );
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const startAiAudioRecording = async (): Promise<boolean> => {
+    if (
+      typeof window === 'undefined' ||
+      typeof MediaRecorder === 'undefined' ||
+      !navigator?.mediaDevices?.getUserMedia
+    ) {
+      return false;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+      voiceBaseTextRef.current = latestInputTextRef.current.trimEnd();
+      audioChunksRef.current = [];
+      peakRmsRef.current = 0;
+
+      // Track peak microphone loudness so pure silence clips never trigger hallucinated transcripts
+      try {
+        const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx() as AudioContext;
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          audioContextRef.current = ctx;
+          volumePollRef.current = setInterval(() => {
+            analyser.getByteTimeDomainData(data);
+            let sumSq = 0;
+            for (let i = 0; i < data.length; i++) {
+              const norm = (data[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / data.length);
+            if (rms > peakRmsRef.current) peakRmsRef.current = rms;
+          }, 100);
+        }
+      } catch {
+        // If AudioContext is blocked, skip client silence gate safely
+        peakRmsRef.current = 1;
+      }
+
+      const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+      const chosenMime = mimeCandidates.find((m) => {
+        try {
+          return typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m);
+        } catch {
+          return false;
+        }
+      });
+
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        clearRecordingTimer();
+        releaseMediaStream();
+        setIsRecording(false);
+
+        if (chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: mimeType });
+        if (blob.size < 300) {
+          setVoiceError('Recording was too short. Tap the mic, speak clearly, then tap Stop.');
+          return;
+        }
+        if (peakRmsRef.current < 0.008) {
+          setVoiceError(
+            micLangRef.current === 'mr'
+              ? 'आवाज ऐकू आला नाही. कृपया मायक्रोफोनजवळ स्पष्ट बोला आणि पुन्हा प्रयत्न करा.'
+              : micLangRef.current === 'hi'
+                ? 'आवाज़ सुनाई नहीं दी। कृपया माइक्रोफ़ोन के पास स्पष्ट बोलें।'
+                : 'No clear speech detected (mic stayed silent). Please speak closer to the mic and try again.'
+          );
+          return;
+        }
+        void transcribeRecordedBlob(blob, voiceBaseTextRef.current, mimeType);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setVoiceError('');
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      clearRecordingTimer();
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= 60) {
+            stopVoiceRecognition();
+          }
+          return next;
+        });
+      }, 1000);
+      return true;
+    } catch (e: any) {
+      releaseMediaStream();
+      if (e?.name === 'NotAllowedError' || e?.name === 'PermissionDeniedError') {
+        setVoiceError(t('voiceFailedMsg') || copy.voiceErrorText);
+        return true; // Do not silently retry fallback if permission denied
+      }
+      return false;
+    }
+  };
+
   const toggleRecording = () => {
     setVoiceError('');
+    if (isTranscribing) return;
     if (isRecording) {
       stopVoiceRecognition();
       return;
     }
     voiceRestartTimestampsRef.current = [];
     userStoppedVoiceRef.current = false;
-    startRecognitionSession(true);
+    void (async () => {
+      const started = await startAiAudioRecording();
+      if (!started && !userStoppedVoiceRef.current) {
+        startBrowserSpeechFallback(true);
+      }
+    })();
   };
 
   const speakText = (text: string) => {
@@ -1806,20 +2081,67 @@ export default function AiChatbot({
           </div>
         )}
         {isRecording && (
-          <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-danger-50 border border-danger/30 text-danger text-xs">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-danger animate-pulse" />
-              <span className="font-semibold">{copy.recordingText}</span>
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-danger-50 border border-danger/30 text-danger text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-danger animate-pulse shrink-0" />
+              <span className="font-semibold truncate">
+                {mediaRecorderRef.current
+                  ? `Listening (${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}) · ${micLang === 'mr' ? 'मराठी' : micLang === 'hi' ? 'हिंदी' : micLang === 'en' ? 'EN' : 'Auto'}`
+                  : copy.recordingText}
+              </span>
             </div>
             <button
               type="button"
               onClick={toggleRecording}
-              className="text-[10px] font-bold underline text-danger cursor-pointer"
+              className="text-[10.5px] font-bold underline text-danger cursor-pointer shrink-0"
             >
-              {copy.stopBtn}
+              {mediaRecorderRef.current ? 'Stop & Transcribe' : copy.stopBtn}
             </button>
           </div>
         )}
+        {isTranscribing && (
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-brand-50 border border-brand/20 text-brand text-xs font-semibold">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>
+              {micLang === 'mr'
+                ? 'मराठी आवाज अचूक रूपांतरित होत आहे...'
+                : micLang === 'hi'
+                  ? 'आवाज़ को सटीक टेक्स्ट में बदला जा रहा है...'
+                  : 'Transcribing your voice accurately with AI...'}
+            </span>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className="text-[10px] font-bold text-muted uppercase tracking-wider mr-0.5">Mic:</span>
+            {([
+              { id: 'auto', label: 'Auto' },
+              { id: 'mr', label: 'मराठी' },
+              { id: 'hi', label: 'हिंदी' },
+              { id: 'en', label: 'EN' },
+            ] as const).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isRecording || isTranscribing}
+                onClick={() => setMicLang(opt.id)}
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer disabled:opacity-50 ${
+                  micLang === opt.id
+                    ? 'bg-brand text-white border-brand'
+                    : 'bg-paper-2 text-muted border-line hover:text-ink hover:border-brand/40'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {lastVoiceProvider && !isRecording && !isTranscribing && (
+            <span className="text-[9.5px] font-semibold text-muted capitalize shrink-0">
+              AI Voice ({lastVoiceProvider})
+            </span>
+          )}
+        </div>
 
         <form
           onSubmit={(e) => {
@@ -1831,7 +2153,8 @@ export default function AiChatbot({
           <button
             type="button"
             onClick={toggleRecording}
-            className={`p-2.5 rounded-xl border transition flex items-center justify-center shrink-0 cursor-pointer ${
+            disabled={isTranscribing || isSending}
+            className={`p-2.5 rounded-xl border transition flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50 ${
               isRecording
                 ? 'bg-danger text-white border-danger'
                 : 'bg-paper-2 hover:bg-brand-50 text-ink hover:text-brand border-line'
@@ -1839,7 +2162,13 @@ export default function AiChatbot({
             title={copy.micTitle}
             aria-label={copy.micTitle}
           >
-            {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            {isTranscribing ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isRecording ? (
+              <MicOff className="w-4 h-4" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
           </button>
 
           <textarea
@@ -1850,19 +2179,19 @@ export default function AiChatbot({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                if (inputText.trim() && !isSending) {
+                if (inputText.trim() && !isSending && !isTranscribing) {
                   handleSendMessage();
                 }
               }
             }}
             placeholder={copy.placeholder}
             className="flex-1 min-h-[38px] max-h-[132px] resize-none overflow-y-auto text-xs leading-relaxed bg-paper-2 border border-line rounded-xl px-3 py-2.5 text-ink placeholder:text-muted font-medium break-words focus:bg-surface focus:ring-2 focus:ring-brand focus:border-brand focus:outline-none transition"
-            disabled={isSending}
+            disabled={isSending || isTranscribing}
           />
 
           <button
             type="submit"
-            disabled={!inputText.trim() || isSending}
+            disabled={!inputText.trim() || isSending || isTranscribing}
             className="p-2.5 rounded-xl bg-brand hover:bg-brand-600 text-white font-semibold transition shrink-0 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs cursor-pointer flex items-center justify-center"
             title={copy.sendTitle}
             aria-label={copy.sendTitle}
