@@ -111,6 +111,13 @@ export async function GET(req: NextRequest) {
     }
     if (departmentId) {
       where.department_id = departmentId;
+    } else if (
+      sessionUser &&
+      !publicTransparencyBoard &&
+      (sessionUser.role === 'FIELD_OFFICER' || sessionUser.role === 'DEPARTMENT_SUPERVISOR') &&
+      sessionUser.department_id
+    ) {
+      where.department_id = sessionUser.department_id;
     }
     if (wardId) {
       where.zone_id = wardId;
@@ -210,7 +217,7 @@ export async function POST(req: NextRequest) {
     const uiMapping = UI_CATEGORY_MAP[categoryKey];
     const hasManualDeptOrCategory = Boolean(b.department_id) || Boolean(uiMapping && categoryKey !== 'other');
 
-    const deptResolved = await resolveValidDepartment(b.department_id, uiMapping?.deptCode || 'SWM');
+    const deptResolved = await resolveValidDepartment(b.department_id, uiMapping?.deptCode || 'GENERAL');
     if ('error' in deptResolved) {
       return NextResponse.json({ error: deptResolved.error }, { status: 400 });
     }
@@ -432,11 +439,30 @@ export async function POST(req: NextRequest) {
       console.warn('Non-blocking auto-resolve verdict audit notice:', arErr);
     }
 
+    // For non-sensitive complaints, AI directly assigns an officer of the respected department
+    let pendingAssignEmail: any = null;
+    if (!isSensitive && !created.assigned_officer_id) {
+      try {
+        const execRes = await AgentToolExecutor.executeAutonomousBackendPipeline(created.id, {
+          skipCitizenStatusEmail: true,
+          deferAssignmentEmail: true,
+        });
+        pendingAssignEmail = execRes?.assignment?.pendingEmail || null;
+      } catch (assignErr) {
+        console.warn('Non-blocking AI auto-assignment notice:', assignErr);
+      }
+    }
+
     // Agent 06 & Email: Dispatch independent admin, verified officer & citizen confirmation emails concurrently
     try {
       await Promise.allSettled([
         EmailService.notifyNewComplaint(created.id).catch(() => {}),
-        EmailService.notifyNewComplaintOfficer(created.id).catch(() => {}),
+        (async () => {
+          if (pendingAssignEmail) {
+            await EmailService.notifyAssignment(pendingAssignEmail).catch(() => {});
+          }
+          await EmailService.notifyNewComplaintOfficer(created.id).catch(() => {});
+        })(),
         EmailService.notifyComplaintReceivedCitizen(created.id).catch(() => {}),
       ]);
       await AgentToolExecutor.toolDispatchWebhook({

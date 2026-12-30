@@ -4,6 +4,7 @@ import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { hasPermission } from '@/lib/permissions';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
   req: NextRequest,
@@ -158,6 +159,19 @@ export async function POST(
       where: { id: complaint.id },
       data: { status: targetStatus },
     });
+
+    await prisma.$transaction(async (tx) => {
+      await WorkProgressService.syncStageDirect(tx, {
+        complaintId: complaint.id,
+        stageNumber: 3,
+        toStatus: 'COMPLETED',
+        actorId: actualInspectorId,
+        actorName: sessionUser.name,
+        actorRole: sessionUser.role,
+        remark: `Inspection: ${findings.slice(0, 200)} | Action: ${recommended_action}`,
+        approvalAmount: costNumber,
+      });
+    }).catch(() => {});
 
     // Record Status History
     const statusHist = await prisma.complaintStatusHistory.create({

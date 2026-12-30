@@ -60,7 +60,7 @@ const CATEGORY_DEPT: Record<string, string> = {
   property_tax: 'SWM',
   health: 'SAN',
   garden: 'PWD',
-  other: 'SWM',
+  other: 'GENERAL',
 };
 
 export default function NewGrievanceView() {

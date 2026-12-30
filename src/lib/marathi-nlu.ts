@@ -4,7 +4,7 @@
  * even when Live Google Gemini API is not configured or unavailable.
  */
 
-export type DeptCode = 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE';
+export type DeptCode = 'SWM' | 'SAN' | 'WTR' | 'PWD' | 'ELE' | 'GENERAL';
 export type UrgencyLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'EMERGENCY';
 
 export interface LexiconClassification {
@@ -174,9 +174,9 @@ export function classifyCivicGrievance(raw: string, explicitLocation?: string, l
   const swmRegex =
     /garbage|waste|trash|bin|dump|litter|sweeping|dead animal|कचरा|कचऱ्या|कचरे|कचराकुंडी|कूड़ा|कूड़े|घंटागाडी|कचरा गाड़ी|गाड़ी नहीं आई|केरकचरा|सफाई|झाडू|मृत जनावर|डम्पिंग|घाण|गंदगी|साचला|साचली|साचले|उचलल|उचलला|उठाया नहीं|गाडी आली नाही|kachra|ghantagadi|saachla/i;
 
-  let deptCode: DeptCode = 'SWM';
-  let category = 'Solid Waste Management';
-  let subcategory = 'Garbage not collected';
+  let deptCode: DeptCode = 'GENERAL';
+  let category = 'General Municipal Grievance';
+  let subcategory = 'General Issue';
   let urgency: UrgencyLevel = 'MEDIUM';
   let affectedPopulation = 'Neighborhood residents (10-50 households)';
   let matchedCivicKeyword = false;

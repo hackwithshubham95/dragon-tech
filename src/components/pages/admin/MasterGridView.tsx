@@ -44,6 +44,7 @@ import {
   cx,
 } from '@/components/gov-ui';
 import SanctionDrawer from '@/components/SanctionDrawer';
+import WorkProgressDrawer from '@/components/WorkProgressDrawer';
 import AdminShell from '@/components/AdminShell';
 import ExcelImportModal from './ExcelImportModal';
 import { AccessGate } from './shared';
@@ -75,6 +76,7 @@ export default function MasterGridView() {
   const [cluster, setCluster] = useState(false);
   const [detail, setDetail] = useState<Grievance | null>(null);
   const [sanction, setSanction] = useState<Grievance | null>(null);
+  const [progressTarget, setProgressTarget] = useState<{ id: string; trigger: HTMLElement | null } | null>(null);
 
   const [officer, setOfficer] = useState('');
   const [addHours, setAddHours] = useState('24');
@@ -109,7 +111,7 @@ export default function MasterGridView() {
   }, [load]);
 
   useSmartAutoRefresh(() => load(true), {
-    paused: busy || exportBusy || reassign || extend || cluster || excelOpen || Boolean(sanction),
+    paused: busy || exportBusy || reassign || extend || cluster || excelOpen || Boolean(sanction) || Boolean(progressTarget),
   });
 
   const filtered = useMemo(() => {
@@ -554,6 +556,7 @@ export default function MasterGridView() {
                     <th className="px-3 py-2.5 font-bold">Redressal State</th>
                     <th className="px-3 py-2.5 font-bold">Ward / Dept</th>
                     <th className="px-3 py-2.5 font-bold">Officer</th>
+                    <th className="px-3 py-2.5 font-bold">Work Progress</th>
                     <th className="px-3 py-2.5 font-bold w-44">SLA Countdown</th>
                     <th className="px-3 py-2.5 font-bold w-10"></th>
                   </tr>
@@ -645,6 +648,15 @@ export default function MasterGridView() {
                         </td>
                         <td className="px-3 py-2.5 align-top text-[12px] text-slate-700">
                           {g.assigned_to || <span className="text-slate-400 italic">Unassigned</span>}
+                        </td>
+                        <td className="px-3 py-2.5 align-top">
+                          <button
+                            type="button"
+                            onClick={(e) => setProgressTarget({ id: g.id, trigger: e.currentTarget })}
+                            className="inline-flex items-center justify-center px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition focus:outline-none focus:ring-2 focus:ring-emerald-400 whitespace-nowrap cursor-pointer"
+                          >
+                            Work Progress
+                          </button>
                         </td>
                         <td className="px-3 py-2.5 align-top">
                           <div className="flex items-center justify-between text-[10.5px] font-bold mb-1">
@@ -921,6 +933,17 @@ export default function MasterGridView() {
             flash(m);
             load();
           }}
+        />
+        <WorkProgressDrawer
+          complaintId={progressTarget?.id || null}
+          open={Boolean(progressTarget)}
+          onClose={() => setProgressTarget(null)}
+          canUpdate={designation !== 'auditor'}
+          onUpdated={() => {
+            flash('Work progress updated');
+            load(true);
+          }}
+          returnFocusTo={progressTarget?.trigger || null}
         />
         {designation === 'admin' && (
           <ExcelImportModal

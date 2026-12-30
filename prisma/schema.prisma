@@ -242,6 +242,9 @@ model Complaint {
   email_logs                 EmailNotificationLog[]
   upvotes                    ComplaintUpvote[]
   feedbacks                  CitizenFeedback[]
+  work_cycles                ComplaintWorkCycle[]
+  stage_states               ComplaintStageState[]
+  stage_history              ComplaintStageHistory[]
 
   @@index([department_id, status, created_at])
   @@index([root_incident_id])
@@ -908,5 +911,74 @@ model ComplaintUpvote {
   @@unique([complaint_id, user_id])
   @@index([complaint_id])
   @@map("complaint_upvotes")
+}
+
+model ComplaintWorkCycle {
+  id            String    @id @default(uuid())
+  complaint_id  String
+  cycle_number  Int       @default(1)
+  is_active     Boolean   @default(true)
+  started_at    DateTime  @default(now())
+  closed_at     DateTime?
+  reopen_reason String?
+  reopened_by   String?
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@unique([complaint_id, cycle_number])
+  @@index([complaint_id, is_active])
+  @@map("complaint_work_cycles")
+}
+
+model ComplaintStageState {
+  id                     String    @id @default(uuid())
+  complaint_id           String
+  cycle_number           Int       @default(1)
+  stage_number           Int
+  stage_key              String
+  status                 String    @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | NOT_REQUIRED | RETURNED | REJECTED | BLOCKED
+  responsible_officer_id String?
+  responsible_name       String?
+  started_at             DateTime?
+  completed_at           DateTime?
+  remarks                String?
+  approval_amount        Float?
+  approval_reference     String?
+  approver_id            String?
+  approver_name          String?
+  approval_decision      String?
+  not_required_reason    String?
+  is_historical_untracked Boolean  @default(false)
+  version                Int       @default(1)
+  updated_by_id          String?
+  updated_at             DateTime  @updatedAt
+  created_at             DateTime  @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@unique([complaint_id, cycle_number, stage_number])
+  @@index([complaint_id, cycle_number])
+  @@map("complaint_stage_states")
+}
+
+model ComplaintStageHistory {
+  id           String   @id @default(uuid())
+  complaint_id String
+  cycle_number Int      @default(1)
+  stage_number Int
+  from_status  String?
+  to_status    String
+  actor_id     String?
+  actor_name   String?
+  actor_role   String?
+  remark       String?
+  reason       String?
+  is_internal  Boolean  @default(false)
+  created_at   DateTime @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@index([complaint_id, cycle_number, stage_number, created_at])
+  @@map("complaint_stage_history")
 }
 

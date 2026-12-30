@@ -6,6 +6,7 @@ import { isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth
 import { SecurityGuard } from '@/lib/security';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 /** SLA extension assumed for reopened cases: 48 hours expedited re-remediation window from reopen timestamp. */
 const REOPENED_CASE_SLA_HOURS = 48;
@@ -297,6 +298,26 @@ export async function POST(req: NextRequest) {
           }),
         },
       });
+
+      if (isDispute) {
+        await WorkProgressService.startNewCycleOnReopen(tx, {
+          complaintId: complaint.id,
+          actorId: auth.user.id,
+          actorName: auth.user.name || 'Citizen',
+          actorRole: auth.user.role,
+          reason: reasonText,
+        });
+      } else {
+        await WorkProgressService.syncStageDirect(tx, {
+          complaintId: complaint.id,
+          stageNumber: 8,
+          toStatus: 'COMPLETED',
+          actorId: auth.user.id,
+          actorName: auth.user.name || 'Citizen',
+          actorRole: auth.user.role,
+          remark: `Citizen confirmed closure (rating: ${Number(b.rating) || 5}/5)`,
+        });
+      }
 
       return { updated, finalHistoryId };
     });

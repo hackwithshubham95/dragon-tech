@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getAuthenticatedUser, isReadOnlyStaffRole } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
   req: NextRequest,
@@ -69,6 +70,22 @@ export async function POST(
         status: 'CLOSED',
       },
     });
+
+    await prisma.$transaction(async (tx) => {
+      await WorkProgressService.syncStageDirect(tx, {
+        complaintId: complaint.id,
+        stageNumber: 8,
+        toStatus: 'COMPLETED',
+        actorId: user?.id,
+        actorName: user?.name,
+        actorRole: user?.role,
+        remark: closure_remarks,
+      });
+      await tx.complaintWorkCycle.updateMany({
+        where: { complaint_id: complaint.id, is_active: true },
+        data: { is_active: false, closed_at: new Date() },
+      });
+    }).catch(() => {});
 
     // Record Status History
     const statusHist = await prisma.complaintStatusHistory.create({

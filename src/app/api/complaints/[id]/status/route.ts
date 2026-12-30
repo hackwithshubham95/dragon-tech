@@ -4,6 +4,7 @@ import { validateStateTransition, getAvailableNextStates, STATE_METADATA, Compla
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
   req: NextRequest,
@@ -71,6 +72,35 @@ export async function POST(
       where: { id: complaint.id },
       data: { status: to_status },
     });
+
+    if (to_status === 'CANCELLED_WITH_REASON') {
+      await prisma.$transaction(async (tx) => {
+        const cycle = await WorkProgressService.ensureActiveCycle(tx, complaint.id);
+        const currentStage = await tx.complaintStageState.findFirst({
+          where: {
+            complaint_id: complaint.id,
+            cycle_number: cycle.cycle_number,
+            status: { notIn: ['COMPLETED', 'NOT_REQUIRED'] },
+          },
+          orderBy: { stage_number: 'asc' },
+        });
+        if (currentStage) {
+          await WorkProgressService.syncStageDirect(tx, {
+            complaintId: complaint.id,
+            stageNumber: currentStage.stage_number,
+            toStatus: 'BLOCKED',
+            actorId: changed_by_id,
+            actorName: sessionUser.name,
+            actorRole: sessionUser.role,
+            reason: remarks || 'Cancelled with reason',
+          });
+        }
+        await tx.complaintWorkCycle.update({
+          where: { id: cycle.id },
+          data: { is_active: false, closed_at: new Date() },
+        });
+      }).catch(() => {});
+    }
 
     // Record Status History
     const statusHist = await prisma.complaintStatusHistory.create({
