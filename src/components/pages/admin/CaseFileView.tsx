@@ -197,6 +197,9 @@ export default function CaseFileView({ id }: { id: string }) {
             {g.needs_officer && (
               <Badge tone="bg-amber-50 text-amber-800 border-amber-300">{t('needsOfficerFlag')}</Badge>
             )}
+            {(g as any).identity_masked && (
+              <Badge tone="bg-slate-100 text-slate-700 border-slate-300">Identity masked</Badge>
+            )}
             {g.escalation_level > 0 && <Badge tone="bg-[#F6E4F1] text-[#7A2D63] border-[#E6C2DA]">Escalation L{g.escalation_level}</Badge>}
             <Badge tone="bg-paper text-muted border-line">{g.channel.replace(/_/g, ' ')}</Badge>
             <StateBadge tone={redressalState(g).tone}>{redressalState(g).label}</StateBadge>

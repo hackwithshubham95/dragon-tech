@@ -30,17 +30,15 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
-    const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
-    const sensitiveIds = canViewSensitive
-      ? new Set<string>()
-      : new Set(
-          (
-            await prisma.complaint.findMany({
-              where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
-              select: { id: true, complaint_id: true },
-            })
-          ).flatMap((c) => [c.id, c.complaint_id])
-        );
+    // Approved privacy rule: mask ALL sensitive and identity-protected cases in logs, including for ADMIN.
+    const sensitiveIds = new Set(
+      (
+        await prisma.complaint.findMany({
+          where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
+          select: { id: true, complaint_id: true },
+        })
+      ).flatMap((c) => [c.id, c.complaint_id])
+    );
 
     let prevHash = '0000000000000000000000000000000000000000000000000000000000000000';
     const chained = logs.map((l, idx) => {
@@ -54,22 +52,24 @@ export async function GET(req: NextRequest) {
       const actorName = isAiSystem ? 'AI_SYSTEM' : (parsed.actor_name || l.user?.name || 'Municipal System');
       const actorRole = isAiSystem ? (l.agent_name || parsed.agent || 'AI_SYSTEM') : (parsed.actor_role || l.user?.role || 'ADMIN');
       const isSensitiveEntry =
-        !canViewSensitive &&
-        (sensitiveIds.has(String(l.complaint_id || '')) ||
-          sensitiveIds.has(String(l.entity_id || '')) ||
-          sensitiveIds.has(String(parsed.complaint_id || '')) ||
-          Boolean(parsed.sensitive));
+        sensitiveIds.has(String(l.complaint_id || '')) ||
+        sensitiveIds.has(String(l.entity_id || '')) ||
+        sensitiveIds.has(String(parsed.complaint_id || '')) ||
+        Boolean(parsed.sensitive) ||
+        Boolean(parsed.identity_protection_required);
       const rawDetails = l.reasoning || parsed.reasoning || parsed.details || parsed.reason || l.new_values || l.action;
       const rawReasoning = l.reasoning || parsed.reasoning || null;
-      const details = isSensitiveEntry ? '[REDACTED — Sensitive Case]' : String(rawDetails);
-      const reasoning = isSensitiveEntry ? '[REDACTED — Sensitive Case]' : rawReasoning;
+      const details = isSensitiveEntry ? '[REDACTED - PROTECTED]' : String(rawDetails);
+      const reasoning = isSensitiveEntry ? '[REDACTED - PROTECTED]' : rawReasoning;
+      const safeActorName =
+        isSensitiveEntry && String(actorRole).toUpperCase() === 'CITIZEN' ? 'Protected identity' : actorName;
       const hash = computeHash(prevHash, `${l.id}:${l.action}:${l.entity_id}:${l.created_at.toISOString()}`);
       const row = {
         id: idx + 1,
         entity: l.entity_type,
         entity_id: l.entity_id || '—',
         action: l.action,
-        actor_name: actorName,
+        actor_name: safeActorName,
         actor_role: String(actorRole).toLowerCase(),
         actor_type: isAiSystem ? 'AI_SYSTEM' : (l.actor_type || 'HUMAN'),
         agent_name: l.agent_name || parsed.agent || null,

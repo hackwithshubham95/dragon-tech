@@ -14,9 +14,28 @@ export async function GET(req: NextRequest) {
     const status = searchParams.get('status') || undefined;
     const limit = Math.min(parseInt(searchParams.get('limit') || '50', 10), 100);
 
-    const logs = await AgentToolExecutor.getRecentLogs(limit, { toolName, status });
+    const sensitiveComplaints = await prisma.complaint.findMany({
+      where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
+      select: { id: true, complaint_id: true },
+    });
+    const sensitiveIds = new Set(sensitiveComplaints.flatMap((c) => [c.id, c.complaint_id]));
 
-    const dbEvents = await prisma.complaintEvent.findMany({
+    const rawLogs = await AgentToolExecutor.getRecentLogs(limit, { toolName, status });
+    const logs = rawLogs.map((log) => {
+      const refId = String((log.inputPayload as any)?.complaintId || (log.outputPayload as any)?.complaintId || '');
+      const refToken = String((log.inputPayload as any)?.complaintToken || (log.outputPayload as any)?.complaintToken || '');
+      if (sensitiveIds.has(refId) || sensitiveIds.has(refToken)) {
+        return {
+          ...log,
+          inputPayload: { sensitive: true, redacted: true },
+          outputPayload: { sensitive: true, redacted: true },
+          description: '[REDACTED - PROTECTED]',
+        };
+      }
+      return log;
+    });
+
+    const rawDbEvents = await prisma.complaintEvent.findMany({
       where: {
         event_type: {
           in: [
@@ -39,6 +58,19 @@ export async function GET(req: NextRequest) {
       orderBy: { created_at: 'desc' },
       take: 25,
     });
+
+    const dbEvents = rawDbEvents.map((ev) =>
+      sensitiveIds.has(String(ev.complaint_id || ''))
+        ? {
+            ...ev,
+            description: '[REDACTED - PROTECTED]',
+            payload_json: null,
+            complaint: ev.complaint
+              ? { ...ev.complaint, category: 'Restricted', location: '[REDACTED]' }
+              : ev.complaint,
+          }
+        : ev
+    );
 
     const [webhookCount, notificationCount, assignmentCount, totalPersistedLogs, failedToolCount] =
       await Promise.all([

@@ -287,6 +287,7 @@ export class RagCaseMemoryService {
     limit?: number;
     complaintId?: string;
     complaintToken?: string;
+    isProtected?: boolean;
     skipAudit?: boolean;
     vectorStore?: VectorStore;
   }): Promise<RetrievedHistoricalCase[]> {
@@ -298,6 +299,7 @@ export class RagCaseMemoryService {
       limit = 3,
       complaintId,
       complaintToken,
+      isProtected,
       skipAudit,
       vectorStore = defaultVectorStore,
     } = query;
@@ -321,7 +323,7 @@ export class RagCaseMemoryService {
         const denseQueryInput = maskEmbeddingInput(`${category || ''} ${text || ''} ${location || ''}`);
         const embeddedCount = await vectorStore.countEmbeddings('HISTORY', embValidation.model);
         if (embeddedCount > 0) {
-          const queryEmb = await generateDenseEmbedding(denseQueryInput, { vectorStore });
+          const queryEmb = await generateDenseEmbedding(denseQueryInput, { vectorStore, isProtected });
           if (queryEmb.embedding && queryEmb.embedding.length > 0) {
             const denseHits = await vectorStore.searchSimilar(queryEmb.embedding, {
               sourceType: 'HISTORY',
@@ -398,6 +400,7 @@ export class RagCaseMemoryService {
                     confidence: topDense[0]?.similarity_score ?? 0,
                     complaintId: complaintId || null,
                     complaintToken: complaintToken || null,
+                    isProtected: Boolean(isProtected),
                     reasoning: `Retrieved ${topDense.length} dense vector precedents (${topDense.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) via SQLite in-process cosine search (DENSE_SQLITE_COSINE). Supporting evidence only.`,
                     metadata: {
                       category: category || null,
@@ -601,6 +604,7 @@ export class RagCaseMemoryService {
             confidence: topResults[0]?.similarity_score ?? 0,
             complaintId: complaintId || null,
             complaintToken: complaintToken || null,
+            isProtected: Boolean(isProtected),
             reasoning: `SPARSE_FALLBACK (${fallbackReason || 'sparse mode'}): retrieved ${topResults.length} historical precedents (${topResults.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) as supporting evidence only.`,
             metadata: {
               category: category || null,
@@ -683,6 +687,7 @@ export class RagCaseMemoryService {
         confidence: fallbackTop[0]?.similarity_score ?? 0,
         complaintId: complaintId || null,
         complaintToken: complaintToken || null,
+        isProtected: Boolean(isProtected),
         reasoning: `Retrieved ${fallbackTop.length} curated static precedents (${fallbackTop.map((c) => `${c.case_id}:${c.similarity_score}`).join(', ')}) via sparse fallback as supporting evidence only.`,
         metadata: {
           category: category || null,

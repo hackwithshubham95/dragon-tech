@@ -502,6 +502,12 @@ export class PolicyService {
       }
     }
 
+    // Hard safety invariant from GrievanceCategoryMaster:
+    // Any sensitive or identity-hiding case MUST NEVER allow auto-resolution.
+    if (isSensitive || identityProtection) {
+      autoResolutionAllowed = false;
+    }
+
     // MANDATORY HUMAN REVIEW CHECKS
     let mandatoryHumanReview = false;
 

@@ -4,7 +4,11 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireRoles } from '@/lib/server-auth';
-import { generateLiveExcelSnapshot, NonNeonDatabaseError } from '@/lib/excel/exporter';
+import {
+  ForbiddenExportError,
+  generateLiveExcelSnapshot,
+  NonNeonDatabaseError,
+} from '@/lib/excel/exporter';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,7 +29,7 @@ export async function GET(req: NextRequest) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${result.fileName}"`,
         'Content-Length': String(result.buffer.length),
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        'Cache-Control': 'private, no-store, no-cache, must-revalidate',
         'Pragma': 'no-cache',
         'X-Content-Type-Options': 'nosniff',
         'X-Export-Id': result.exportId,
@@ -33,6 +37,12 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: any) {
+    if (err instanceof ForbiddenExportError || err?.status === 403) {
+      return NextResponse.json(
+        { error: err?.message || 'Forbidden: ADMIN role required.' },
+        { status: 403 }
+      );
+    }
     if (err instanceof NonNeonDatabaseError || err?.status === 503) {
       return NextResponse.json(
         { error: err?.message || 'Live Excel export requires Neon PostgreSQL.' },

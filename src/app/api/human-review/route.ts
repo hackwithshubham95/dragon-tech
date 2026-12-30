@@ -108,23 +108,62 @@ export async function GET(req: NextRequest) {
           };
         }
 
+        const isProtectedComplaint = SecurityGuard.isSensitiveComplaintRecord(r.complaint);
         let historicalPrecedents: any[] = [];
-        try {
-          historicalPrecedents = await RagCaseMemoryService.searchSimilarCases({
-            text: r.complaint.description,
-            category: r.complaint.category,
-            location: r.complaint.location,
-            limit: 3,
-          });
-        } catch (e) {
-          // ignore
+        if (!isProtectedComplaint) {
+          try {
+            historicalPrecedents = await RagCaseMemoryService.searchSimilarCases({
+              text: r.complaint.description,
+              category: r.complaint.category,
+              location: r.complaint.location,
+              limit: 3,
+            });
+          } catch (e) {
+            // ignore
+          }
         }
 
-        let aiExtracted = null;
+        let aiExtracted: any = null;
         if (r.complaint.ai_extracted_json) {
           try {
             aiExtracted = JSON.parse(r.complaint.ai_extracted_json);
           } catch (e) {}
+        }
+
+        if (isProtectedComplaint) {
+          try {
+            historicalPrecedents = await RagCaseMemoryService.searchSimilarCases({
+              text: r.complaint.description,
+              category: r.complaint.category,
+              location: r.complaint.identity_protection_flag ? '' : r.complaint.location,
+              limit: 3,
+              isProtected: true,
+              skipAudit: true,
+            });
+          } catch (e) {
+            // ignore
+          }
+          const maskedAiExtracted =
+            aiExtracted && typeof aiExtracted === 'object'
+              ? Object.fromEntries(
+                  Object.entries(aiExtracted).map(([k, v]) => {
+                    if (/citizen|phone|email|mobile|contact|full_name/i.test(k)) return [k, '[REDACTED]'];
+                    if (r.complaint.identity_protection_flag && /location|address|landmark/i.test(k)) {
+                      return [k, '[REDACTED — Protected location]'];
+                    }
+                    return [k, typeof v === 'string' ? SecurityGuard.redactPiiText(v) : v];
+                  })
+                )
+              : null;
+          return {
+            ...r,
+            review_reason: r.review_reason ? SecurityGuard.redactPiiText(r.review_reason) : r.review_reason,
+            findings: r.findings ? SecurityGuard.redactPiiText(r.findings) : r.findings,
+            recommendation: r.recommendation ? SecurityGuard.redactPiiText(r.recommendation) : r.recommendation,
+            complaint: SecurityGuard.maskSensitivePrismaForAuthorizedScreen(r.complaint),
+            ai_extracted: maskedAiExtracted,
+            historical_precedents: historicalPrecedents,
+          };
         }
 
         return {

@@ -19,10 +19,12 @@ import {
 
 export const EXPORT_DATA_ORIGIN = 'NEON_LIVE_EXPORT';
 export const REDACTED_SENSITIVE = '[REDACTED - SENSITIVE]';
+export const REDACTED_IDENTITY = '[REDACTED - IDENTITY PROTECTED]';
 export const REDACTED_UNLINKED = '[REDACTED - UNLINKED]';
 export const EXPORT_TIMEZONE = 'Asia/Kolkata';
 
 const BATCH_SIZE = 500;
+const EXCEL_MAX_CELL_TEXT = 32000;
 const TEMPLATE_FILE_NAME = 'JanSahayak_AI_Master_Template.xlsx';
 
 // Only department codes with a strictly unique 1:1 mapping in fk-resolver.ts MASTER_DEPT_TO_CODE
@@ -31,6 +33,32 @@ const TEMPLATE_FILE_NAME = 'JanSahayak_AI_Master_Template.xlsx';
 const UNAMBIGUOUS_DEPT_CODE_TO_D: Record<string, string> = {
   WTR: 'D002',
   ELE: 'D005',
+};
+
+// Deterministic exact label -> GrievanceCategoryMaster category_id mapping
+// for legacy seed labels and UI category slugs (never fuzzy guesses 'other' or 'corruption & bribery').
+const CATEGORY_LABEL_TO_MASTER_ID: Record<string, string> = {
+  'road damage or pothole': 'C001',
+  road: 'C001',
+  'water pipeline leakage': 'C003',
+  'no water supply': 'C004',
+  water: 'C004',
+  'garbage not collected': 'C006',
+  garbage_collection: 'C006',
+  garbage: 'C006',
+  'illegal garbage dumping': 'C007',
+  'overflowing garbage bin': 'C007',
+  'drain blockage': 'C008',
+  'wastewater overflow': 'C008',
+  drainage: 'C008',
+  'streetlight not working': 'C009',
+  streetlight: 'C009',
+  'dangerous or leaning electrical pole': 'C010',
+  health: 'C011',
+  property_tax: 'C013',
+  encroachment: 'C016',
+  garden: 'C016',
+  stray: 'C024',
 };
 
 const HEADER_FILL: ExcelJS.Fill = {
@@ -50,6 +78,14 @@ export class NonNeonDatabaseError extends Error {
   constructor(message = 'Live Excel export requires an active Neon PostgreSQL database connection.') {
     super(message);
     this.name = 'NonNeonDatabaseError';
+  }
+}
+
+export class ForbiddenExportError extends Error {
+  status = 403;
+  constructor(message = 'Live Excel export is restricted to authenticated ADMIN users.') {
+    super(message);
+    this.name = 'ForbiddenExportError';
   }
 }
 
@@ -330,6 +366,9 @@ export interface LiveExcelSnapshotResult {
 export async function generateLiveExcelSnapshot(
   adminUser: { id: string; name: string; role: string }
 ): Promise<LiveExcelSnapshotResult> {
+  if (!adminUser || adminUser.role !== 'ADMIN') {
+    throw new ForbiddenExportError();
+  }
   assertNeonDatabase();
 
   const templatePath = path.join(process.cwd(), TEMPLATE_FILE_NAME);
@@ -370,6 +409,7 @@ export async function generateLiveExcelSnapshot(
         humanReviews,
         feedbacks,
         upvotes,
+        evidenceRows,
       ] = await Promise.all([
         tx.department.findMany({
           select: {
@@ -405,7 +445,7 @@ export async function generateLiveExcelSnapshot(
           orderBy: { employee_id: 'asc' },
         }),
         fetchAllBatched(tx.user, {
-          select: { id: true, name: true, role: true },
+          select: { id: true, name: true, email: true, phone: true, role: true },
           orderBy: [{ id: 'asc' }],
         }),
         tx.grievanceCategoryMaster.findMany({
@@ -425,6 +465,11 @@ export async function generateLiveExcelSnapshot(
             subcategory: true,
             description: true,
             location: true,
+            latitude: true,
+            longitude: true,
+            affected_population: true,
+            created_by: true,
+            root_incident_id: true,
             urgency: true,
             priority: true,
             status: true,
@@ -551,6 +596,19 @@ export async function generateLiveExcelSnapshot(
           },
           orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
         }),
+        fetchAllBatched(tx.complaintEvidence, {
+          select: {
+            id: true,
+            complaint_id: true,
+            file_url: true,
+            file_type: true,
+            caption: true,
+            uploaded_by_id: true,
+            is_internal: true,
+            created_at: true,
+          },
+          orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+        }),
       ]);
 
       return {
@@ -569,6 +627,7 @@ export async function generateLiveExcelSnapshot(
         humanReviews,
         feedbacks,
         upvotes,
+        evidenceRows,
       };
     },
     txOpts
@@ -628,12 +687,13 @@ export async function generateLiveExcelSnapshot(
     if (f.complaint_id) latestFbByComplaintId.set(f.complaint_id, f);
   }
 
-  // Track masked status per complaint UUID for uniform redaction on every sheet
-  const complaintInfoById = new Map<string, { grievance_id: string; isMasked: boolean }>();
+  // Explicitly approved ADMIN live Excel policy (2026-12-30):
+  // Export ALL complaint data unmasked across every Excel sheet for authorized ADMIN users only.
+  // Never exports passwords, password_hash, verification tokens, token hashes, or API keys.
+  const complaintInfoById = new Map<string, { grievance_id: string }>();
   for (const c of snapshot.complaints as any[]) {
     complaintInfoById.set(c.id, {
       grievance_id: c.complaint_id,
-      isMasked: Boolean(c.sensitive_flag || c.identity_protection_flag),
     });
   }
 
@@ -664,7 +724,7 @@ export async function generateLiveExcelSnapshot(
   const complaintMetaRows: Array<Record<string, unknown>> = [];
 
   (snapshot.complaints as any[]).forEach((c: any, idx: number) => {
-    const isMasked = Boolean(c.sensitive_flag || c.identity_protection_flag);
+    const citizen = userById.get(c.citizen_id) || null;
     const dept = deptById.get(c.department_id) || null;
     const zone = c.zone_id ? zoneById.get(c.zone_id) || null : null;
     const meta = safeJsonParse(c.ai_extracted_json);
@@ -672,7 +732,9 @@ export async function generateLiveExcelSnapshot(
     const latestRes = latestResByComplaintId.get(c.id) || null;
     const latestFb = latestFbByComplaintId.get(c.id) || null;
 
-    // Reliably resolve category_id (stored original code, or unique exact subcategory match only; else blank)
+    // Reliably resolve category_id from GrievanceCategoryMaster:
+    // 1) stored original_category_id, 2) unique exact subcategory match,
+    // 3) exact deterministic UI/seed category label match (never fuzzy-guesses 'other'/bribery).
     let resolvedCatId = '';
     const storedCatId = String(meta?.original_category_id || '').trim().toUpperCase();
     if (storedCatId && catMasterById.has(storedCatId)) {
@@ -681,7 +743,33 @@ export async function generateLiveExcelSnapshot(
       const subHit = uniqueSubcatToId.get(c.subcategory.trim().toLowerCase());
       if (subHit) resolvedCatId = subHit;
     }
+    if (!resolvedCatId && c.category) {
+      const labelHit = CATEGORY_LABEL_TO_MASTER_ID[String(c.category).trim().toLowerCase()];
+      if (labelHit && catMasterById.has(labelHit)) resolvedCatId = labelHit;
+    }
     const catRef = resolvedCatId ? catMasterById.get(resolvedCatId) || null : null;
+
+    // Statutory 4 policy master columns: sensitive, identity_hiding, default_priority, auto_resolution_allowed
+    const effectiveSensitive = Boolean(c.sensitive_flag || catRef?.sensitive || meta?.policy_sensitive);
+    const effectiveIdentityHiding = Boolean(
+      c.identity_protection_flag || catRef?.identity_hiding || meta?.policy_identity_hiding
+    );
+    const effectiveDefaultPriority =
+      catRef?.default_priority ||
+      (meta?.policy_default_priority ? String(meta.policy_default_priority).toUpperCase() : null) ||
+      (effectiveSensitive || effectiveIdentityHiding ? 'CRITICAL' : null);
+    const effectiveAutoResolutionAllowed =
+      effectiveSensitive || effectiveIdentityHiding
+        ? 'FALSE'
+        : catRef
+        ? catRef.auto_resolution_allowed
+          ? 'TRUE'
+          : 'FALSE'
+        : typeof meta?.policy_auto_resolution_allowed === 'boolean'
+        ? meta.policy_auto_resolution_allowed
+          ? 'TRUE'
+          : 'FALSE'
+        : null;
 
     // Reliably resolve department_id (D001..D020):
     // Use stored original code where present; else ONLY map strictly 1:1 codes (WTR->D002, ELE->D005).
@@ -711,11 +799,19 @@ export async function generateLiveExcelSnapshot(
       }
     }
 
-    // SLA calendar days derived directly from DB timestamps
-    const slaDays =
+    // SLA calendar days rounded UP (Math.ceil) so short sub-day SLAs (6h/12h) show 1 day, never 0.
+    // Exact hours and master comparison are exposed in Complaint_Meta.
+    const rawSlaMs =
       c.sla_deadline instanceof Date && c.created_at instanceof Date
-        ? Math.max(0, Math.round((c.sla_deadline.getTime() - c.created_at.getTime()) / 86400000))
+        ? c.sla_deadline.getTime() - c.created_at.getTime()
         : null;
+    const exactSlaHours =
+      rawSlaMs !== null ? Number((rawSlaMs / 3600000).toFixed(2)) : null;
+    const slaDays =
+      rawSlaMs === null ? null : rawSlaMs > 0 ? Math.ceil(rawSlaMs / 86400000) : rawSlaMs === 0 ? 0 : null;
+    const masterSlaDays = catRef && typeof catRef.sla_days === 'number' ? catRef.sla_days : null;
+    const slaMatchesMaster =
+      slaDays !== null && masterSlaDays !== null ? (slaDays === masterSlaDays ? 'TRUE' : 'FALSE') : null;
 
     // Resolution actor derived strictly from DB fields (else blank)
     let resolutionActor = '';
@@ -742,42 +838,36 @@ export async function generateLiveExcelSnapshot(
     const rowValues: Record<string, unknown> = {
       grievance_id: c.complaint_id,
       submission_date: toIstExcelDate(c.created_at),
-      complaint_text: isMasked ? REDACTED_SENSITIVE : c.original_text || c.description || '',
-      category_id: isMasked ? REDACTED_SENSITIVE : resolvedCatId || null,
-      category: isMasked ? REDACTED_SENSITIVE : c.category || null,
-      subcategory: isMasked ? REDACTED_SENSITIVE : c.subcategory || null,
-      department_id: isMasked ? REDACTED_SENSITIVE : resolvedDeptId || null,
-      department_name: isMasked ? REDACTED_SENSITIVE : dept?.name || null,
-      default_assignee: isMasked ? REDACTED_SENSITIVE : catRef?.default_assignee || null,
-      broad_location_taluka: isMasked ? REDACTED_SENSITIVE : taluka || null,
-      broad_location_locality: isMasked ? REDACTED_SENSITIVE : locality || null,
+      complaint_text: c.original_text || c.description || '',
+      category_id: resolvedCatId || null,
+      category: c.category || null,
+      subcategory: c.subcategory || null,
+      department_id: resolvedDeptId || null,
+      department_name: dept?.name || null,
+      default_assignee: catRef?.default_assignee || null,
+      broad_location_taluka: taluka || null,
+      broad_location_locality: locality || null,
       status: mapPrismaStatusToExcel(c.status) || null,
       priority: c.priority || null,
-      default_priority: isMasked ? null : catRef?.default_priority || null,
+      default_priority: effectiveDefaultPriority,
       sla_days: slaDays,
-      sensitive: c.sensitive_flag ? 'TRUE' : 'FALSE',
-      identity_hiding: c.identity_protection_flag ? 'TRUE' : 'FALSE',
-      auto_resolution_allowed: isMasked
-        ? null
-        : catRef
-        ? catRef.auto_resolution_allowed
-          ? 'TRUE'
-          : 'FALSE'
-        : null,
-      policy_note: isMasked ? REDACTED_SENSITIVE : catRef?.policy_note || null,
+      sensitive: effectiveSensitive ? 'TRUE' : 'FALSE',
+      identity_hiding: effectiveIdentityHiding ? 'TRUE' : 'FALSE',
+      auto_resolution_allowed: effectiveAutoResolutionAllowed,
+      policy_note: catRef?.policy_note || null,
       resolution_date: latestRes ? toIstExcelDate(latestRes.completion_date) : null,
-      resolution_text: isMasked ? (latestRes ? REDACTED_SENSITIVE : null) : latestRes?.actions_taken || null,
+      resolution_text: latestRes?.actions_taken || null,
       resolution_actor: resolutionActor || null,
       ai_auto_closed: aiAutoClosed ? 'TRUE' : 'FALSE',
-      citizen_feedback: isMasked ? (feedbackText ? REDACTED_SENSITIVE : null) : feedbackText || null,
-      service_scope: isMasked ? REDACTED_SENSITIVE : dirRef?.service_scope || null,
-      jurisdiction_type: isMasked ? REDACTED_SENSITIVE : dirRef?.jurisdiction_type || null,
-      jurisdiction_mapping: isMasked ? REDACTED_SENSITIVE : dirRef?.jurisdiction_mapping || null,
-      contact_email_demo: isMasked ? REDACTED_SENSITIVE : dirRef?.contact_email_demo || null,
-      contact_channel: isMasked ? REDACTED_SENSITIVE : dirRef?.contact_channel || null,
-      mock_webhook_id: isMasked ? REDACTED_SENSITIVE : dirRef?.mock_webhook_id || null,
-      is_real_contact: isMasked ? null : dirRef ? (dirRef.is_real_contact ? 'TRUE' : 'FALSE') : null,
-      notes: isMasked ? REDACTED_SENSITIVE : dirRef?.notes || null,
+      citizen_feedback: feedbackText || null,
+      service_scope: dirRef?.service_scope || null,
+      jurisdiction_type: dirRef?.jurisdiction_type || null,
+      jurisdiction_mapping: dirRef?.jurisdiction_mapping || null,
+      contact_email_demo: dirRef?.contact_email_demo || null,
+      contact_channel: dirRef?.contact_channel || null,
+      mock_webhook_id: dirRef?.mock_webhook_id || null,
+      is_real_contact: dirRef ? (dirRef.is_real_contact ? 'TRUE' : 'FALSE') : null,
+      notes: dirRef?.notes || null,
       data_origin: EXPORT_DATA_ORIGIN,
     };
 
@@ -808,16 +898,30 @@ export async function generateLiveExcelSnapshot(
       raw_status: c.status,
       urgency: c.urgency,
       language: c.language,
-      department_code: isMasked ? REDACTED_SENSITIVE : dept?.code || null,
-      zone_code: isMasked ? REDACTED_SENSITIVE : zone?.zone_code || null,
-      assigned_officer_id: isMasked ? REDACTED_SENSITIVE : c.assigned_officer_id || null,
+      department_code: dept?.code || null,
+      zone_code: zone?.zone_code || null,
+      assigned_officer_id: c.assigned_officer_id || null,
       needs_officer: c.needs_officer ? 'TRUE' : 'FALSE',
       reopen_count: c.reopen_count,
       upvote_count: liveUpvotes,
       confidence_score: c.confidence_score ?? null,
+      exact_sla_hours: exactSlaHours,
+      master_sla_days: masterSlaDays,
+      sla_matches_master: slaMatchesMaster,
       sla_deadline_ist: formatIstTimestamp(c.sla_deadline),
       original_data_origin: meta?.data_origin ? String(meta.data_origin) : null,
-      citizen_id: isMasked ? REDACTED_SENSITIVE : c.citizen_id,
+      citizen_id: c.citizen_id,
+      citizen_name: citizen?.name || null,
+      citizen_phone: citizen?.phone || null,
+      citizen_email: citizen?.email || null,
+      original_text: c.original_text || null,
+      description: c.description || null,
+      location: c.location || null,
+      latitude: c.latitude ?? null,
+      longitude: c.longitude ?? null,
+      affected_population: c.affected_population || null,
+      created_by: c.created_by || null,
+      root_incident_id: c.root_incident_id || null,
       sensitive_flag: c.sensitive_flag ? 'TRUE' : 'FALSE',
       identity_protection_flag: c.identity_protection_flag ? 'TRUE' : 'FALSE',
       created_at_ist: formatIstTimestamp(c.created_at),
@@ -828,22 +932,22 @@ export async function generateLiveExcelSnapshot(
   // Compact validation rules strictly in the output workbook (never writes back to template file)
   compactMasterValidations(wsMaster, snapshot.complaints.length + 1);
 
-  // 4. Build the 11 approved extra sheets (no passwords, emails, phones, token hashes, or photos)
+  // 4. Build the 12 approved extra sheets (unmasked complaint/citizen/evidence data for ADMIN only;
+  // never exports password_hash, verification_token_hash, token_expires_at, session tokens, or API keys).
   const assignmentRows = (snapshot.assignments as any[]).map((a: any) => {
     const info = complaintInfoById.get(a.complaint_id);
-    const masked = Boolean(info?.isMasked);
     const toUser = userById.get(a.assigned_to_user_id);
     const byUser = userById.get(a.assigned_by_user_id);
     return {
       id: a.id,
       complaint_id: a.complaint_id,
       grievance_id: info?.grievance_id || null,
-      assigned_to_user_id: masked ? REDACTED_SENSITIVE : a.assigned_to_user_id,
-      assigned_to_name: masked ? REDACTED_SENSITIVE : toUser?.name || null,
-      assigned_by_user_id: masked ? REDACTED_SENSITIVE : a.assigned_by_user_id,
-      assigned_by_name: masked ? REDACTED_SENSITIVE : byUser?.name || null,
-      role: masked ? REDACTED_SENSITIVE : a.role,
-      notes: masked ? (a.notes ? REDACTED_SENSITIVE : null) : a.notes || null,
+      assigned_to_user_id: a.assigned_to_user_id,
+      assigned_to_name: toUser?.name || null,
+      assigned_by_user_id: a.assigned_by_user_id,
+      assigned_by_name: byUser?.name || null,
+      role: a.role,
+      notes: a.notes || null,
       created_at_ist: formatIstTimestamp(a.created_at),
       updated_at_ist: formatIstTimestamp(a.updated_at),
     };
@@ -851,7 +955,6 @@ export async function generateLiveExcelSnapshot(
 
   const statusHistoryRows = (snapshot.statusHistories as any[]).map((h: any) => {
     const info = complaintInfoById.get(h.complaint_id);
-    const masked = Boolean(info?.isMasked);
     const changer = h.changed_by_id ? userById.get(h.changed_by_id) : null;
     return {
       id: h.id,
@@ -859,26 +962,25 @@ export async function generateLiveExcelSnapshot(
       grievance_id: info?.grievance_id || null,
       from_status: h.from_status,
       to_status: h.to_status,
-      changed_by_id: masked ? REDACTED_SENSITIVE : h.changed_by_id || null,
-      changed_by_name: masked ? REDACTED_SENSITIVE : changer?.name || null,
-      remarks: masked ? (h.remarks ? REDACTED_SENSITIVE : null) : h.remarks || null,
+      changed_by_id: h.changed_by_id || null,
+      changed_by_name: changer?.name || null,
+      remarks: h.remarks || null,
       created_at_ist: formatIstTimestamp(h.created_at),
     };
   });
 
   const approvalRows = (snapshot.approvals as any[]).map((ap: any) => {
     const info = complaintInfoById.get(ap.complaint_id);
-    const masked = Boolean(info?.isMasked);
     const approver = userById.get(ap.approver_id);
     return {
       id: ap.id,
       complaint_id: ap.complaint_id,
       grievance_id: info?.grievance_id || null,
-      approver_id: masked ? REDACTED_SENSITIVE : ap.approver_id,
-      approver_name: masked ? REDACTED_SENSITIVE : approver?.name || null,
-      approval_type: masked ? REDACTED_SENSITIVE : ap.approval_type,
+      approver_id: ap.approver_id,
+      approver_name: approver?.name || null,
+      approval_type: ap.approval_type,
       status: ap.status,
-      comments: masked ? (ap.comments ? REDACTED_SENSITIVE : null) : ap.comments || null,
+      comments: ap.comments || null,
       approved_at_ist: formatIstTimestamp(ap.approved_at),
       created_at_ist: formatIstTimestamp(ap.created_at),
     };
@@ -886,28 +988,23 @@ export async function generateLiveExcelSnapshot(
 
   const inspectionRows = (snapshot.inspections as any[]).map((ins: any) => {
     const info = complaintInfoById.get(ins.complaint_id);
-    const masked = Boolean(info?.isMasked);
     const inspector = userById.get(ins.inspector_id);
     return {
       id: ins.id,
       complaint_id: ins.complaint_id,
       grievance_id: info?.grievance_id || null,
-      inspector_id: masked ? REDACTED_SENSITIVE : ins.inspector_id,
-      inspector_name: masked ? REDACTED_SENSITIVE : inspector?.name || null,
+      inspector_id: ins.inspector_id,
+      inspector_name: inspector?.name || null,
       inspection_date_ist: formatIstTimestamp(ins.inspection_date),
-      findings: masked ? REDACTED_SENSITIVE : ins.findings,
-      estimated_cost: masked ? null : ins.estimated_cost ?? null,
-      recommended_action: masked ? REDACTED_SENSITIVE : ins.recommended_action,
+      findings: ins.findings,
+      estimated_cost: ins.estimated_cost ?? null,
+      recommended_action: ins.recommended_action,
       location_verified: ins.location_verified ? 'TRUE' : 'FALSE',
       problem_confirmed: ins.problem_confirmed ? 'TRUE' : 'FALSE',
       severity: ins.severity,
-      required_work: masked ? (ins.required_work ? REDACTED_SENSITIVE : null) : ins.required_work || null,
-      materials_required: masked
-        ? ins.materials_required
-          ? REDACTED_SENSITIVE
-          : null
-        : ins.materials_required || null,
-      notes: masked ? (ins.notes ? REDACTED_SENSITIVE : null) : ins.notes || null,
+      required_work: ins.required_work || null,
+      materials_required: ins.materials_required || null,
+      notes: ins.notes || null,
       is_verified: ins.is_verified ? 'TRUE' : 'FALSE',
       created_at_ist: formatIstTimestamp(ins.created_at),
       updated_at_ist: formatIstTimestamp(ins.updated_at),
@@ -916,18 +1013,17 @@ export async function generateLiveExcelSnapshot(
 
   const humanReviewRows = (snapshot.humanReviews as any[]).map((hr: any) => {
     const info = complaintInfoById.get(hr.complaint_id);
-    const masked = Boolean(info?.isMasked);
     const reviewer = hr.reviewer_id ? userById.get(hr.reviewer_id) : null;
     return {
       id: hr.id,
       complaint_id: hr.complaint_id,
       grievance_id: info?.grievance_id || null,
-      reviewer_id: masked ? REDACTED_SENSITIVE : hr.reviewer_id || null,
-      reviewer_name: masked ? REDACTED_SENSITIVE : reviewer?.name || null,
+      reviewer_id: hr.reviewer_id || null,
+      reviewer_name: reviewer?.name || null,
       status: hr.status,
-      review_reason: masked ? REDACTED_SENSITIVE : hr.review_reason,
-      findings: masked ? (hr.findings ? REDACTED_SENSITIVE : null) : hr.findings || null,
-      recommendation: masked ? (hr.recommendation ? REDACTED_SENSITIVE : null) : hr.recommendation || null,
+      review_reason: hr.review_reason,
+      findings: hr.findings || null,
+      recommendation: hr.recommendation || null,
       reviewed_at_ist: formatIstTimestamp(hr.reviewed_at),
       created_at_ist: formatIstTimestamp(hr.created_at),
     };
@@ -965,34 +1061,75 @@ export async function generateLiveExcelSnapshot(
     };
   });
 
-  // Include ALL feedback rows, including unlinked rows (complaint_id === null) with names & comments masked
-  const feedbackRows = (snapshot.feedbacks as any[]).map((f: any) => {
-    const linkedInfo = f.complaint_id ? complaintInfoById.get(f.complaint_id) : null;
-    const isUnlinked = !f.complaint_id;
-    const isMasked = Boolean(linkedInfo?.isMasked);
-    const redactVal = isUnlinked ? REDACTED_UNLINKED : REDACTED_SENSITIVE;
-    return {
-      id: f.id,
-      grievance_id: f.grievance_id || null,
-      complaint_id: f.complaint_id || null,
-      is_linked_to_complaint: isUnlinked ? 'FALSE' : 'TRUE',
-      rating: f.rating,
-      citizen_name: isUnlinked || isMasked ? redactVal : f.citizen_name || null,
-      comment: isUnlinked || isMasked ? redactVal : f.comment || null,
-      reopened: f.reopened ? 'TRUE' : 'FALSE',
-      created_at_ist: formatIstTimestamp(f.created_at),
-    };
-  });
+  // Include ALL feedback rows unmasked (linked and unlinked) for authorized ADMIN export
+  const feedbackRows = (snapshot.feedbacks as any[]).map((f: any) => ({
+    id: f.id,
+    grievance_id: f.grievance_id || null,
+    complaint_id: f.complaint_id || null,
+    is_linked_to_complaint: f.complaint_id ? 'TRUE' : 'FALSE',
+    rating: f.rating,
+    citizen_name: f.citizen_name || null,
+    comment: f.comment || null,
+    reopened: f.reopened ? 'TRUE' : 'FALSE',
+    created_at_ist: formatIstTimestamp(f.created_at),
+  }));
 
   const upvoteRows = (snapshot.upvotes as any[]).map((u: any) => {
     const info = complaintInfoById.get(u.complaint_id);
-    const masked = Boolean(info?.isMasked);
+    const voter = userById.get(u.user_id);
     return {
       id: u.id,
       complaint_id: u.complaint_id,
       grievance_id: info?.grievance_id || null,
-      user_id: masked ? REDACTED_SENSITIVE : u.user_id,
+      user_id: u.user_id,
+      user_name: voter?.name || null,
+      user_email: voter?.email || null,
       created_at_ist: formatIstTimestamp(u.created_at),
+    };
+  });
+
+  const evidenceSheetRows = (snapshot.evidenceRows as any[]).map((ev: any) => {
+    const info = complaintInfoById.get(ev.complaint_id);
+    const uploader = ev.uploaded_by_id ? userById.get(ev.uploaded_by_id) : null;
+    const rawUrl = String(ev.file_url || '');
+    const isDataUri = /^data:/i.test(rawUrl);
+    const truncated = rawUrl.length > EXCEL_MAX_CELL_TEXT;
+    return {
+      id: ev.id,
+      complaint_id: ev.complaint_id,
+      grievance_id: info?.grievance_id || null,
+      file_type: ev.file_type,
+      file_url: truncated
+        ? `${rawUrl.slice(0, EXCEL_MAX_CELL_TEXT)}...[TRUNCATED:${rawUrl.length}_chars]`
+        : rawUrl || null,
+      is_inline_data_uri: isDataUri ? 'TRUE' : 'FALSE',
+      raw_length: rawUrl.length,
+      caption: ev.caption || null,
+      uploaded_by_id: ev.uploaded_by_id || null,
+      uploaded_by_name: uploader?.name || null,
+      is_internal: ev.is_internal ? 'TRUE' : 'FALSE',
+      created_at_ist: formatIstTimestamp(ev.created_at),
+    };
+  });
+
+  const categoryPolicyMasterRows = (snapshot.categoryMasters as any[]).map((cm: any) => {
+    const sens = Boolean(cm.sensitive);
+    const idHide = Boolean(cm.identity_hiding);
+    const autoAllowed = sens || idHide ? false : Boolean(cm.auto_resolution_allowed);
+    return {
+      category_id: cm.category_id,
+      category: cm.category,
+      subcategory: cm.subcategory,
+      responsible_department_id: cm.responsible_department_id,
+      responsible_department: cm.responsible_department,
+      default_assignee: cm.default_assignee || null,
+      sla_days: cm.sla_days,
+      sensitive: sens ? 'TRUE' : 'FALSE',
+      identity_hiding: idHide ? 'TRUE' : 'FALSE',
+      default_priority: cm.default_priority,
+      auto_resolution_allowed: autoAllowed ? 'TRUE' : 'FALSE',
+      policy_note: cm.policy_note || null,
+      data_origin: cm.data_origin || 'SYNTHETIC_DEMO',
     };
   });
 
@@ -1008,6 +1145,8 @@ export async function generateLiveExcelSnapshot(
     Officers: officerRows.length,
     Feedback: feedbackRows.length,
     Upvotes: upvoteRows.length,
+    Evidence: evidenceSheetRows.length,
+    Category_Policy_Master: categoryPolicyMasterRows.length,
   };
 
   const exportedAtIst = formatIstTimestamp(exportNow);
@@ -1019,9 +1158,10 @@ export async function generateLiveExcelSnapshot(
     { key: 'source', value: 'Neon PostgreSQL (Prisma RepeatableRead READ ONLY snapshot)' },
     { key: 'exported_by_user_id', value: adminUser.id },
     { key: 'exported_by_role', value: adminUser.role },
-    { key: 'masking_mode', value: 'SENSITIVE_AND_IDENTITY_HIDDEN_MASKED_BY_DEFAULT' },
-    { key: 'unlinked_feedback_policy', value: 'INCLUDED_WITH_NAMES_AND_COMMENTS_MASKED' },
-    { key: 'reimport_policy', value: 'BLOCKED (data_origin=NEON_LIVE_EXPORT and redacted values rejected by importer)' },
+    { key: 'masking_mode', value: 'UNMASKED_ADMIN_FULL_EXPORT' },
+    { key: 'unlinked_feedback_policy', value: 'INCLUDED_UNMASKED' },
+    { key: 'security_warning', value: 'CONFIDENTIAL: Contains unmasked sensitive, identity-protected, and citizen PII. Store securely and do not share or commit.' },
+    { key: 'reimport_policy', value: 'BLOCKED (data_origin=NEON_LIVE_EXPORT rejected by importer)' },
     { key: 'notice', value: 'Data returns to Neon only through the validated Excel import workflow.' },
     ...Object.entries(rowCounts).map(([sheet, count]) => ({ key: `rows_${sheet}`, value: count })),
   ];
@@ -1052,9 +1192,23 @@ export async function generateLiveExcelSnapshot(
       { header: 'reopen_count', key: 'reopen_count', width: 14 },
       { header: 'upvote_count', key: 'upvote_count', width: 14 },
       { header: 'confidence_score', key: 'confidence_score', width: 16 },
+      { header: 'exact_sla_hours', key: 'exact_sla_hours', width: 16 },
+      { header: 'master_sla_days', key: 'master_sla_days', width: 16 },
+      { header: 'sla_matches_master', key: 'sla_matches_master', width: 18 },
       { header: 'sla_deadline_ist', key: 'sla_deadline_ist', width: 24 },
       { header: 'original_data_origin', key: 'original_data_origin', width: 20 },
       { header: 'citizen_id', key: 'citizen_id', width: 38 },
+      { header: 'citizen_name', key: 'citizen_name', width: 28 },
+      { header: 'citizen_phone', key: 'citizen_phone', width: 18 },
+      { header: 'citizen_email', key: 'citizen_email', width: 30 },
+      { header: 'original_text', key: 'original_text', width: 48, wrap: true },
+      { header: 'description', key: 'description', width: 48, wrap: true },
+      { header: 'location', key: 'location', width: 36, wrap: true },
+      { header: 'latitude', key: 'latitude', width: 14 },
+      { header: 'longitude', key: 'longitude', width: 14 },
+      { header: 'affected_population', key: 'affected_population', width: 22 },
+      { header: 'created_by', key: 'created_by', width: 30 },
+      { header: 'root_incident_id', key: 'root_incident_id', width: 38 },
       { header: 'sensitive_flag', key: 'sensitive_flag', width: 14 },
       { header: 'identity_protection_flag', key: 'identity_protection_flag', width: 24 },
       { header: 'created_at_ist', key: 'created_at_ist', width: 24 },
@@ -1225,9 +1379,52 @@ export async function generateLiveExcelSnapshot(
       { header: 'complaint_id', key: 'complaint_id', width: 38 },
       { header: 'grievance_id', key: 'grievance_id', width: 20 },
       { header: 'user_id', key: 'user_id', width: 38 },
+      { header: 'user_name', key: 'user_name', width: 28 },
+      { header: 'user_email', key: 'user_email', width: 30 },
       { header: 'created_at_ist', key: 'created_at_ist', width: 24 },
     ],
     upvoteRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Evidence',
+    [
+      { header: 'id', key: 'id', width: 38 },
+      { header: 'complaint_id', key: 'complaint_id', width: 38 },
+      { header: 'grievance_id', key: 'grievance_id', width: 20 },
+      { header: 'file_type', key: 'file_type', width: 14 },
+      { header: 'file_url', key: 'file_url', width: 64, wrap: true },
+      { header: 'is_inline_data_uri', key: 'is_inline_data_uri', width: 18 },
+      { header: 'raw_length', key: 'raw_length', width: 14 },
+      { header: 'caption', key: 'caption', width: 34, wrap: true },
+      { header: 'uploaded_by_id', key: 'uploaded_by_id', width: 38 },
+      { header: 'uploaded_by_name', key: 'uploaded_by_name', width: 28 },
+      { header: 'is_internal', key: 'is_internal', width: 14 },
+      { header: 'created_at_ist', key: 'created_at_ist', width: 24 },
+    ],
+    evidenceSheetRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Category_Policy_Master',
+    [
+      { header: 'category_id', key: 'category_id', width: 14 },
+      { header: 'category', key: 'category', width: 28 },
+      { header: 'subcategory', key: 'subcategory', width: 36 },
+      { header: 'responsible_department_id', key: 'responsible_department_id', width: 24 },
+      { header: 'responsible_department', key: 'responsible_department', width: 34 },
+      { header: 'default_assignee', key: 'default_assignee', width: 42 },
+      { header: 'sla_days', key: 'sla_days', width: 10 },
+      { header: 'sensitive', key: 'sensitive', width: 12 },
+      { header: 'identity_hiding', key: 'identity_hiding', width: 16 },
+      { header: 'default_priority', key: 'default_priority', width: 16 },
+      { header: 'auto_resolution_allowed', key: 'auto_resolution_allowed', width: 24 },
+      { header: 'policy_note', key: 'policy_note', width: 52, wrap: true },
+      { header: 'data_origin', key: 'data_origin', width: 18 },
+    ],
+    categoryPolicyMasterRows
   );
 
   const rawBuf = await wb.xlsx.writeBuffer();
@@ -1244,7 +1441,7 @@ export async function generateLiveExcelSnapshot(
       new_values: JSON.stringify({
         export_id: exportId,
         exported_at_ist: exportedAtIst,
-        masking_mode: 'SENSITIVE_AND_IDENTITY_HIDDEN_MASKED',
+        masking_mode: 'UNMASKED_ADMIN_FULL_EXPORT',
         neon_verified: true,
         row_counts: rowCounts,
         size_bytes: buffer.length,

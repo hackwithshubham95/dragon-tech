@@ -442,7 +442,7 @@ async function evaluateWorkbook(
     if (!broad_location_locality) errors.push('broad_location_locality is required.');
     if (!status) errors.push(`Invalid status '${statusRaw}'. Allowed: Submitted, In Progress, Resolved, Closed.`);
     if (!priority) errors.push(`Invalid priority '${priorityRaw}'. Allowed: LOW, MEDIUM, HIGH, CRITICAL.`);
-    if (sla_days === null) errors.push('sla_days is required and must be a whole number >= 0.');
+    if (sla_days === null || sla_days < 1) errors.push('sla_days is required and must be a whole number >= 1.');
     if (sensitive === null) errors.push('sensitive is required (TRUE or FALSE).');
     if (identity_hiding === null) errors.push('identity_hiding is required (TRUE or FALSE).');
 

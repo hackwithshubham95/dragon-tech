@@ -17,6 +17,7 @@ import { DETERMINISTIC_RULES_MODEL, recordAiSystemAudit } from './ai-audit';
 import { AutoResolveVerdict, recordAndApplySafeAutoResolve } from './auto-resolve';
 import { computeDeterministicSentiment, normalizeSentimentValue } from './queue-scoring';
 import { EmailService } from './email-service';
+import { SecurityGuard } from '@/lib/security';
 import { createCorrelationId, traceAgentStep } from '@/lib/observability/agent-tracer';
 
 export interface IntakeAnalysisPackage {
@@ -53,6 +54,10 @@ export class CaseOrchestrator {
     const correlationId = createCorrelationId('INTAKE');
     const initialProviderStatus = getAiProviderStatus();
 
+    const preDetectedProtected = SecurityGuard.isProtectedComplaintText(
+      `${input.text || ''} ${input.voiceTranscript || ''}`
+    );
+
     return traceAgentStep(
       {
         traceName: 'CaseOrchestrator_IntakePipeline',
@@ -60,6 +65,7 @@ export class CaseOrchestrator {
         fromAgent: 'CITIZEN_CHANNEL',
         toAgent: 'AGENT_01_INTAKE',
         correlationId,
+        isSensitive: preDetectedProtected,
         metadata: {
           provider_mode: initialProviderStatus.provider_mode,
           configured_model: initialProviderStatus.configured_model,
@@ -75,10 +81,14 @@ export class CaseOrchestrator {
             fromAgent: 'ORCHESTRATOR',
             toAgent: 'AGENT_01',
             correlationId,
+            isSensitive: preDetectedProtected,
             metadata: { provider_mode: initialProviderStatus.provider_mode },
           },
           input,
-          () => intakeAdapter.extractGrievance(input)
+          () => intakeAdapter.extractGrievance({ ...input, isProtected: input.isProtected || preDetectedProtected })
+        );
+        const intakeProtected = Boolean(
+          input.isProtected || preDetectedProtected || intakeResult.sensitive
         );
         await recordAiSystemAudit({
           action: 'AI_INTAKE_EXTRACT',
@@ -86,6 +96,7 @@ export class CaseOrchestrator {
           model: intakeResult.model_used,
           deterministic: intakeResult.is_mock,
           confidence: intakeResult.confidence,
+          isProtected: intakeProtected,
           reasoning: `Extracted category='${intakeResult.category}', dept='${intakeResult.suggested_department_code}', urgency='${intakeResult.urgency}', lang='${intakeResult.language}', provider='${intakeResult.provider_mode}'.`,
           metadata: {
             provider_mode: intakeResult.provider_mode,
@@ -102,11 +113,14 @@ export class CaseOrchestrator {
             fromAgent: 'AGENT_01',
             toAgent: 'AGENT_02',
             correlationId,
-            isSensitive: intakeResult.sensitive,
+            isSensitive: intakeProtected,
             metadata: { provider_mode: intakeResult.provider_mode, model_used: intakeResult.model_used },
           },
           intakeResult,
           () => PolicyService.evaluateFromMaster(intakeResult)
+        );
+        const isProtectedCase = Boolean(
+          intakeProtected || policyResult.sensitive_case || policyResult.identity_protection_required
         );
         await recordAiSystemAudit({
           action: 'AI_POLICY_EVALUATE',
@@ -114,6 +128,7 @@ export class CaseOrchestrator {
           model: DETERMINISTIC_RULES_MODEL,
           deterministic: true,
           confidence: intakeResult.confidence,
+          isProtected: isProtectedCase,
           reasoning: `Policy evaluated against master category '${policyResult.category_id || 'fallback'}', dept='${policyResult.department_code}', initial_status='${policyResult.suggested_initial_status}'. Rules: ${policyResult.applicable_rules.join('; ') || 'standard-charter'}.`,
           metadata: {
             category_id: policyResult.category_id || null,
@@ -132,7 +147,7 @@ export class CaseOrchestrator {
               fromAgent: 'AGENT_02',
               toAgent: 'AGENT_03',
               correlationId,
-              isSensitive: policyResult.sensitive_case || policyResult.identity_protection_required,
+              isSensitive: isProtectedCase,
               metadata: { provider_mode: intakeResult.provider_mode },
             },
             {
@@ -147,6 +162,7 @@ export class CaseOrchestrator {
                 category: intakeResult.category,
                 categoryId: policyResult.category_id,
                 location: intakeResult.location_text,
+                isProtected: isProtectedCase,
                 limit: 3,
               })
           ),
@@ -352,6 +368,14 @@ export class CaseOrchestrator {
       : 'DETERMINISTIC_LEXICON';
     const enrichedExtractedJson = {
       ...(aiExtractedJson || {}),
+      original_category_id: aiExtractedJson?.original_category_id || policyEval.category_id || undefined,
+      policy_sensitive: policyEval.sensitive_case,
+      policy_identity_hiding: policyEval.identity_protection_required,
+      policy_default_priority: policyEval.priority,
+      policy_auto_resolution_allowed:
+        policyEval.sensitive_case || policyEval.identity_protection_required
+          ? false
+          : policyEval.auto_resolution_allowed,
       summary: aiExtractedJson?.summary || confirmedDescription.slice(0, 140),
       sentiment: resolvedSentiment,
       sentiment_source: resolvedSentimentSource,
@@ -381,6 +405,7 @@ export class CaseOrchestrator {
         evidenceUrl,
         affectedPopulation,
         aiExtractedJson: JSON.stringify(enrichedExtractedJson),
+        slaHours: policyEval.default_sla_hours,
       },
       context
     );

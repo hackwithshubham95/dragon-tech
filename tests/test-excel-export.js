@@ -300,15 +300,29 @@ async function main() {
     const cit2Cookie = extractSessionCookie(reg2);
     const cit2User = (await reg2.json()).user;
 
-    // TEST 8: Auth check (anon -> 401, citizen -> 403, field officer -> 403)
+    // TEST 8: Auth check (anon -> 401, citizen + all non-ADMIN staff roles -> 403)
     const anonExp = await downloadExport(BASE, '');
     const citExp = await downloadExport(BASE, cit1Cookie);
     const offExp = await downloadExport(BASE, officerCookie);
+    const extraNonAdminChecks = [];
+    for (const roleName of ['SENIOR_OFFICER', 'DEPARTMENT_SUPERVISOR', 'CFC_CLERK', 'GRIEVANCE_DESK_OPERATOR', 'AUDITOR']) {
+      const fakeRoleCookie = `jansahayak_session=${signSession(sessionSecret, {
+        id: `fake-${roleName.toLowerCase()}`,
+        name: `Fake ${roleName}`,
+        email: `fake-${roleName.toLowerCase()}@example.invalid`,
+        role: roleName,
+      })}`;
+      const r = await downloadExport(BASE, fakeRoleCookie);
+      extraNonAdminChecks.push({ role: roleName, status: r.res.status });
+    }
     assert(
-      '8. Unauthorized downloads blocked',
-      anonExp.res.status === 401 && citExp.res.status === 403 && offExp.res.status === 403,
-      'anon=401, citizen=403, officer=403',
-      `anon=${anonExp.res.status}, citizen=${citExp.res.status}, officer=${offExp.res.status}`
+      '8. Unauthorized downloads blocked for anon & all non-ADMIN roles',
+      anonExp.res.status === 401 &&
+        citExp.res.status === 403 &&
+        offExp.res.status === 403 &&
+        extraNonAdminChecks.every((c) => c.status === 403),
+      'anon=401, citizen/officer/senior/supervisor/clerk/desk/auditor=403',
+      `anon=${anonExp.res.status}, citizen=${citExp.res.status}, officer=${offExp.res.status}, others=${JSON.stringify(extraNonAdminChecks)}`
     );
 
     // TEST 1: Create complaint #1 (Teammate A, WTR unambiguous D002) with formula-injection payload & Nanded taluka
@@ -360,27 +374,80 @@ async function main() {
     });
     const c3 = await sub3Res.json();
     testComplaintIds.push(c3.id);
+    // Ensure c3 specifically tests sensitive_flag=true, identity_protection_flag=false
+    await prisma.complaint.update({
+      where: { id: c3.id },
+      data: { sensitive_flag: true, identity_protection_flag: false },
+    });
 
-    // Seed synthetic Approval, Inspection, HumanReview on c1 (non-sensitive) and c3 (sensitive)
+    // Also create c4: identity_protection_flag=true (whistleblower case with self-declared name/phone/email in free text)
+    const whistleToken = `WHISTLE-${RUN_TAG}-01`;
+    const whistleName = `SelfDeclaredName${RUN_TAG}`;
+    const c4 = await prisma.complaint.create({
+      data: {
+        complaint_id: whistleToken,
+        citizen_id: cit2User.id,
+        original_text: `WHISTLE_TEXT_${RUN_TAG} Myself ${whistleName} phone 9876543210 mail leak-${RUN_TAG}@example.invalid`,
+        language: 'en',
+        category: 'Corruption & Bribery',
+        description: `WHISTLE_TEXT_${RUN_TAG}`,
+        location: `PrivateSpot99_${RUN_TAG}, Nanded`,
+        urgency: 'EMERGENCY',
+        priority: 'CRITICAL',
+        status: 'HUMAN_REVIEW_REQUIRED',
+        department_id: swmDept.id,
+        sensitive_flag: true,
+        identity_protection_flag: true,
+        sla_deadline: new Date(Date.now() + 2 * 86400000),
+      },
+    });
+    testComplaintIds.push(c4.id);
+
+    // Seed synthetic Approval, Inspection, HumanReview, StatusHistory & Feedback on c1, c3, c4
     await prisma.approval.createMany({
       data: [
         { complaint_id: c1.id, approver_id: adminUser.id, approval_type: 'ESTIMATE_SANCTION', status: 'APPROVED', comments: `OK_APPROVAL_${RUN_TAG}` },
         { complaint_id: c3.id, approver_id: adminUser.id, approval_type: 'SENSITIVE_CLOSURE', status: 'PENDING', comments: `SECRET_APPROVAL_${RUN_TAG}` },
+        { complaint_id: c4.id, approver_id: adminUser.id, approval_type: 'WHISTLE_CLOSURE', status: 'PENDING', comments: `WHISTLE_APPROVAL_${RUN_TAG}` },
       ],
     });
     await prisma.inspectionReport.createMany({
       data: [
         { complaint_id: c1.id, inspector_id: swmOfficer.user_id, findings: `OK_INSPECTION_${RUN_TAG}`, estimated_cost: 12000, recommended_action: 'Replace clamp' },
         { complaint_id: c3.id, inspector_id: swmOfficer.user_id, findings: `SECRET_INSPECTION_${RUN_TAG}`, estimated_cost: 99999, recommended_action: `SECRET_ACTION_${RUN_TAG}` },
+        { complaint_id: c4.id, inspector_id: swmOfficer.user_id, findings: `WHISTLE_INSPECTION_${RUN_TAG}`, estimated_cost: 55555, recommended_action: `WHISTLE_ACTION_${RUN_TAG}` },
       ],
     });
-    await prisma.humanReview.create({
-      data: { complaint_id: c3.id, reviewer_id: adminUser.id, status: 'PENDING', review_reason: `SECRET_HR_REASON_${RUN_TAG}`, findings: `SECRET_HR_FINDING_${RUN_TAG}`, recommendation: `SECRET_HR_REC_${RUN_TAG}` },
+    await prisma.humanReview.createMany({
+      data: [
+        { complaint_id: c3.id, reviewer_id: adminUser.id, status: 'PENDING', review_reason: `SECRET_HR_REASON_${RUN_TAG}`, findings: `SECRET_HR_FINDING_${RUN_TAG}`, recommendation: `SECRET_HR_REC_${RUN_TAG}` },
+        { complaint_id: c4.id, reviewer_id: adminUser.id, status: 'PENDING', review_reason: `WHISTLE_HR_REASON_${RUN_TAG}`, findings: `WHISTLE_HR_FINDING_${RUN_TAG}`, recommendation: `WHISTLE_HR_REC_${RUN_TAG}` },
+      ],
+    });
+    await prisma.complaintStatusHistory.create({
+      data: { complaint_id: c4.id, from_status: 'DRAFT', to_status: 'HUMAN_REVIEW_REQUIRED', changed_by_id: cit2User.id, remarks: `WHISTLE_HIST_REMARK_${RUN_TAG}` },
+    });
+    await prisma.citizenFeedback.create({
+      data: { grievance_id: c4.complaint_id, complaint_id: c4.id, citizen_name: whistleName, rating: 1, comment: `WHISTLE_FB_${RUN_TAG}`, reopened: true },
+    });
+    await prisma.complaintUpvote.create({
+      data: { complaint_id: c4.id, user_id: cit2User.id },
+    });
+    await prisma.complaintEvidence.create({
+      data: {
+        complaint_id: c4.id,
+        file_url: `https://example.invalid/evidence-${RUN_TAG}.jpg`,
+        file_type: 'IMAGE',
+        caption: `WHISTLE_EVIDENCE_${RUN_TAG}`,
+        uploaded_by_id: cit2User.id,
+        is_internal: false,
+      },
     });
 
     // TEST 1 & 2: Download #1 and verify c1 & c2 appear in correct sheets & columns
     const exp1 = await downloadExport(BASE, adminCookie);
-    assert('1. New complaint saved & export HTTP 200', sub1Res.status === 201 && exp1.res.status === 200 && exp1.buf.length > 0, '201 + 200 xlsx', `sub1=${sub1Res.status}, exp1=${exp1.res.status}, bytes=${exp1.buf.length}`);
+    const cacheCtrl = String(exp1.res.headers.get('cache-control') || '');
+    assert('1. New complaint saved & export HTTP 200 (private no-store)', sub1Res.status === 201 && exp1.res.status === 200 && exp1.buf.length > 0 && cacheCtrl.includes('private') && cacheCtrl.includes('no-store'), '201 + 200 xlsx + private no-store', `sub1=${sub1Res.status}, exp1=${exp1.res.status}, bytes=${exp1.buf.length}, cc=${cacheCtrl}`);
 
     const zip1 = inspectZipXml(exp1.buf);
     const wb1 = new ExcelJS.Workbook();
@@ -388,7 +455,8 @@ async function main() {
     const expectedSheets = [
       'Master_Complaints', 'Data_Types', 'Snapshot_Info', 'Complaint_Meta',
       'Assignments', 'Status_History', 'Approvals', 'Inspections',
-      'Human_Reviews', 'Departments', 'Officers', 'Feedback', 'Upvotes',
+      'Human_Reviews', 'Departments', 'Officers', 'Feedback', 'Upvotes', 'Evidence',
+      'Category_Policy_Master',
     ];
     const sheetNames1 = wb1.worksheets.map((w) => w.name);
     const mc1 = sheetToObjects(wb1.getWorksheet('Master_Complaints'));
@@ -399,20 +467,83 @@ async function main() {
     const c3Meta = cm1.rows.find((r) => r.grievance_id === c3.token);
 
     assert(
-      '2. Appears in Master_Complaints with template formatting, 13 sheets, 0 formulas, compact validations',
+      '2. Appears in Master_Complaints with template formatting, 15 sheets, 0 formulas, compact validations',
       JSON.stringify(sheetNames1) === JSON.stringify(expectedSheets) &&
         mc1.headers.length === 33 &&
         zip1.formulaTagCount === 0 &&
         zip1.sheet1DvCount === 10 &&
         Boolean(c1Row) &&
+        c1Row.category_id === 'C004' &&
         c1Row.department_id === 'D002' &&
         c1Row.broad_location_taluka === 'Nanded' &&
         c1Row.broad_location_locality === 'Station Road' &&
         c1Row.data_origin === 'NEON_LIVE_EXPORT' &&
         String(c1Row.complaint_text).startsWith("'") &&
         wb1.getWorksheet('Master_Complaints').autoFilter === 'A1:AG1',
-      '13 sheets, 33 cols, 0 formulas, 10 compact validations, WTR->D002, taluka=Nanded, formula neutralized',
-      `sheets=${sheetNames1.length}, cols=${mc1.headers.length}, formulas=${zip1.formulaTagCount}, dvs=${zip1.sheet1DvCount}, c1Dept=${c1Row?.department_id}, c1Taluka=${c1Row?.broad_location_taluka}, c1Origin=${c1Row?.data_origin}, c1SafeFormula=${String(c1Row?.complaint_text || '').startsWith("'")}`
+      '15 sheets, 33 cols, 0 formulas, 10 compact validations, C004, WTR->D002, taluka=Nanded, formula neutralized',
+      `sheets=${sheetNames1.length}, cols=${mc1.headers.length}, formulas=${zip1.formulaTagCount}, dvs=${zip1.sheet1DvCount}, c1Cat=${c1Row?.category_id}, c1Dept=${c1Row?.department_id}, c1Taluka=${c1Row?.broad_location_taluka}, c1Origin=${c1Row?.data_origin}, c1SafeFormula=${String(c1Row?.complaint_text || '').startsWith("'")}`
+    );
+
+    // Verify the 4 policy master columns across Master_Complaints & Category_Policy_Master
+    const cpm1 = sheetToObjects(wb1.getWorksheet('Category_Policy_Master'));
+    const unsafeMasterRows = mc1.rows.filter(
+      (r) => (r.sensitive === 'TRUE' || r.identity_hiding === 'TRUE') && r.auto_resolution_allowed === 'TRUE'
+    );
+    const unsafeCpmRows = cpm1.rows.filter(
+      (r) => (r.sensitive === 'TRUE' || r.identity_hiding === 'TRUE') && r.auto_resolution_allowed === 'TRUE'
+    );
+    const cpmC010 = cpm1.rows.find((r) => r.category_id === 'C010');
+    const cpmC001 = cpm1.rows.find((r) => r.category_id === 'C001');
+    const nonBlank4ColRows = mc1.rows.filter(
+      (r) => r.sensitive && r.identity_hiding && r.default_priority && r.auto_resolution_allowed
+    ).length;
+    assert(
+      '4 Policy Columns: sensitive, identity_hiding, default_priority, auto_resolution_allowed enforced & synced with Category_Policy_Master',
+      cpm1.rows.length === 30 &&
+        cpmC001?.sensitive === 'FALSE' &&
+        cpmC001?.identity_hiding === 'FALSE' &&
+        cpmC001?.default_priority === 'HIGH' &&
+        cpmC001?.auto_resolution_allowed === 'TRUE' &&
+        cpmC010?.sensitive === 'TRUE' &&
+        cpmC010?.identity_hiding === 'TRUE' &&
+        cpmC010?.default_priority === 'CRITICAL' &&
+        cpmC010?.auto_resolution_allowed === 'FALSE' &&
+        unsafeMasterRows.length === 0 &&
+        unsafeCpmRows.length === 0 &&
+        c1Row?.sensitive === 'FALSE' &&
+        c1Row?.identity_hiding === 'FALSE' &&
+        c1Row?.default_priority === 'MEDIUM' &&
+        c1Row?.auto_resolution_allowed === 'TRUE' &&
+        c2Row?.category_id === 'C001' &&
+        c2Row?.default_priority === 'HIGH' &&
+        c2Row?.auto_resolution_allowed === 'TRUE' &&
+        c3Row?.sensitive === 'TRUE' &&
+        c3Row?.default_priority === 'CRITICAL' &&
+        c3Row?.auto_resolution_allowed === 'FALSE' &&
+        nonBlank4ColRows >= mc1.rows.length - 5,
+      '30 master rows, 0 unsafe auto-res rows, c1/c2/c3 match master 4 columns',
+      `cpmRows=${cpm1.rows.length}, unsafeMc=${unsafeMasterRows.length}, unsafeCpm=${unsafeCpmRows.length}, c1=[${c1Row?.sensitive},${c1Row?.identity_hiding},${c1Row?.default_priority},${c1Row?.auto_resolution_allowed}], c2=[${c2Row?.category_id},${c2Row?.default_priority},${c2Row?.auto_resolution_allowed}], c3=[${c3Row?.sensitive},${c3Row?.default_priority},${c3Row?.auto_resolution_allowed}], populated4Cols=${nonBlank4ColRows}/${mc1.rows.length}`
+    );
+
+    // Verify sla_days rounded up (no 0-day rows for positive durations) + exact_sla_hours & master_sla_days in Complaint_Meta
+    const zeroSlaRows = mc1.rows.filter((r) => r.sla_days === 0);
+    const shortSlaRow = mc1.rows.find((r) => r.grievance_id === 'MH-MC-2026-00105');
+    const shortSlaMeta = cm1.rows.find((r) => r.grievance_id === 'MH-MC-2026-00105');
+    const c1Meta = cm1.rows.find((r) => r.grievance_id === c1.token);
+    const cmHeaders1 = sheetToObjects(wb1.getWorksheet('Complaint_Meta')).headers;
+    assert(
+      'SLA Days: rounded UP (0 zero-day rows), exact_sla_hours & master_sla_days exposed in Complaint_Meta',
+      zeroSlaRows.length === 0 &&
+        cmHeaders1.includes('exact_sla_hours') &&
+        cmHeaders1.includes('master_sla_days') &&
+        cmHeaders1.includes('sla_matches_master') &&
+        c1Row?.sla_days === 5 &&
+        c1Meta?.exact_sla_hours === 120 &&
+        c1Meta?.master_sla_days === 5 &&
+        c1Meta?.sla_matches_master === 'TRUE' &&
+        (!shortSlaRow || (shortSlaRow.sla_days === 1 && shortSlaMeta?.exact_sla_hours === 6)),
+      '0 zero-day rows, 6h->1d with exact_sla_hours=6, c1=5d/120h matching master',
+      `zeroRows=${zeroSlaRows.length}, c1=[${c1Row?.sla_days}d,${c1Meta?.exact_sla_hours}h,master=${c1Meta?.master_sla_days},match=${c1Meta?.sla_matches_master}], 00105=[${shortSlaRow?.sla_days}d,${shortSlaMeta?.exact_sla_hours}h]`
     );
 
     // Check ambiguous D code (PWD) left blank + dependent directory fields blank + missing taluka blank
@@ -436,7 +567,9 @@ async function main() {
       `found=${Boolean(c2Row)}, token=${c2.token}`
     );
 
-    // Masking & zero secret leakage across ALL 13 sheets
+    // Approved ADMIN live Excel policy (2026-12-30): ALL complaint, citizen, sensitive,
+    // identity-protected, location, and evidence fields visible unmasked across ALL 14 sheets;
+    // zero [REDACTED - ...] tokens; zero password hashes / tokens / secret keys leaked.
     let fullTextAllSheets = '';
     for (const ws of wb1.worksheets) {
       ws.eachRow((row) => {
@@ -445,45 +578,70 @@ async function main() {
         });
       });
     }
-    const leakedSecrets = [
-      `SECRET_PHRASE_${RUN_TAG}`,
-      `SECRET_CITIZEN_DETAIL_${RUN_TAG}`,
-      'SecretSpot99',
-      `SECRET_APPROVAL_${RUN_TAG}`,
-      `SECRET_INSPECTION_${RUN_TAG}`,
-      `SECRET_ACTION_${RUN_TAG}`,
-      `SECRET_HR_REASON_${RUN_TAG}`,
-      `SECRET_HR_FINDING_${RUN_TAG}`,
-      `SECRET_HR_REC_${RUN_TAG}`,
-      'scrypt$',
-      cit1Email,
-      cit2Email,
+    const leakedAuthSecrets = ['scrypt$', 'verification_token_hash', 'password_hash', 'AIza'].filter((s) =>
+      fullTextAllSheets.includes(s)
+    );
+    const remainingRedactedMarkers = [
+      '[REDACTED - SENSITIVE]',
+      '[REDACTED - IDENTITY PROTECTED]',
+      '[REDACTED - CITIZEN]',
+      '[REDACTED - UNLINKED]',
     ].filter((s) => fullTextAllSheets.includes(s));
 
+    const c4Row = mc1.rows.find((r) => r.grievance_id === c4.complaint_id);
+    const c4Meta = cm1.rows.find((r) => r.grievance_id === c4.complaint_id);
+    const shRows1 = sheetToObjects(wb1.getWorksheet('Status_History')).rows;
+    const c4Sh = shRows1.filter((r) => r.grievance_id === c4.complaint_id);
+    const hrRows1 = sheetToObjects(wb1.getWorksheet('Human_Reviews')).rows;
+    const c3Hr = hrRows1.filter((r) => r.grievance_id === c3.token);
+    const c4Hr = hrRows1.filter((r) => r.grievance_id === c4.complaint_id);
+    const apRows1 = sheetToObjects(wb1.getWorksheet('Approvals')).rows;
+    const c3Ap = apRows1.filter((r) => r.grievance_id === c3.token);
+    const c4Ap = apRows1.filter((r) => r.grievance_id === c4.complaint_id);
+    const insRows1 = sheetToObjects(wb1.getWorksheet('Inspections')).rows;
+    const c3Ins = insRows1.filter((r) => r.grievance_id === c3.token);
+    const c4Ins = insRows1.filter((r) => r.grievance_id === c4.complaint_id);
     const fbRows1 = sheetToObjects(wb1.getWorksheet('Feedback')).rows;
+    const c4Fb = fbRows1.find((r) => r.complaint_id === c4.id);
+    const upRows1 = sheetToObjects(wb1.getWorksheet('Upvotes')).rows;
+    const c4Up = upRows1.find((r) => r.complaint_id === c4.id);
+    const evRows1 = sheetToObjects(wb1.getWorksheet('Evidence')).rows;
+    const c4Ev = evRows1.find((r) => r.complaint_id === c4.id);
     const unlinkedOut = fbRows1.filter((r) => r.is_linked_to_complaint === 'FALSE');
-    const unlinkedAllMasked = unlinkedOut.every(
-      (r) => r.citizen_name === '[REDACTED - UNLINKED]' && r.comment === '[REDACTED - UNLINKED]'
+    const unlinkedVisible = unlinkedOut.every(
+      (r) => !String(r.citizen_name || '').includes('[REDACTED -') && !String(r.comment || '').includes('[REDACTED -')
     );
 
     assert(
-      'Masking: sensitive category/location/identity hidden on EVERY sheet + unlinked feedback masked + no secrets',
-      leakedSecrets.length === 0 &&
-        c3Row?.complaint_text === '[REDACTED - SENSITIVE]' &&
-        c3Row?.category_id === '[REDACTED - SENSITIVE]' &&
-        c3Row?.category === '[REDACTED - SENSITIVE]' &&
-        c3Row?.department_id === '[REDACTED - SENSITIVE]' &&
-        c3Row?.department_name === '[REDACTED - SENSITIVE]' &&
-        c3Row?.broad_location_taluka === '[REDACTED - SENSITIVE]' &&
-        c3Row?.broad_location_locality === '[REDACTED - SENSITIVE]' &&
-        c3Meta?.department_code === '[REDACTED - SENSITIVE]' &&
-        c3Meta?.zone_code === '[REDACTED - SENSITIVE]' &&
-        c3Meta?.citizen_id === '[REDACTED - SENSITIVE]' &&
-        unlinkedOut.length === (unlinkedFbSample ? unlinkedOut.length : 0) &&
+      'ADMIN unmasked export: ALL sensitive, identity-protected, citizen PII, locations & evidence visible across 15 sheets (0 REDACTED, 0 auth secrets)',
+      leakedAuthSecrets.length === 0 &&
+        remainingRedactedMarkers.length === 0 &&
+        String(c3Row?.complaint_text || '').includes(`SECRET_CITIZEN_DETAIL_${RUN_TAG}`) &&
+        String(c3Meta?.description || '').includes(`SECRET_PHRASE_${RUN_TAG}`) &&
+        String(c3Row?.broad_location_locality || '').includes('SecretSpot99') &&
+        c3Meta?.citizen_email === cit1Email &&
+        c3Meta?.citizen_name === `Fake Export Citizen 1 ${RUN_TAG}` &&
+        c3Ap.some((r) => String(r.comments || '').includes(`SECRET_APPROVAL_${RUN_TAG}`)) &&
+        c3Ins.some((r) => String(r.findings || '').includes(`SECRET_INSPECTION_${RUN_TAG}`) && r.estimated_cost !== null) &&
+        c3Hr.some((r) => String(r.review_reason || '').includes(`SECRET_HR_REASON_${RUN_TAG}`)) &&
+        String(c4Row?.complaint_text || '').includes(`WHISTLE_TEXT_${RUN_TAG}`) &&
+        String(c4Row?.broad_location_locality || '').includes(`PrivateSpot99_${RUN_TAG}`) &&
+        c4Meta?.citizen_email === cit2Email &&
+        c4Meta?.citizen_name === `Fake Export Citizen 2 ${RUN_TAG}` &&
+        c4Sh.some((r) => r.changed_by_name === `Fake Export Citizen 2 ${RUN_TAG}` && String(r.remarks || '').includes(`WHISTLE_HIST_REMARK_${RUN_TAG}`)) &&
+        c4Ap.some((r) => String(r.comments || '').includes(`WHISTLE_APPROVAL_${RUN_TAG}`)) &&
+        c4Ins.some((r) => String(r.findings || '').includes(`WHISTLE_INSPECTION_${RUN_TAG}`)) &&
+        c4Hr.some((r) => String(r.review_reason || '').includes(`WHISTLE_HR_REASON_${RUN_TAG}`)) &&
+        c4Fb?.citizen_name === whistleName &&
+        String(c4Fb?.comment || '').includes(`WHISTLE_FB_${RUN_TAG}`) &&
+        c4Up?.user_id === cit2User.id &&
+        c4Up?.user_email === cit2Email &&
+        String(c4Ev?.caption || '').includes(`WHISTLE_EVIDENCE_${RUN_TAG}`) &&
+        String(c4Ev?.file_url || '').includes(`evidence-${RUN_TAG}.jpg`) &&
         (!unlinkedFbSample || unlinkedOut.length > 0) &&
-        unlinkedAllMasked,
-      '0 leaks, c3 fully redacted across sheets, unlinked feedback included & masked',
-      `leaks=${JSON.stringify(leakedSecrets)}, unlinkedRows=${unlinkedOut.length}, unlinkedAllMasked=${unlinkedAllMasked}, c3CatId=${c3Row?.category_id}, c3MetaDept=${c3Meta?.department_code}`
+        unlinkedVisible,
+      '0 REDACTED markers, 0 auth secrets, c3/c4/citizen PII/locations/evidence all visible',
+      `authLeaks=${JSON.stringify(leakedAuthSecrets)}, redactedLeft=${JSON.stringify(remainingRedactedMarkers)}, c3TextOk=${String(c3Row?.complaint_text || '').includes(`SECRET_CITIZEN_DETAIL_${RUN_TAG}`)}, c3DescOk=${String(c3Meta?.description || '').includes(`SECRET_PHRASE_${RUN_TAG}`)}, c4TextOk=${String(c4Row?.complaint_text || '').includes(`WHISTLE_TEXT_${RUN_TAG}`)}, c4EmailOk=${c4Meta?.citizen_email === cit2Email}, c4EvOk=${Boolean(c4Ev)}, unlinkedRows=${unlinkedOut.length}, unlinkedVisible=${unlinkedVisible}`
     );
 
     // Check Officers & Departments sheets exclude emails, phones & tokens

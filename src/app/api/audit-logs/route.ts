@@ -68,16 +68,15 @@ export async function GET(req: NextRequest) {
     ]);
 
     const canViewSensitive = SecurityGuard.canAccessSensitiveDetails(auth.user, true);
-    const sensitiveIds = canViewSensitive
-      ? new Set<string>()
-      : new Set(
-          (
-            await prisma.complaint.findMany({
-              where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
-              select: { id: true, complaint_id: true },
-            })
-          ).flatMap((c) => [c.id, c.complaint_id])
-        );
+    // Approved privacy rule: mask ALL sensitive and identity-protected cases in logs, including for ADMIN.
+    const sensitiveIds = new Set(
+      (
+        await prisma.complaint.findMany({
+          where: { OR: [{ sensitive_flag: true }, { identity_protection_flag: true }] },
+          select: { id: true, complaint_id: true },
+        })
+      ).flatMap((c) => [c.id, c.complaint_id])
+    );
 
     const normalizedRecords = auditLogs.map((row) => {
       let parsed: any = {};
@@ -85,11 +84,11 @@ export async function GET(req: NextRequest) {
         parsed = row.new_values ? JSON.parse(row.new_values) : {};
       } catch {}
       const isSensitiveEntry =
-        !canViewSensitive &&
-        (sensitiveIds.has(String(row.complaint_id || '')) ||
-          sensitiveIds.has(String(row.entity_id || '')) ||
-          sensitiveIds.has(String(parsed.complaint_id || '')) ||
-          Boolean(parsed.sensitive));
+        sensitiveIds.has(String(row.complaint_id || '')) ||
+        sensitiveIds.has(String(row.entity_id || '')) ||
+        sensitiveIds.has(String(parsed.complaint_id || '')) ||
+        Boolean(parsed.sensitive) ||
+        Boolean(parsed.identity_protection_required);
       return {
         id: row.id,
         actor: row.actor_type || parsed.actor || (row.user_id ? 'HUMAN' : 'SYSTEM'),
@@ -97,7 +96,7 @@ export async function GET(req: NextRequest) {
         model: row.model_name || parsed.model || null,
         confidence: row.confidence ?? parsed.confidence ?? null,
         timestamp: row.created_at.toISOString(),
-        reasoning: isSensitiveEntry ? '[REDACTED — Sensitive Case]' : row.reasoning || parsed.reasoning || null,
+        reasoning: isSensitiveEntry ? '[REDACTED - PROTECTED]' : row.reasoning || parsed.reasoning || null,
         complaint_id: row.complaint_id || parsed.complaint_id || null,
         complaint_token: parsed.complaint_token || null,
         action: row.action,
@@ -107,23 +106,44 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const visibleEvents = canViewSensitive
-      ? agentEvents
-      : agentEvents.map((ev) =>
-          sensitiveIds.has(String(ev.complaint_id || ''))
+    const redactedRawAuditLogs = canViewSensitive
+      ? auditLogs.map((row) => {
+          let parsed: any = {};
+          try {
+            parsed = row.new_values ? JSON.parse(row.new_values) : {};
+          } catch {}
+          const isSensitiveEntry =
+            sensitiveIds.has(String(row.complaint_id || '')) ||
+            sensitiveIds.has(String(row.entity_id || '')) ||
+            sensitiveIds.has(String(parsed.complaint_id || '')) ||
+            Boolean(parsed.sensitive) ||
+            Boolean(parsed.identity_protection_required);
+          return isSensitiveEntry
             ? {
-                ...ev,
-                description: '[REDACTED — Sensitive Case]',
-                payload_json: null,
-                complaint: ev.complaint ? { ...ev.complaint, category: 'Restricted' } : ev.complaint,
+                ...row,
+                reasoning: '[REDACTED - PROTECTED]',
+                old_values: row.old_values ? '[REDACTED - PROTECTED]' : null,
+                new_values: JSON.stringify({ sensitive: true, redacted: true }),
               }
-            : ev
-        );
+            : row;
+        })
+      : [];
+
+    const visibleEvents = agentEvents.map((ev) =>
+      sensitiveIds.has(String(ev.complaint_id || ''))
+        ? {
+            ...ev,
+            description: '[REDACTED - PROTECTED]',
+            payload_json: null,
+            complaint: ev.complaint ? { ...ev.complaint, category: 'Restricted' } : ev.complaint,
+          }
+        : ev
+    );
 
     return NextResponse.json({
       success: true,
       actor_filter: actorFilter || 'ALL',
-      audit_logs: canViewSensitive ? auditLogs : [],
+      audit_logs: redactedRawAuditLogs,
       ai_system_records: actorFilter === 'AI_SYSTEM'
         ? normalizedRecords
         : normalizedRecords.filter((r) => r.actor === 'AI_SYSTEM'),

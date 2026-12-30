@@ -19,7 +19,14 @@ export async function GET(
 
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id }, { complaint_id: id }] },
-      select: { id: true, citizen_id: true, sensitive_flag: true, identity_protection_flag: true },
+      select: {
+        id: true,
+        citizen_id: true,
+        sensitive_flag: true,
+        identity_protection_flag: true,
+        assigned_officer_id: true,
+        assigned_officer: { select: { user_id: true } },
+      },
     });
 
     if (!complaint) {
@@ -30,7 +37,7 @@ export async function GET(
     const staffAuthorized = isStaffRole(sessionUser?.role);
     const isOwner = Boolean(sessionUser && complaint.citizen_id === sessionUser.id);
     const canViewSensitive = Boolean(
-      sessionUser && (isOwner || SecurityGuard.canAccessSensitiveDetails(sessionUser, true))
+      sessionUser && (isOwner || SecurityGuard.isAuthorizedSensitiveViewer(sessionUser, complaint))
     );
 
     // Protect sensitive/vigilance/identity-hiding traces from anonymous, non-owner citizens, and junior/read-only staff

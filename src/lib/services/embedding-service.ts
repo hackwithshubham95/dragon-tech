@@ -98,10 +98,21 @@ export async function generateDenseEmbedding(
     sourceType?: VectorSourceType;
     sourceId?: string;
     categoryId?: string | null;
+    isProtected?: boolean;
     persist?: boolean;
     vectorStore?: VectorStore;
   }
 ): Promise<EmbeddingCallResult> {
+  if (options?.isProtected || SecurityGuard.isProtectedComplaintText(rawText)) {
+    const validation = validateEmbeddingModelConfig(process.env.EMBEDDING_MODEL);
+    return {
+      embedding: null,
+      model: validation.model,
+      maskedText: '[REDACTED - PROTECTED]',
+      cached: false,
+      error: 'Skipped external embedding for protected/sensitive complaint text.',
+    };
+  }
   const maskedText = maskEmbeddingInput(rawText);
   const validation = validateEmbeddingModelConfig(process.env.EMBEDDING_MODEL);
   if (!validation.valid) {

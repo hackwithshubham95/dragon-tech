@@ -14,17 +14,19 @@ export async function GET(req: NextRequest) {
 
     const complaint = await prisma.complaint.findFirst({
       where: { OR: [{ id: grievanceId }, { complaint_id: grievanceId }] },
+      include: { assigned_officer: { select: { user_id: true } } },
     });
     if (!complaint) return NextResponse.json([]);
 
     const sessionUser = getAuthenticatedUser(req);
     const owner = Boolean(sessionUser && sessionUser.id === complaint.citizen_id);
+    const isProtected = SecurityGuard.isSensitiveComplaintRecord(complaint);
     const canViewSensitive = Boolean(
-      sessionUser && (owner || SecurityGuard.canAccessSensitiveDetails(sessionUser, true))
+      sessionUser && (owner || SecurityGuard.isAuthorizedSensitiveViewer(sessionUser, complaint))
     );
-    if (SecurityGuard.isSensitiveComplaintRecord(complaint) && !canViewSensitive) {
+    if (isProtected && !canViewSensitive) {
       return NextResponse.json(
-        { error: 'Unauthorized: sensitive case events require owner, Supervisor, Senior Officer, or Admin authentication.' },
+        { error: 'Unauthorized: sensitive case events require owner, assigned officer, Supervisor, Senior Officer, or Admin authentication.' },
         { status: sessionUser ? 403 : 401 }
       );
     }
@@ -46,10 +48,13 @@ export async function GET(req: NextRequest) {
         grievance_id: e.complaint_id,
         stage: mapPrismaStatusToStage(complaint.status),
         action: e.event_type.toLowerCase(),
-        actor_name: extra.actor_name || e.actor_role || 'Municipal System',
+        actor_name:
+          isProtected && (e.actor_id === complaint.citizen_id || String(e.actor_role || '').toUpperCase() === 'CITIZEN')
+            ? 'Protected identity'
+            : extra.actor_name || e.actor_role || 'Municipal System',
         actor_role: (e.actor_role || 'system').toLowerCase(),
-        remarks: e.description,
-        remarks_mr: extra.remarks_mr || '',
+        remarks: isProtected ? SecurityGuard.redactPiiText(e.description) : e.description,
+        remarks_mr: isProtected && extra.remarks_mr ? SecurityGuard.redactPiiText(String(extra.remarks_mr)) : extra.remarks_mr || '',
         attachment_url: extra.attachment_url || null,
         created_at: e.created_at.toISOString(),
       };

@@ -177,9 +177,11 @@ export class DecisionTraceService {
       }),
     ]);
 
+    const isProtectedCase = Boolean(complaint.sensitive_flag || complaint.identity_protection_flag);
     const redactIfPublic = (text?: string | null): string => {
       if (!text) return '';
-      return viewMode === 'PUBLIC_MASKED' ? SecurityGuard.redactPiiText(text) : text;
+      if (isProtectedCase && viewMode === 'PUBLIC_MASKED') return '[REDACTED - PROTECTED]';
+      return viewMode === 'PUBLIC_MASKED' || isProtectedCase ? SecurityGuard.redactPiiText(text) : text;
     };
 
     const modelVersionStr = modelVer ? `${modelVer.model_name} (v${modelVer.version})` : 'JanSahayak-IndicTriage-v1.0.4';
@@ -195,14 +197,20 @@ export class DecisionTraceService {
       }
     }
 
-    // Citizen Info Masking for Public View
+    // Citizen Info Masking: ALWAYS masked for PUBLIC_MASKED and for any sensitive or identity-protected case
     let citizenProfile = {
       name: complaint.citizen.name,
       phone: complaint.citizen.phone || '',
       email: complaint.citizen.email,
     };
 
-    if (viewMode === 'PUBLIC_MASKED') {
+    if (isProtectedCase) {
+      citizenProfile = {
+        name: 'Protected identity',
+        phone: '',
+        email: '',
+      };
+    } else if (viewMode === 'PUBLIC_MASKED') {
       const masked = SecurityGuard.maskPii(citizenProfile);
       citizenProfile = {
         name: masked.maskedName,
@@ -539,18 +547,46 @@ export class DecisionTraceService {
     };
 
     const sanitizedTrace =
-      viewMode === 'PUBLIC_MASKED'
+      viewMode === 'PUBLIC_MASKED' || isProtectedCase
         ? decisionTrace.map((step) => ({
             ...step,
-            input_summary: SecurityGuard.redactPiiText(step.input_summary),
-            result: SecurityGuard.redactPiiText(step.result),
+            input_summary:
+              isProtectedCase && viewMode === 'PUBLIC_MASKED'
+                ? '[REDACTED - PROTECTED]'
+                : SecurityGuard.redactPiiText(step.input_summary),
+            result:
+              isProtectedCase && viewMode === 'PUBLIC_MASKED'
+                ? '[REDACTED - PROTECTED]'
+                : SecurityGuard.redactPiiText(step.result),
           }))
         : decisionTrace;
+
+    const safeExtractedFields = (() => {
+      if (isProtectedCase && viewMode === 'PUBLIC_MASKED') {
+        return { redacted: true, category: 'Restricted' };
+      }
+      if (!isProtectedCase || !aiExtracted || typeof aiExtracted !== 'object') {
+        return aiExtracted;
+      }
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(aiExtracted)) {
+        if (/citizen|phone|email|mobile|contact|full_name/i.test(k)) {
+          cleaned[k] = '[REDACTED]';
+        } else if (complaint.identity_protection_flag && /location|address|landmark|lat|lng|coord/i.test(k)) {
+          cleaned[k] = '[REDACTED — Protected location]';
+        } else if (typeof v === 'string') {
+          cleaned[k] = SecurityGuard.redactPiiText(v);
+        } else {
+          cleaned[k] = v;
+        }
+      }
+      return cleaned;
+    })();
 
     return {
       case_id: complaint.complaint_id,
       original_complaint: redactIfPublic(complaint.original_text),
-      extracted_fields: aiExtracted,
+      extracted_fields: safeExtractedFields,
       language: complaint.language,
       confidence_score: complaint.confidence_score,
       department_selected: {
@@ -576,7 +612,12 @@ export class DecisionTraceService {
       status_changes: complaint.status_history.map((sh) => ({
         from: sh.from_status,
         to: sh.to_status,
-        changed_by: viewMode === 'PUBLIC_MASKED' ? 'Municipal Staff' : sh.changed_by?.name,
+        changed_by:
+          viewMode === 'PUBLIC_MASKED'
+            ? 'Municipal Staff'
+            : isProtectedCase && sh.changed_by_id === complaint.citizen_id
+            ? 'Protected identity'
+            : sh.changed_by?.name,
         remarks: redactIfPublic(sh.remarks),
         timestamp: sh.created_at,
       })),
