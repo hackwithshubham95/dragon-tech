@@ -4,6 +4,7 @@
 // NEVER imports policy_cases.csv as policy or history. Keeps original 800 history rows untouched.
 // On ANY validation error: zero partial writes, previous version remains active, exact row & cause reported.
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
@@ -62,7 +63,7 @@ export interface PolicyActivationResult {
     missing_fields: string[];
     evidence_mode: string | null;
     escalation_hours: string | null;
-    work_order_status: 'CREATED' | 'ALREADY_EXISTS_SKIPPED';
+    work_order_status: 'CREATED' | 'REACTIVATED' | 'ALREADY_EXISTS_SKIPPED' | 'FLAGGED_MISSING_INPUT';
   }>;
   message: string;
 }
@@ -710,6 +711,94 @@ export async function ensureV1SnapshotSeeded() {
   return { seeded: true, version: 'V1', departments: validated.deptRows.length, categories: validated.masterRows.length };
 }
 
+export function computeCanonicalBundleHash(validated: {
+  deptRows: Array<{
+    department_id: string;
+    department_name: string;
+    service_scope: string | null;
+    jurisdiction_type: string | null;
+    jurisdiction_mapping: string | null;
+    contact_email_demo: string | null;
+    contact_channel: string | null;
+    mock_webhook_id: string | null;
+    is_real_contact: boolean;
+    notes: string | null;
+  }>;
+  masterRows: Array<{
+    category_id: string;
+    category: string;
+    subcategory: string;
+    responsible_department_id: string;
+    responsible_department: string;
+    default_assignee: string | null;
+    sla_days: number;
+    sensitive: boolean;
+    identity_hiding: boolean;
+    default_priority: string;
+    auto_resolution_allowed: boolean;
+    policy_note: string | null;
+    required_fields: string | null;
+    evidence_mode: string | null;
+    escalation_hours: string | null;
+  }>;
+  fieldRows: Array<{
+    field_id: string;
+    prompt: string;
+    field_type: string;
+    constraint: string | null;
+  }>;
+  localRows: Array<{
+    category_id: string;
+    taluka: string;
+    department_id: string;
+    sla_days: number;
+    require_review: boolean;
+  }>;
+}): string {
+  const canonical = {
+    departments: [...validated.deptRows]
+      .sort((a, b) => a.department_id.localeCompare(b.department_id))
+      .map((d) => [
+        d.department_id,
+        d.department_name,
+        d.service_scope || '',
+        d.jurisdiction_type || '',
+        d.jurisdiction_mapping || '',
+        d.contact_email_demo || '',
+        d.contact_channel || '',
+        d.mock_webhook_id || '',
+        Boolean(d.is_real_contact),
+        d.notes || '',
+      ]),
+    categories: [...validated.masterRows]
+      .sort((a, b) => a.category_id.localeCompare(b.category_id))
+      .map((m) => [
+        m.category_id,
+        m.category,
+        m.subcategory,
+        m.responsible_department_id,
+        m.responsible_department,
+        m.default_assignee || '',
+        m.sla_days,
+        Boolean(m.sensitive),
+        Boolean(m.identity_hiding),
+        m.default_priority,
+        Boolean(m.auto_resolution_allowed),
+        m.policy_note || '',
+        m.required_fields || '',
+        m.evidence_mode || '',
+        m.escalation_hours || '',
+      ]),
+    fields: [...validated.fieldRows]
+      .sort((a, b) => a.field_id.localeCompare(b.field_id))
+      .map((f) => [f.field_id, f.prompt, f.field_type, f.constraint || '']),
+    localRules: [...validated.localRows]
+      .sort((a, b) => `${a.category_id}::${a.taluka}`.localeCompare(`${b.category_id}::${b.taluka}`))
+      .map((lr) => [lr.category_id, lr.taluka, lr.department_id, lr.sla_days, Boolean(lr.require_review)]),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
 /**
  * Atomically validates and activates a full policy snapshot (V1/V2/V3/V4 or uploaded CSV bundle).
  * Stores every version separately in policy_*_versions tables without overwriting other versions.
@@ -772,6 +861,85 @@ export async function activatePolicyBundle(
     };
   }
 
+  const incomingHash = computeCanonicalBundleHash({
+    deptRows: validated.deptRows,
+    masterRows: validated.masterRows,
+    fieldRows: Array.from(validated.fieldMap.values()),
+    localRows: validated.localRows,
+  });
+
+  // Reject reused version name with DIFFERENT content (never silently skip rows!)
+  const existingSnap = await prisma.policySnapshot.findUnique({ where: { version_label: bundle.versionLabel } });
+  let storedHash: string | null = existingSnap?.content_hash || null;
+  if (!storedHash) {
+    const [sd, sc, sf, sl] = await Promise.all([
+      prisma.policyDepartmentVersion.findMany({ where: { policy_version: bundle.versionLabel } }),
+      prisma.policyCategoryVersion.findMany({ where: { policy_version: bundle.versionLabel } }),
+      prisma.policyFieldVersion.findMany({ where: { policy_version: bundle.versionLabel } }),
+      prisma.policyLocalRuleVersion.findMany({ where: { policy_version: bundle.versionLabel } }),
+    ]);
+    if (sd.length > 0 || sc.length > 0 || sf.length > 0 || sl.length > 0) {
+      storedHash = computeCanonicalBundleHash({
+        deptRows: sd,
+        masterRows: sc,
+        fieldRows: sf,
+        localRows: sl,
+      });
+    }
+  }
+  if (storedHash && storedHash !== incomingHash) {
+    const mismatchErr: PolicyValidationError = {
+      file: 'bundle',
+      row: 1,
+      field: 'version_label',
+      reason: `Version '${bundle.versionLabel}' already exists with different content (hash mismatch: stored=${storedHash.slice(0, 12)}, incoming=${incomingHash.slice(0, 12)}). Use a new version name instead of modifying an existing version.`,
+    };
+    await prisma.policyActivationLog.create({
+      data: {
+        attempted_version: bundle.versionLabel,
+        source_label: bundle.sourceLabel || null,
+        status: 'REJECTED',
+        errors_json: JSON.stringify([mismatchErr]),
+        affected_open_cases: 0,
+        created_work_orders: 0,
+        skipped_work_orders: 0,
+        actor_name: actorName,
+        summary: `Rejected reused version '${bundle.versionLabel}' due to content hash mismatch. Active version '${currentActive}' unchanged.`,
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actor_type: 'ADMIN',
+        action: 'POLICY_VERSION_CONTENT_MISMATCH',
+        entity_type: 'POLICY_SNAPSHOT',
+        entity_id: bundle.versionLabel,
+        new_values: JSON.stringify({
+          storedHashPrefix: storedHash.slice(0, 12),
+          incomingHashPrefix: incomingHash.slice(0, 12),
+          activeVersionStill: currentActive,
+        }),
+      },
+    });
+    return {
+      ok: false,
+      status: 'REJECTED',
+      versionLabel: bundle.versionLabel,
+      activeVersion: currentActive,
+      errors: [mismatchErr],
+      summary: {
+        departments: validated.deptRows.length,
+        categories: validated.masterRows.length,
+        localRules: validated.localRows.length,
+        fields: validated.fieldMap.size,
+        affectedOpenCases: 0,
+        createdWorkOrders: 0,
+        skippedWorkOrders: 0,
+      },
+      openCaseUpdates: [],
+      message: mismatchErr.reason,
+    };
+  }
+
   const deptById = new Map(validated.deptRows.map((d) => [d.department_id, d]));
   const localByKey = new Map(
     validated.localRows.map((lr) => [`${lr.category_id}::${lr.taluka.toLowerCase()}`, lr])
@@ -780,6 +948,7 @@ export async function activatePolicyBundle(
 
   let createdWorkOrders = 0;
   let skippedWorkOrders = 0;
+  let changedOpenCases = 0;
   const openCaseUpdates: PolicyActivationResult['openCaseUpdates'] = [];
 
   await prisma.$transaction(
@@ -878,7 +1047,7 @@ export async function activatePolicyBundle(
         });
       }
 
-      // 4. Mark snapshot active (never alters V5 snapshot counts or rows)
+      // 4. Mark snapshot active and persist canonical content_hash (never alters V5 snapshot counts or rows)
       await tx.policySnapshot.updateMany({ data: { is_active: false } });
       await tx.policySnapshot.upsert({
         where: { version_label: bundle.versionLabel },
@@ -888,6 +1057,7 @@ export async function activatePolicyBundle(
           category_count: validated.masterRows.length,
           local_rule_count: validated.localRows.length,
           field_count: validated.fieldMap.size,
+          content_hash: incomingHash,
           activated_by: actorName,
           activated_at: new Date(),
         },
@@ -898,6 +1068,7 @@ export async function activatePolicyBundle(
           category_count: validated.masterRows.length,
           local_rule_count: validated.localRows.length,
           field_count: validated.fieldMap.size,
+          content_hash: incomingHash,
           activated_by: actorName,
         },
       });
@@ -927,23 +1098,170 @@ export async function activatePolicyBundle(
           })
         : [];
 
+      // Preload D001..D028 departments, duty officers, pending reviews, and active work orders (avoid N+1 on Neon)
+      const [allAppDepts, allOfficers, pendingReviews, existingWos] = applyToOpenCases
+        ? await Promise.all([
+            tx.department.findMany({ select: { id: true, code: true, name: true } }),
+            tx.officer.findMany({
+              where: { is_available: true },
+              select: { id: true, department_id: true, employee_id: true },
+              orderBy: { employee_id: 'asc' },
+            }),
+            tx.humanReview.findMany({
+              where: { status: 'PENDING' },
+              select: { complaint_id: true },
+            }),
+            tx.workOrder.findMany({
+              where: {
+                complaint_id: { in: openComplaints.map((x) => x.id) },
+              },
+              select: {
+                id: true,
+                complaint_id: true,
+                action_key: true,
+                idempotency_key: true,
+                policy_version_tag: true,
+                is_active: true,
+                status: true,
+              },
+            }),
+          ])
+        : [[], [], [], []];
+
+      const appDeptByCode = new Map(allAppDepts.map((d) => [d.code.toUpperCase(), d]));
+      const dutyOfficerByDeptId = new Map<string, string>();
+      for (const o of allOfficers) {
+        const cur = dutyOfficerByDeptId.get(o.department_id);
+        if (!cur || o.employee_id.startsWith('DEMO-DO-')) {
+          dutyOfficerByDeptId.set(o.department_id, o.id);
+        }
+      }
+      const pendingReviewSet = new Set(pendingReviews.map((r) => r.complaint_id));
+      const wosByComplaintId = new Map<string, typeof existingWos>();
+      for (const wo of existingWos) {
+        const arr = wosByComplaintId.get(wo.complaint_id) || [];
+        arr.push(wo);
+        wosByComplaintId.set(wo.complaint_id, arr);
+      }
+
+      const ensurePendingReview = async (complaintId: string, reason: string) => {
+        if (pendingReviewSet.has(complaintId)) return;
+        await tx.humanReview.create({
+          data: {
+            complaint_id: complaintId,
+            review_reason: reason,
+            status: 'PENDING',
+          },
+        });
+        pendingReviewSet.add(complaintId);
+      };
+
       for (const c of openComplaints) {
-        const master = findMatchingMaster(c, validated.masterRows);
-        if (!master) continue;
+        const prevDeptLabel = c.master_department_name || c.department?.name || c.department_id;
+        const prevDeadlineIso = c.sla_deadline.toISOString();
+        const master = c.category_master_id
+          ? validated.masterRows.find((m) => m.category_id === c.category_master_id) || null
+          : findMatchingMaster(c, validated.masterRows);
 
-        const talukaKey = (c.taluka || (c.location.toLowerCase().includes('nanded') ? 'Nanded' : '')).trim();
-        const localRule = talukaKey
-          ? localByKey.get(`${master.category_id}::${talukaKey.toLowerCase()}`) || null
-          : null;
+        // Missing/unmatched category: NEVER guess — flag for human review, keep existing route/deadline!
+        if (!master) {
+          const reason = `Policy ${bundle.versionLabel}: category missing or unmatched (no guessing) — flagged for manual review.`;
+          if (c.review_reason !== reason || c.status !== 'HUMAN_REVIEW_REQUIRED') {
+            await tx.complaint.update({
+              where: { id: c.id },
+              data: {
+                status: 'HUMAN_REVIEW_REQUIRED',
+                review_reason: reason,
+                policy_version: bundle.versionLabel,
+              },
+            });
+            changedOpenCases++;
+          }
+          await ensurePendingReview(c.id, reason);
+          openCaseUpdates.push({
+            complaint_id: c.complaint_id,
+            previous_department: prevDeptLabel,
+            new_department_id: c.master_department_id || 'UNMAPPED',
+            new_department_name: prevDeptLabel,
+            previous_deadline: prevDeadlineIso,
+            new_deadline: prevDeadlineIso,
+            effective_sla_days: c.effective_sla_days || 0,
+            require_review: true,
+            missing_fields: [],
+            evidence_mode: c.evidence_mode,
+            escalation_hours: null,
+            work_order_status: 'FLAGGED_MISSING_INPUT',
+          });
+          continue;
+        }
 
+        // Missing taluka: NEVER guess 'Nanded' from location substring — flag for human review!
+        const talukaKey = (c.taluka || '').trim();
+        if (!talukaKey) {
+          const reason = `Policy ${bundle.versionLabel}: taluka missing on '${master.category_id}' (no guessing) — flagged for manual review.`;
+          const masterProt = Boolean(
+            master.sensitive || master.identity_hiding || !master.auto_resolution_allowed || c.sensitive_flag || c.identity_protection_flag
+          );
+          if (c.review_reason !== reason || c.status !== 'HUMAN_REVIEW_REQUIRED' || c.sensitive_flag !== (c.sensitive_flag || master.sensitive)) {
+            await tx.complaint.update({
+              where: { id: c.id },
+              data: {
+                status: 'HUMAN_REVIEW_REQUIRED',
+                review_reason: reason,
+                policy_version: bundle.versionLabel,
+                sensitive_flag: c.sensitive_flag || master.sensitive,
+                identity_protection_flag: c.identity_protection_flag || master.identity_hiding,
+              },
+            });
+            changedOpenCases++;
+          }
+          await ensurePendingReview(c.id, masterProt ? `${reason} Protected case requires senior review.` : reason);
+          openCaseUpdates.push({
+            complaint_id: c.complaint_id,
+            previous_department: prevDeptLabel,
+            new_department_id: c.master_department_id || 'MISSING_TALUKA',
+            new_department_name: prevDeptLabel,
+            previous_deadline: prevDeadlineIso,
+            new_deadline: prevDeadlineIso,
+            effective_sla_days: c.effective_sla_days || 0,
+            require_review: true,
+            missing_fields: [],
+            evidence_mode: master.evidence_mode,
+            escalation_hours: master.escalation_hours || '24|12',
+            work_order_status: 'FLAGGED_MISSING_INPUT',
+          });
+          continue;
+        }
+
+        // Local rule first, otherwise category default (exact category_id + taluka match!)
+        const localRule = localByKey.get(`${master.category_id}::${talukaKey.toLowerCase()}`) || null;
         const effDeptId = localRule ? localRule.department_id : master.responsible_department_id;
         const effDeptName = deptById.get(effDeptId)?.department_name || master.responsible_department;
         const effSlaDays = localRule ? localRule.sla_days : master.sla_days;
-        const masterRequiresReview = master.sensitive || master.identity_hiding || !master.auto_resolution_allowed;
-        const effRequireReview = Boolean(localRule?.require_review || masterRequiresReview);
+
+        // Sensitive, identity-hidden, or auto_resolution_allowed=False ALWAYS need human review.
+        // localRule.require_review=False can NEVER remove master protections!
+        const masterRequiresReview = Boolean(
+          master.sensitive ||
+            master.identity_hiding ||
+            !master.auto_resolution_allowed ||
+            c.sensitive_flag ||
+            c.identity_protection_flag
+        );
+        const effRequireReview = Boolean(masterRequiresReview || localRule?.require_review);
+
+        const reviewReasons: string[] = [];
+        if (master.sensitive || c.sensitive_flag) reviewReasons.push('sensitive');
+        if (master.identity_hiding || c.identity_protection_flag) reviewReasons.push('identity_hiding');
+        if (!master.auto_resolution_allowed) reviewReasons.push('auto_resolution_allowed=False');
+        if (localRule?.require_review) reviewReasons.push(`local_rule(${master.category_id},${talukaKey}).require_review=True`);
+        const reviewReasonText = effRequireReview
+          ? `Policy ${bundle.versionLabel}: human review required (${reviewReasons.join(', ')}).`
+          : null;
 
         // Always compute deadline from ORIGINAL submission date (c.created_at)!
         const newDeadline = new Date(c.created_at.getTime() + effSlaDays * 24 * 60 * 60 * 1000);
+        const deadlineChanged = Math.abs(newDeadline.getTime() - c.sla_deadline.getTime()) > 1000;
         const reqFieldIds = (master.required_fields || '').split('|').map((x) => x.trim()).filter(Boolean);
         const fv = validateDynamicAnswers(reqFieldIds, validated.fieldMap, c.answers_json);
         const missingList = [
@@ -951,19 +1269,21 @@ export async function activatePolicyBundle(
           ...fv.invalid.map((x) => `${x.field_id} (invalid: ${x.reason})`),
         ];
 
-        const prevDeptLabel = c.master_department_name || c.department?.name || c.department_id;
-        const prevDeadlineIso = c.sla_deadline.toISOString();
+        // Direct routing to D001..D028 department + its duty officer (NO collapsing into legacy short codes!)
+        const directDept = appDeptByCode.get(effDeptId.toUpperCase()) || null;
+        const directDutyOfficerId = directDept ? dutyOfficerByDeptId.get(directDept.id) || null : null;
+        const nextDeptId = directDept ? directDept.id : c.department_id;
+        const nextOfficerId = directDutyOfficerId || c.assigned_officer_id;
 
-        // Update mapped FK department only if resolvable (never invent!)
-        const resolvedDept = await resolveValidDepartment(
-          effDeptId === 'D021' || effDeptId === 'D028' || effDeptId === 'D024'
-            ? 'PWD'
-            : effDeptId === 'D022'
-              ? 'WTR'
-              : effDeptId === 'D023'
-                ? 'SAN'
-                : effDeptId
-        ).catch(() => null);
+        const rowChanged =
+          c.category_master_id !== master.category_id ||
+          c.master_department_id !== effDeptId ||
+          c.department_id !== nextDeptId ||
+          c.policy_version !== bundle.versionLabel ||
+          c.effective_sla_days !== effSlaDays ||
+          deadlineChanged ||
+          c.review_reason !== reviewReasonText ||
+          (effRequireReview && c.status !== 'HUMAN_REVIEW_REQUIRED');
 
         await tx.complaint.update({
           where: { id: c.id },
@@ -971,49 +1291,125 @@ export async function activatePolicyBundle(
             category_master_id: master.category_id,
             master_department_id: effDeptId,
             master_department_name: effDeptName,
-            ...(resolvedDept && 'id' in resolvedDept ? { department_id: resolvedDept.id } : {}),
+            department_id: nextDeptId,
+            ...(nextOfficerId ? { assigned_officer_id: nextOfficerId, needs_officer: false } : {}),
             policy_version: bundle.versionLabel,
             effective_sla_days: effSlaDays,
+            previous_deadline: deadlineChanged ? c.sla_deadline : c.previous_deadline,
             sla_deadline: newDeadline,
+            review_reason: reviewReasonText,
+            ...(effRequireReview ? { status: 'HUMAN_REVIEW_REQUIRED' } : {}),
             sensitive_flag: c.sensitive_flag || master.sensitive,
             identity_protection_flag: c.identity_protection_flag || master.identity_hiding,
             missing_fields_json: JSON.stringify(missingList),
             evidence_mode: master.evidence_mode,
           },
         });
+        if (rowChanged) changedOpenCases++;
+        if (effRequireReview && reviewReasonText) {
+          await ensurePendingReview(c.id, reviewReasonText);
+        }
 
-        // Idempotent WorkOrder: never create a second work order when re-applying the same version!
-        const woKey = `WO:${c.id}:${bundle.versionLabel}`;
-        const existingWo = await tx.workOrder.findUnique({ where: { idempotency_key: woKey } });
-        let woStatus: 'CREATED' | 'ALREADY_EXISTS_SKIPPED' = 'ALREADY_EXISTS_SKIPPED';
-        if (!existingWo) {
-          await tx.workOrder.create({
+        // Single ACTIVE WorkOrder per case (never touches V5 work orders!).
+        // Update/reactivate on repeat or return activation; supersede prior active non-V5 row keeping history!
+        const actionKey = `POLICY_ROUTE:${c.id}:${bundle.versionLabel}:${effDeptId}:${effSlaDays}`;
+        const caseWos = (wosByComplaintId.get(c.id) || []).filter((w) => w.policy_version_tag !== 'V5');
+        const activeNonV5Wos = caseWos.filter((w) => w.is_active && w.status !== 'SUPERSEDED');
+        const existingMatch =
+          caseWos.find((w) => w.action_key === actionKey) ||
+          caseWos.find((w) => w.idempotency_key === `WO:${c.id}:${bundle.versionLabel}`);
+
+        let woStatus: 'CREATED' | 'REACTIVATED' | 'ALREADY_EXISTS_SKIPPED' = 'ALREADY_EXISTS_SKIPPED';
+        const nowTs = new Date();
+        if (existingMatch && existingMatch.is_active && existingMatch.status !== 'SUPERSEDED') {
+          // Ensure no extra non-V5 active work order lingers alongside the matching one
+          const extras = activeNonV5Wos.filter((w) => w.id !== existingMatch.id);
+          if (extras.length > 0) {
+            await tx.workOrder.updateMany({
+              where: { id: { in: extras.map((w) => w.id) } },
+              data: {
+                is_active: false,
+                status: 'SUPERSEDED',
+                superseded_by_id: existingMatch.id,
+                superseded_at: nowTs,
+                superseded_reason: `Superseded by active policy ${bundle.versionLabel} work order`,
+              },
+            });
+            changedOpenCases++;
+          }
+          skippedWorkOrders++;
+          woStatus = 'ALREADY_EXISTS_SKIPPED';
+        } else if (existingMatch) {
+          // Return activation (e.g. V1 -> V2 -> V3 -> V4 -> V1): reactivate existing row, zero duplicate!
+          await tx.workOrder.update({
+            where: { id: existingMatch.id },
+            data: {
+              is_active: true,
+              status: 'PENDING',
+              action_key: existingMatch.action_key || actionKey,
+              scheduled_end: newDeadline,
+              superseded_by_id: null,
+              superseded_at: null,
+              superseded_reason: null,
+            },
+          });
+          if (activeNonV5Wos.length > 0) {
+            await tx.workOrder.updateMany({
+              where: { id: { in: activeNonV5Wos.map((w) => w.id).filter((id) => id !== existingMatch.id) } },
+              data: {
+                is_active: false,
+                status: 'SUPERSEDED',
+                superseded_by_id: existingMatch.id,
+                superseded_at: nowTs,
+                superseded_reason: `Superseded by policy ${bundle.versionLabel} reactivation`,
+              },
+            });
+          }
+          skippedWorkOrders++;
+          changedOpenCases++;
+          woStatus = 'REACTIVATED';
+        } else {
+          // New route/version for this case: create new active WO and supersede previous active non-V5 WO(s)
+          const createdWo = await tx.workOrder.create({
             data: {
               complaint_id: c.id,
-              order_code: `WO-${bundle.versionLabel}-${c.complaint_id.slice(-5)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+              order_code: `WO-${bundle.versionLabel}-${c.complaint_id.slice(-5)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
               contractor_or_crew: `${effDeptName} - Duty Officer (Demo)`,
-              description: `Auto-generated routing update for policy ${bundle.versionLabel} (SLA ${effSlaDays}d${missingList.length ? `; awaiting: ${missingList.join(', ')}` : ''}).`,
-              scheduled_start: new Date(),
+              description: `Routing update for policy ${bundle.versionLabel} (${effDeptId}, SLA ${effSlaDays}d${localRule ? ', local rule' : ', master default'}).`,
+              scheduled_start: nowTs,
               scheduled_end: newDeadline,
               status: 'PENDING',
-              idempotency_key: woKey,
+              is_active: true,
+              action_key: actionKey,
+              idempotency_key: `WO:${c.id}:${bundle.versionLabel}:${effDeptId}:${effSlaDays}`,
               policy_version_tag: bundle.versionLabel,
             },
           });
+          if (activeNonV5Wos.length > 0) {
+            await tx.workOrder.updateMany({
+              where: { id: { in: activeNonV5Wos.map((w) => w.id) } },
+              data: {
+                is_active: false,
+                status: 'SUPERSEDED',
+                superseded_by_id: createdWo.id,
+                superseded_at: nowTs,
+                superseded_reason: `Superseded by policy ${bundle.versionLabel}`,
+              },
+            });
+          }
           createdWorkOrders++;
+          changedOpenCases++;
           woStatus = 'CREATED';
-        } else {
-          skippedWorkOrders++;
         }
 
-        // Preserve full history trail under the same Complaint ID
-        if (!isRepeatActivation) {
+        // Preserve full history trail under the same Complaint ID (non-PII!)
+        if (rowChanged) {
           await tx.complaintEvent.create({
             data: {
               complaint_id: c.id,
               event_type: 'POLICY_REEVALUATED',
               actor_role: 'ADMIN',
-              description: `Live policy ${bundle.versionLabel} applied: ${prevDeptLabel} → ${effDeptName} (${effDeptId}), SLA ${effSlaDays}d from original submission (${newDeadline.toISOString().slice(0, 10)})${missingList.length ? `, missing: ${missingList.join(', ')}` : ''}${effRequireReview ? ', human review required' : ''}.`,
+              description: `Policy ${bundle.versionLabel} (${localRule ? `local ${talukaKey}` : 'master default'}): ${prevDeptLabel} → ${effDeptName} (${effDeptId}), SLA ${effSlaDays}d from original submission (${newDeadline.toISOString().slice(0, 10)})${deadlineChanged ? ` [prev: ${prevDeadlineIso.slice(0, 10)}]` : ''}${missingList.length ? `, missing: ${missingList.join(', ')}` : ''}${effRequireReview ? ', human review required' : ''}.`,
             },
           });
         }
@@ -1034,26 +1430,27 @@ export async function activatePolicyBundle(
         });
       }
 
+      const isTrueNoop = isRepeatActivation && createdWorkOrders === 0 && changedOpenCases === 0;
       await tx.policyActivationLog.create({
         data: {
           attempted_version: bundle.versionLabel,
           source_label: bundle.sourceLabel || null,
-          status: isRepeatActivation && createdWorkOrders === 0 ? 'NOOP_REPEAT' : 'ACTIVATED',
+          status: isTrueNoop ? 'NOOP_REPEAT' : 'ACTIVATED',
           affected_open_cases: openCaseUpdates.length,
           created_work_orders: createdWorkOrders,
           skipped_work_orders: skippedWorkOrders,
           actor_name: actorName,
-          summary: `${isRepeatActivation && createdWorkOrders === 0 ? 'Repeat activation' : 'Activated'} ${bundle.versionLabel}: ${validated.deptRows.length} depts, ${validated.masterRows.length} categories, ${validated.localRows.length} local rules, ${validated.fieldMap.size} fields. Re-evaluated ${openCaseUpdates.length} open case(s); work orders created=${createdWorkOrders}, skipped=${skippedWorkOrders}.`,
+          summary: `${isTrueNoop ? 'Repeat activation' : 'Activated'} ${bundle.versionLabel}: ${validated.deptRows.length} depts, ${validated.masterRows.length} categories, ${validated.localRows.length} local rules, ${validated.fieldMap.size} fields. Re-evaluated ${openCaseUpdates.length} open case(s); work orders created=${createdWorkOrders}, skipped/reused=${skippedWorkOrders}, changed=${changedOpenCases}.`,
         },
       });
     },
-    { timeout: 60000, maxWait: 10000 }
+    { timeout: 120000, maxWait: 15000 }
   );
 
   // Invalidate PolicyService cache so active version immediately drives new intakes
   PolicyService.invalidateCache();
 
-  const effectiveNoop = isRepeatActivation && createdWorkOrders === 0;
+  const effectiveNoop = isRepeatActivation && createdWorkOrders === 0 && changedOpenCases === 0;
   return {
     ok: true,
     status: effectiveNoop ? 'NOOP_REPEAT' : 'ACTIVATED',
@@ -1072,6 +1469,6 @@ export async function activatePolicyBundle(
     openCaseUpdates,
     message: effectiveNoop
       ? `Version ${bundle.versionLabel} was already active. Re-verified ${openCaseUpdates.length} open case(s); created 0 duplicate work orders (${skippedWorkOrders} skipped).`
-      : `Activated ${bundle.versionLabel} live without restart. Re-evaluated ${openCaseUpdates.length} open case(s); created ${createdWorkOrders} work order(s).`,
+      : `Activated ${bundle.versionLabel} live without restart. Re-evaluated ${openCaseUpdates.length} open case(s); created ${createdWorkOrders} work order(s), skipped/reactivated ${skippedWorkOrders}.`,
   };
 }

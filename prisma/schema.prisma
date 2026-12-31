@@ -226,6 +226,8 @@ model Complaint {
   master_department_name       String?
   policy_version               String    @default("V1")
   effective_sla_days           Int?
+  previous_deadline            DateTime?
+  review_reason                String?
   answers_json                 String?
   missing_fields_json          String?
   evidence_mode                String?
@@ -414,7 +416,12 @@ model WorkOrder {
   scheduled_end      DateTime?
   status             String    @default("PENDING")
   idempotency_key    String?   @unique
+  action_key         String?   @unique
   policy_version_tag String?
+  is_active          Boolean   @default(true)
+  superseded_by_id   String?
+  superseded_at      DateTime?
+  superseded_reason  String?
   created_at         DateTime  @default(now())
   updated_at         DateTime  @updatedAt
 
@@ -1035,6 +1042,7 @@ model PolicySnapshot {
   category_count   Int      @default(0)
   local_rule_count Int      @default(0)
   field_count      Int      @default(0)
+  content_hash     String?
   summary_json     String?
   activated_by     String?
   activated_at     DateTime @default(now())

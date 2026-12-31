@@ -784,6 +784,24 @@ export async function PUT(req: NextRequest) {
         return NextResponse.json({ error: deptCheck.error }, { status: 400 });
       }
       data.department_id = deptCheck.id;
+      if (deptCheck.id !== existing.department_id) {
+        if (/^D\d{3}$/i.test(deptCheck.code)) {
+          data.master_department_id = deptCheck.code;
+          data.master_department_name = deptCheck.name;
+        } else {
+          data.master_department_id = null;
+          data.master_department_name = null;
+        }
+        if (existing.ai_extracted_json) {
+          try {
+            const parsed = JSON.parse(existing.ai_extracted_json);
+            if (parsed && typeof parsed === 'object') {
+              parsed.original_department_id = /^D\d{3}$/i.test(deptCheck.code) ? deptCheck.code : null;
+              data.ai_extracted_json = JSON.stringify(parsed);
+            }
+          } catch {}
+        }
+      }
     }
     if (b.ward_id) {
       const validZone = await resolveValidZoneId(String(b.ward_id));
