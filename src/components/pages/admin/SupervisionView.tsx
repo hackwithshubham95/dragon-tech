@@ -1,8 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ShieldAlert, Timer, TrendingUp } from 'lucide-react';
-import { apiSend, type Grievance } from '@/lib/ui-api';
+import { ImagePlus, Trash2, AlertTriangle, CheckCircle2, ShieldAlert, Timer, TrendingUp } from 'lucide-react';
+import { apiSend, uploadEvidence, type Grievance } from '@/lib/ui-api';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
@@ -25,6 +25,9 @@ export default function SupervisionView() {
   const [mode, setMode] = useState<'escalate' | 'resolve' | 'reassign'>('escalate');
   const [remarks, setRemarks] = useState('');
   const [assignee, setAssignee] = useState('');
+  const [beforePhoto, setBeforePhoto] = useState('');
+  const [afterPhoto, setAfterPhoto] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -48,7 +51,23 @@ export default function SupervisionView() {
     setMode(m);
     setRemarks('');
     setAssignee('');
+    setBeforePhoto('');
+    setAfterPhoto('');
     setError('');
+  };
+
+  const handlePhotoUpload = async (file: File, kind: 'BEFORE' | 'AFTER') => {
+    setUploadingPhoto(true);
+    setError('');
+    try {
+      const url = await uploadEvidence(file);
+      if (kind === 'BEFORE') setBeforePhoto(url);
+      else setAfterPhoto(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Upload failed');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const act = async () => {
@@ -76,11 +95,13 @@ export default function SupervisionView() {
           status: 'resolved',
           stage: 'resolved',
           resolved_at: new Date().toISOString(),
+          ...(beforePhoto ? { before_photo_url: beforePhoto } : {}),
+          ...(afterPhoto ? { after_photo_url: afterPhoto } : {}),
           event: {
             action: 'resolved',
             actor_name: profile?.full_name || 'Supervisor',
             actor_role: 'supervisor',
-            remarks: `Work verified on site and marked complete. ${remarks}`,
+            remarks: remarks.trim() || 'Work verified on site and marked complete.',
             remarks_mr: 'जागेवर काम तपासून पूर्ण म्हणून नोंदवले.',
           },
         });
@@ -195,9 +216,46 @@ export default function SupervisionView() {
                 </Field>
               )}
 
-              <Field label={t('remarks')} required>
-                <Textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Reason / observation for the record" />
+              <Field label={t('remarks')} required={mode === 'resolve'}>
+                <Textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Reason / work note for the record" />
               </Field>
+
+              {mode === 'resolve' && (
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <Field label="Before photo" hint={active.before_photo_url ? 'Already attached' : 'Upload if required'}>
+                    {beforePhoto ? (
+                      <div className="relative inline-block">
+                        <img src={beforePhoto} alt="before" className="h-24 rounded-lg border border-line object-cover" />
+                        <button type="button" onClick={() => setBeforePhoto('')} className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-center gap-1.5 border border-dashed border-line rounded-xl py-3 text-xs font-semibold text-muted cursor-pointer hover:border-brand-400">
+                        <ImagePlus className="w-4 h-4" />
+                        <span>{uploadingPhoto ? 'Uploading...' : active.before_photo_url ? 'Replace before' : 'Upload before'}</span>
+                        <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handlePhotoUpload(f, 'BEFORE'); }} />
+                      </label>
+                    )}
+                  </Field>
+                  <Field label="After photo" hint="Required for V3 before_after">
+                    {afterPhoto ? (
+                      <div className="relative inline-block">
+                        <img src={afterPhoto} alt="after" className="h-24 rounded-lg border border-line object-cover" />
+                        <button type="button" onClick={() => setAfterPhoto('')} className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-center gap-1.5 border border-dashed border-line rounded-xl py-3 text-xs font-semibold text-muted cursor-pointer hover:border-brand-400">
+                        <ImagePlus className="w-4 h-4" />
+                        <span>{uploadingPhoto ? 'Uploading...' : 'Upload after'}</span>
+                        <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handlePhotoUpload(f, 'AFTER'); }} />
+                      </label>
+                    )}
+                  </Field>
+                </div>
+              )}
 
               {error && <ErrorNote message={error} />}
 

@@ -14,7 +14,8 @@ export type ModuleId =
   | 'supervisor'
   | 'field'
   | 'estimation'
-  | 'emails';
+  | 'emails'
+  | 'extensions';
 
 export interface ModuleDef {
   id: ModuleId;
@@ -71,6 +72,15 @@ export const MODULES: ModuleDef[] = [
     icon: 'Sparkles',
     group: 'governance',
     blurb: 'End-to-end workbench for all 6 HackFusion agents and datasheet',
+  },
+  {
+    id: 'extensions',
+    path: '/admin/extensions',
+    label: 'Extensions 01–07 Lab',
+    label_mr: 'विस्तार ०१–०७ प्रयोगशाळा',
+    icon: 'Layers',
+    group: 'governance',
+    blurb: 'Live V2–V4 policy updates, prompt guard, tasks, evidence, offline sync, hotspots & clock',
   },
   {
     id: 'agentic',
@@ -243,8 +253,8 @@ export const ROLE_ACCESS: Record<string, ModuleId[]> = {
   field_engineer: ['field', 'grid'],
   senior_engineer: ['ledger', 'estimation', 'grid'],
   senior_officer: ['ledger', 'estimation', 'grid'],
-  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
   auditor: ['audit', 'trace', 'grid'],
 };
 
@@ -334,6 +344,7 @@ export function moduleIdForPathname(pathname: string): ModuleId | null {
   if (p.startsWith('/admin/ai') || p.startsWith('/staff/ai')) return 'ai';
   if (p.startsWith('/admin/agents-hub') || p.startsWith('/staff/agents-hub')) return 'agents_hub';
   if (p.startsWith('/staff/agentic-tools')) return 'agentic';
+  if (p.startsWith('/admin/extensions')) return 'extensions';
   if (p.startsWith('/trace')) return 'trace';
   if (p.startsWith('/admin/ledger') || p.startsWith('/staff/ledger') || p.startsWith('/staff/senior-officer')) {
     return 'ledger';

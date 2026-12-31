@@ -38,6 +38,12 @@ export default function FieldInspectionView() {
   const [materials, setMaterials] = useState('');
   const [recommendation, setRecommendation] = useState('');
   const [photo, setPhoto] = useState('');
+  const [resolveTarget, setResolveTarget] = useState<Grievance | null>(null);
+  const [resolveNote, setResolveNote] = useState('');
+  const [resolveBefore, setResolveBefore] = useState('');
+  const [resolveAfter, setResolveAfter] = useState('');
+  const [resolveErr, setResolveErr] = useState('');
+  const [resolveBusy, setResolveBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -99,21 +105,55 @@ export default function FieldInspectionView() {
     }
   };
 
-  const completeWork = async (g: Grievance) => {
-    await apiSend('grievances', 'PUT', {
-      id: g.id,
-      status: 'resolved',
-      stage: 'resolved',
-      resolved_at: new Date().toISOString(),
-      event: {
-        action: 'resolved',
-        actor_name: profile?.full_name || 'Field engineer',
-        actor_role: 'field_engineer',
-        remarks: 'Sanctioned work executed on site and completed.',
-        remarks_mr: 'मंजूर काम जागेवर पूर्ण करण्यात आले.',
-      },
-    });
-    reload();
+  const openResolveModal = (g: Grievance) => {
+    setResolveTarget(g);
+    setResolveNote('');
+    setResolveBefore('');
+    setResolveAfter('');
+    setResolveErr('');
+  };
+
+  const uploadResolvePhoto = async (file: File, kind: 'BEFORE' | 'AFTER') => {
+    setUploading(true);
+    setResolveErr('');
+    try {
+      const url = await uploadEvidence(file);
+      if (kind === 'BEFORE') setResolveBefore(url);
+      else setResolveAfter(url);
+    } catch (e) {
+      setResolveErr(e instanceof Error ? e.message : 'Upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const submitResolve = async () => {
+    if (!resolveTarget) return;
+    setResolveBusy(true);
+    setResolveErr('');
+    try {
+      await apiSend('grievances', 'PUT', {
+        id: resolveTarget.id,
+        status: 'resolved',
+        stage: 'resolved',
+        resolved_at: new Date().toISOString(),
+        ...(resolveBefore ? { before_photo_url: resolveBefore } : {}),
+        ...(resolveAfter ? { after_photo_url: resolveAfter } : {}),
+        event: {
+          action: 'resolved',
+          actor_name: profile?.full_name || 'Field engineer',
+          actor_role: 'field_engineer',
+          remarks: resolveNote.trim(),
+          remarks_mr: 'मंजूर काम जागेवर पूर्ण करण्यात आले.',
+        },
+      });
+      setResolveTarget(null);
+      reload();
+    } catch (e) {
+      setResolveErr(e instanceof Error ? e.message : t('error'));
+    } finally {
+      setResolveBusy(false);
+    }
   };
 
   return (
@@ -180,7 +220,7 @@ export default function FieldInspectionView() {
                     </button>
                   )}
                   {tab === 'sanctioned' ? (
-                    <Button size="sm" onClick={() => completeWork(g)}>
+                    <Button size="sm" onClick={() => openResolveModal(g)}>
                       {t('markResolved')}
                     </Button>
                   ) : (
@@ -269,6 +309,59 @@ export default function FieldInspectionView() {
             </div>
           )}
         </Modal>
+        <Modal open={!!resolveTarget} onClose={() => setResolveTarget(null)} title={`${t('markResolved')} · ${resolveTarget?.token || ''}`}>
+          {resolveTarget && (
+            <div className="space-y-4">
+              <Field label="Work completion note" hint="Required when evidence_mode = officer_note">
+                <Textarea value={resolveNote} onChange={(e) => setResolveNote(e.target.value)} placeholder="Describe work completed on site" />
+              </Field>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <Field label="Before photo" hint={resolveTarget.before_photo_url ? 'Already attached' : 'Upload if required'}>
+                  {resolveBefore ? (
+                    <div className="relative inline-block">
+                      <img src={resolveBefore} alt="before" className="h-24 rounded-lg border border-line object-cover" />
+                      <button type="button" onClick={() => setResolveBefore('')} className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="flex items-center justify-center gap-1.5 border border-dashed border-line rounded-xl py-3 text-xs font-semibold text-muted cursor-pointer hover:border-brand-400">
+                      <ImagePlus className="w-4 h-4" />
+                      <span>{uploading ? t('uploading') : resolveTarget.before_photo_url ? 'Replace before' : 'Upload before'}</span>
+                      <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadResolvePhoto(f, 'BEFORE'); }} />
+                    </label>
+                  )}
+                </Field>
+                <Field label="After photo" hint="Required for V3 before_after">
+                  {resolveAfter ? (
+                    <div className="relative inline-block">
+                      <img src={resolveAfter} alt="after" className="h-24 rounded-lg border border-line object-cover" />
+                      <button type="button" onClick={() => setResolveAfter('')} className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="flex items-center justify-center gap-1.5 border border-dashed border-line rounded-xl py-3 text-xs font-semibold text-muted cursor-pointer hover:border-brand-400">
+                      <ImagePlus className="w-4 h-4" />
+                      <span>{uploading ? t('uploading') : 'Upload after'}</span>
+                      <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadResolvePhoto(f, 'AFTER'); }} />
+                    </label>
+                  )}
+                </Field>
+              </div>
+              {resolveErr && <ErrorNote message={resolveErr} />}
+              <div className="flex gap-3">
+                <Button className="flex-1" loading={resolveBusy} onClick={submitResolve}>
+                  {t('markResolved')}
+                </Button>
+                <Button variant="outline" onClick={() => setResolveTarget(null)}>
+                  {t('cancel')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Modal>
+
         <WorkProgressDrawer
           complaintId={progressTarget?.id || null}
           open={Boolean(progressTarget)}

@@ -147,9 +147,13 @@ export const WARD_GEO: Record<string, { x: number; y: number }> = {
 };
 
 export function toCsv(rows: Record<string, unknown>[], headers: { key: string; label: string }[]) {
-  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = headers.map((h) => esc(h.label)).join(',');
-  const body = rows.map((r) => headers.map((h) => esc(r[h.key])).join(',')).join('\n');
+  const safeCell = (v: unknown) => {
+    const s = String(v ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+  const head = headers.map((h) => safeCell(h.label)).join(',');
+  const body = rows.map((r) => headers.map((h) => safeCell(r[h.key])).join(',')).join('\n');
   return `${head}\n${body}`;
 }
 

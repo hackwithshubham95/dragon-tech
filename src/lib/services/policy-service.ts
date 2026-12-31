@@ -213,10 +213,13 @@ export class PolicyService {
       departments = cached.departments;
     } else {
       const [masterResult, deptResult] = await Promise.all([
-        prisma.grievanceCategoryMaster.findMany().catch((e) => {
-          console.warn('Could not query grievanceCategoryMaster from database, using fallback', e);
-          return [] as CategoryMasterRow[];
-        }),
+        prisma.grievanceCategoryMaster
+          .findMany({ where: { is_active_in_version: true } })
+          .catch(() => prisma.grievanceCategoryMaster.findMany())
+          .catch((e) => {
+            console.warn('Could not query grievanceCategoryMaster from database, using fallback', e);
+            return [] as CategoryMasterRow[];
+          }),
         prisma.department.findMany({ include: { zones: true } }).catch(() => [] as any[]),
       ]);
 
