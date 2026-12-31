@@ -1261,3 +1261,93 @@ model ChatConversation {
   @@map("chat_conversations")
 }
 
+// ============================================================================
+// EXTENSION 05 — Silent Citizens & Poor Connectivity
+// ============================================================================
+
+model ComplaintDraft {
+  id                     String   @id @default(uuid())
+  draft_code             String   @unique
+  citizen_id             String
+  session_key            String
+  source                 String   @default("CHATBOT") // CHATBOT | FORM
+  status                 String   @default("DRAFT")   // DRAFT | SUBMITTED | DELETED
+  description            String   @default("")
+  category               String?
+  department_id          String?
+  department_name        String?
+  location               String?
+  ward                   String?
+  landmark               String?
+  additional_info_json   String?
+  attachment_refs_json   String?
+  chat_context_json      String?
+  submitted_complaint_id String?
+  version                Int      @default(1)
+  created_at             DateTime @default(now())
+  updated_at             DateTime @updatedAt
+
+  @@unique([citizen_id, session_key])
+  @@index([citizen_id, status, updated_at])
+  @@map("complaint_drafts")
+}
+
+model CitizenResponseRequest {
+  id                     String    @id @default(uuid())
+  complaint_id           String
+  citizen_id             String
+  request_type           String    @default("ADDITIONAL_INFO") // ADDITIONAL_INFO | CONFIRMATION
+  requested_info         String
+  status                 String    @default("RESPONSE_PENDING") // RESPONSE_PENDING | REMINDER_SENT | CITIZEN_RESPONDED | HUMAN_ATTENTION_REQUIRED
+  requested_at           DateTime  @default(now())
+  last_reminder_at       DateTime?
+  next_reminder_at       DateTime?
+  reminder_count         Int       @default(0)
+  responded_at           DateTime?
+  citizen_response       String?
+  human_attention_reason String?
+  is_urgent              Boolean   @default(false)
+  created_by_id          String?
+  created_at             DateTime  @default(now())
+  updated_at             DateTime  @updatedAt
+
+  reminders CitizenReminderLog[]
+
+  @@index([citizen_id, status])
+  @@index([complaint_id, status])
+  @@index([status, next_reminder_at])
+  @@map("citizen_response_requests")
+}
+
+model CitizenReminderLog {
+  id                  String   @id @default(uuid())
+  response_request_id String
+  complaint_id        String
+  reminder_number     Int
+  channel             String   @default("IN_APP") // IN_APP | EMAIL
+  message             String
+  delivery_status     String   @default("SENT")   // SENT | DELIVERED | FAILED | SKIPPED
+  schedule_key        String   @unique
+  sent_at             DateTime @default(now())
+
+  request CitizenResponseRequest @relation(fields: [response_request_id], references: [id], onDelete: Cascade)
+
+  @@index([response_request_id, sent_at])
+  @@index([complaint_id, sent_at])
+  @@map("citizen_reminder_logs")
+}
+
+model ResponseReminderPolicy {
+  id                            String   @id @default("default")
+  first_reminder_hours          Int      @default(24)
+  second_reminder_hours         Int      @default(48)
+  human_attention_hours         Int      @default(72)
+  urgent_first_reminder_hours   Int      @default(6)
+  urgent_human_attention_hours  Int      @default(24)
+  updated_by_id                 String?
+  updated_at                    DateTime @updatedAt
+
+  @@map("response_reminder_policies")
+}
+
+

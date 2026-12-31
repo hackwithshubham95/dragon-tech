@@ -22,6 +22,7 @@ import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/service
 import { classifyComplaintSeverity, verifyComplaintImage } from '@/lib/services/smart-severity';
 import { storeEvidenceImage } from '@/lib/services/image-storage';
 import { canCloseComplaint } from '@/lib/services/task-dependency-service';
+import { markDraftSubmitted } from '@/lib/services/ext05-service';
 import { publishRealtimeEvent } from '@/lib/realtime-bus';
 import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
@@ -655,6 +656,12 @@ export async function POST(req: NextRequest) {
                 },
               });
               if (dupReq) {
+                if (!isStaffRole(sessionUser.role) && dupReq.citizen_id !== sessionUser.id) {
+                  return NextResponse.json(
+                    { error: 'Forbidden: client_request_id belongs to another citizen account.' },
+                    { status: 403 }
+                  );
+                }
                 const dupUpvotes = await getUpvotesMap([dupReq.id]);
                 return NextResponse.json(
                   { ...mapComplaintToUiGrievance(dupReq, dupUpvotes), deduplicated: true },
@@ -680,6 +687,17 @@ export async function POST(req: NextRequest) {
         actorRole: sessionUser.role,
         analysis: injectionAnalysis,
       }).catch(() => {});
+    }
+
+    // Extension 05: Mark linked persistent draft as SUBMITTED (never deletes submitted grievance)
+    const draftRef =
+      typeof b.draft_id === 'string' && b.draft_id.trim()
+        ? b.draft_id.trim()
+        : typeof b.draft_session_key === 'string' && b.draft_session_key.trim()
+          ? b.draft_session_key.trim()
+          : clientRequestId;
+    if (draftRef) {
+      await markDraftSubmitted(citizenId, draftRef, created.id);
     }
 
     if (resolvedPhotoUrls.length > 0) {

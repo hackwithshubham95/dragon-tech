@@ -10,6 +10,7 @@ import { getAuthenticatedUser } from '@/lib/server-auth';
 import { resolveValidActorId, resolveValidCitizenId } from '@/lib/services/fk-resolver';
 import { classifyComplaintSeverity, verifyComplaintImage } from '@/lib/services/smart-severity';
 import { storeEvidenceImage } from '@/lib/services/image-storage';
+import { markDraftSubmitted } from '@/lib/services/ext05-service';
 
 export async function POST(req: NextRequest) {
   try {
@@ -39,7 +40,42 @@ export async function POST(req: NextRequest) {
       requiresFieldWork,
       requiresContractor,
       requiresApproval,
+      clientRequestId,
+      client_request_id,
+      draftId,
+      draft_id,
+      draftSessionKey,
     } = body;
+
+    const idempotencyKeyRaw =
+      typeof clientRequestId === 'string' && clientRequestId.trim()
+        ? clientRequestId.trim()
+        : typeof client_request_id === 'string' && client_request_id.trim()
+          ? client_request_id.trim()
+          : null;
+    const effectiveClientRequestId = idempotencyKeyRaw ? idempotencyKeyRaw.slice(0, 128) : null;
+
+    // Extension 05: Idempotent pre-check before creating another grievance on chatbot retry
+    if (effectiveClientRequestId) {
+      const existingByKey = await prisma.complaint.findUnique({
+        where: { client_request_id: effectiveClientRequestId },
+        include: { department: true, zone: true },
+      });
+      if (existingByKey) {
+        if (sessionUser?.role === 'CITIZEN' && existingByKey.citizen_id !== sessionUser.id) {
+          return NextResponse.json(
+            { error: 'Forbidden: submission key belongs to another citizen account.' },
+            { status: 403 }
+          );
+        }
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          complaint: existingByKey,
+          initialStatus: existingByKey.status,
+        });
+      }
+    }
 
     const citizenResolved = await resolveValidCitizenId(
       sessionUser?.role === 'CITIZEN' ? sessionUser.id : citizenId,
@@ -168,12 +204,41 @@ export async function POST(req: NextRequest) {
         requiresFieldWork,
         requiresContractor,
         requiresApproval,
+        clientRequestId: effectiveClientRequestId,
       },
       context
     );
 
     if (!result.success) {
       return NextResponse.json({ error: result.error || result.message }, { status: 400 });
+    }
+
+    // Extension 05: If idempotent retry hit a race condition, return existing record cleanly
+    if (result.complaint?.deduplicated) {
+      if (sessionUser?.role === 'CITIZEN' && result.complaint.citizen_id !== sessionUser.id) {
+        return NextResponse.json(
+          { error: 'Forbidden: submission key belongs to another citizen account.' },
+          { status: 403 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        deduplicated: true,
+        complaint: result.complaint,
+        initialStatus: result.complaint.status,
+      });
+    }
+
+    const linkedDraftRef =
+      typeof draftId === 'string' && draftId.trim()
+        ? draftId.trim()
+        : typeof draft_id === 'string' && draft_id.trim()
+          ? draft_id.trim()
+          : typeof draftSessionKey === 'string' && draftSessionKey.trim()
+            ? draftSessionKey.trim()
+            : effectiveClientRequestId;
+    if (result.complaint?.id && linkedDraftRef) {
+      await markDraftSubmitted(actualCitizenId, linkedDraftRef, result.complaint.id);
     }
 
     // 5. Persist severity metadata, evidence verification details & audit log on created complaint

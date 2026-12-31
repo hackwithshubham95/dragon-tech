@@ -284,6 +284,7 @@ export class CaseOrchestrator {
       requiresFieldWork?: boolean;
       requiresContractor?: boolean;
       requiresApproval?: boolean;
+      clientRequestId?: string | null;
     },
     context: ActionContext
   ): Promise<ConfirmedRegistrationResult> {
@@ -310,6 +311,7 @@ export class CaseOrchestrator {
       requiresFieldWork,
       requiresContractor = false,
       requiresApproval = false,
+      clientRequestId = null,
     } = params;
 
     // Ensure background SLA monitoring is active on server
@@ -454,6 +456,7 @@ export class CaseOrchestrator {
         affectedPopulation,
         aiExtractedJson: JSON.stringify(enrichedExtractedJson),
         slaHours: policyEval.default_sla_hours,
+        clientRequestId: clientRequestId || null,
       },
       context
     );

@@ -19,6 +19,7 @@ import {
 import { apiGet, type Grievance, type WorkUpdateRecord } from '@/lib/ui-api';
 import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 import WorkUpdatesCard from '@/components/WorkUpdatesCard';
+import CitizenConnectivityPanel from '@/components/CitizenConnectivityPanel';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
@@ -235,6 +236,8 @@ export default function CitizenHomeView() {
             </div>
           )}
         </Card>
+
+        {user?.id && <CitizenConnectivityPanel />}
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <Stat label={t('myOpen')} value={loading ? '—' : open} icon={<Timer className="w-5 h-5" />} tone="bg-accent-50 text-accent-600" />

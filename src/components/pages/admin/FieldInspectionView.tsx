@@ -11,6 +11,7 @@ import { CaseRow } from '@/components/cases';
 import AdminShell from '@/components/AdminShell';
 import WorkProgressDrawer from '@/components/WorkProgressDrawer';
 import WorkUpdateModal from '@/components/WorkUpdateModal';
+import CitizenResponseMonitoringPanel from '@/components/CitizenResponseMonitoringPanel';
 import { canRoleAction } from '@/lib/roles';
 import { AccessGate, PageHead, QueueState, useCases } from './shared';
 
@@ -233,6 +234,10 @@ export default function FieldInspectionView() {
             ))}
           </div>
         </QueueState>
+
+        <div className="mt-6">
+          <CitizenResponseMonitoringPanel />
+        </div>
 
         <Modal open={!!active} onClose={() => setActive(null)} title={`${t('submitInspection')} · ${active?.token || ''}`} wide>
           {active && (

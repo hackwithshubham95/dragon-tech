@@ -41,6 +41,7 @@ import {
   cx,
 } from '@/components/gov-ui';
 import AdminShell from '@/components/AdminShell';
+import AdminExt05Panel from '@/components/AdminExt05Panel';
 import { AccessGate } from './shared';
 
 interface DeptRow {
@@ -477,6 +478,8 @@ export default function CommandCenterView() {
               </div>
             </Panel>
           </div>
+
+          <AdminExt05Panel />
         </div>
       )}
       </AccessGate>

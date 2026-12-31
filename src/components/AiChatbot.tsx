@@ -22,6 +22,12 @@ import {
   subscribeChatHistorySync,
 } from '@/lib/chat-history';
 import {
+  createSubmissionKey,
+  enqueuePendingSubmission,
+  flushDuePendingSubmissions,
+  isLikelyNetworkError,
+} from '@/lib/offline-submissions';
+import {
   Send,
   Mic,
   MicOff,
@@ -536,6 +542,8 @@ export default function AiChatbot({
   const serverSyncAvailableRef = useRef<boolean | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const instanceIdRef = useRef<string>(`chat-${Math.random().toString(36).slice(2, 10)}`);
+  const draftSubmissionKeysRef = useRef<Record<string, string>>({});
+  const resumedDraftParamRef = useRef<string | null>(null);
   const [serverSynced, setServerSynced] = useState(false);
 
   const [inputText, setInputText] = useState('');
@@ -844,6 +852,117 @@ export default function AiChatbot({
       cancelled = true;
     };
   }, [authLoading, accountKey, accountEmail, user?.id, lang]);
+
+  // Extension 05: Auto-save unfinished chatbot drafts to PostgreSQL (unique session_key per draft)
+  useEffect(() => {
+    if (authLoading || !user?.id || typeof window === 'undefined') return;
+    const latestDraftMsg = [...messages]
+      .reverse()
+      .find((m) => m.structuredDraft && !m.confirmedTicket && isDraftSubmittable(m.structuredDraft));
+    if (!latestDraftMsg?.structuredDraft) return;
+    const d = latestDraftMsg.structuredDraft;
+    const saveTimer = window.setTimeout(() => {
+      if (!navigator.onLine) return;
+      const sessionKey = `chat-draft-${user.id}-${latestDraftMsg.id}`;
+      const chatContext = messages.slice(-8).map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: String(m.content || '').slice(0, 600),
+        timestamp: m.timestamp || '',
+      }));
+      const photoRef = d.photo_url || draftPhotos[latestDraftMsg.id];
+      void fetch('/api/ext05/drafts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionKey,
+          source: 'CHATBOT',
+          description: d.description || d.title || '',
+          category: d.category || null,
+          departmentId: d.department_id || null,
+          departmentName: d.department_name || null,
+          location: d.location_text || null,
+          landmark: d.subcategory || null,
+          additionalInfo: {
+            urgency: d.urgency,
+            sla_hours: d.sla_hours,
+            sla_days: d.sla_days,
+            title: d.title,
+            raw_text: d.raw_text,
+            sensitive: d.sensitive,
+            identity_hidden: d.identity_hidden,
+          },
+          attachmentRefs: photoRef ? [photoRef] : [],
+          chatContext: { messages: chatContext, draft: d },
+        }),
+      }).catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(saveTimer);
+  }, [authLoading, user?.id, messages, draftPhotos]);
+
+  // Extension 05: Resume saved chatbot draft from ?draft=<id> + auto-flush pending queue on reconnect
+  useEffect(() => {
+    if (authLoading || !user?.id || typeof window === 'undefined') return;
+    const onOnline = () => {
+      void flushDuePendingSubmissions(user.id);
+    };
+    window.addEventListener('online', onOnline);
+
+    const params = new URLSearchParams(window.location.search);
+    const resumeId = params.get('draft');
+    if (resumeId && resumedDraftParamRef.current !== resumeId) {
+      resumedDraftParamRef.current = resumeId;
+      fetch(`/api/ext05/drafts/${encodeURIComponent(resumeId)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const d = data?.draft;
+          if (!d) return;
+          let ctx: any = null;
+          try {
+            if (d.chat_context_json) ctx = JSON.parse(d.chat_context_json);
+          } catch {}
+          const restoredDraft: StructuredDraft = ctx?.draft || {
+            category: d.category || 'other',
+            subcategory: d.landmark || '',
+            description: d.description || '',
+            location_text: d.location || '',
+            urgency: 'MEDIUM',
+            department_id: d.department_id || '',
+            department_name: d.department_name || 'General Municipal Administration',
+            sla_hours: 48,
+            sla_days: 2,
+            missing_details: [],
+            raw_text: d.description || '',
+            allow_submit: true,
+          };
+          const draftMsgId = d.session_key?.startsWith(`chat-draft-${user.id}-`)
+            ? d.session_key.replace(`chat-draft-${user.id}-`, '')
+            : `resumed-${d.id}`;
+          const prevMsgs: Message[] = Array.isArray(ctx?.messages)
+            ? ctx.messages
+                .filter((m: any) => m && m.id && m.id !== 'welcome-msg' && m.content)
+                .map((m: any) => ({
+                  id: String(m.id),
+                  role: m.role === 'user' ? 'user' : 'assistant',
+                  content: String(m.content),
+                  timestamp: String(m.timestamp || ''),
+                }))
+            : [];
+          const restoredCardMsg: Message = {
+            id: draftMsgId,
+            role: 'assistant',
+            content: `Resumed saved draft **${d.draft_code}**. Review or edit below and confirm to submit.`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            structuredDraft: restoredDraft,
+          };
+          applyingRemoteRef.current = true;
+          setMessages([makeWelcomeMessage(lang), ...prevMsgs.slice(-6), restoredCardMsg]);
+        })
+        .catch(() => {});
+    }
+
+    return () => window.removeEventListener('online', onOnline);
+  }, [authLoading, user?.id, lang]);
 
   // Persist account chat history locally, broadcast across open tabs/widgets (0ms),
   // and sync to Neon PostgreSQL for cross-device real-time updates by account email.
@@ -1558,10 +1677,12 @@ export default function AiChatbot({
         photo_url: photoUrl,
         is_public: isPublic,
       };
-      const res = await fetch('/api/complaints/register-confirmed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      if (!draftSubmissionKeysRef.current[messageId]) {
+        draftSubmissionKeysRef.current[messageId] = createSubmissionKey();
+      }
+      const submissionKey = draftSubmissionKeysRef.current[messageId];
+      const draftSessionKey = `chat-draft-${user?.id || 'guest'}-${messageId}`;
+      const chatPayload = {
           citizenId,
           confirmedCategory: enrichedDraft.category,
           confirmedSubcategory: enrichedDraft.subcategory,
@@ -1576,7 +1697,13 @@ export default function AiChatbot({
           manualVerificationReason: manualBypass ? manualBypassReason : undefined,
           affectedPopulation: copy.defaultAffectedPopulation,
           aiExtractedJson: enrichedDraft,
-        }),
+          clientRequestId: submissionKey,
+          draftSessionKey,
+      };
+      const res = await fetch('/api/complaints/register-confirmed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(chatPayload),
       });
 
       const data = await res.json();
@@ -1613,7 +1740,40 @@ export default function AiChatbot({
 
       setEditingDraftId(null);
     } catch (e: any) {
-      alert(`${copy.submitErrorPrefix}: ${e.message}`);
+      if (isLikelyNetworkError(e)) {
+        const submissionKey =
+          draftSubmissionKeysRef.current[messageId] || createSubmissionKey();
+        draftSubmissionKeysRef.current[messageId] = submissionKey;
+        const draftSessionKey = `chat-draft-${user?.id || 'guest'}-${messageId}`;
+        enqueuePendingSubmission(user?.id, {
+          submissionKey,
+          source: 'CHATBOT',
+          endpoint: '/api/complaints/register-confirmed',
+          summaryLabel: draft.title || draft.description || draft.category || 'Chatbot grievance',
+          departmentName: draft.department_name || null,
+          sensitive: Boolean(draft.sensitive),
+          draftId: draftSessionKey,
+          payload: {
+            citizenId: user?.id || 'citizen-demo-1',
+            confirmedCategory: draft.category,
+            confirmedSubcategory: draft.subcategory,
+            confirmedDescription: draft.description,
+            confirmedLocation: draft.location_text,
+            confirmedUrgency: draft.urgency,
+            confirmedDepartmentId: draft.department_id,
+            originalText: draft.raw_text,
+            language: lang,
+            evidenceUrl: draft.photo_url || draftPhotos[messageId] || undefined,
+            affectedPopulation: copy.defaultAffectedPopulation,
+            aiExtractedJson: draft,
+          },
+        });
+        setUploadError(
+          'Your internet connection was interrupted. Your complaint has been saved and will be submitted automatically when the connection is restored.'
+        );
+      } else {
+        setUploadError(`${copy.submitErrorPrefix}: ${e.message}`);
+      }
     } finally {
       setIsSubmittingTicket(false);
     }

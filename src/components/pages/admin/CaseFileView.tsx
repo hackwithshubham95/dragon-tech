@@ -50,6 +50,7 @@ import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import WorkUpdateModal from '@/components/WorkUpdateModal';
 import WorkUpdatesCard from '@/components/WorkUpdatesCard';
 import FeedbackFollowupCard from '@/components/FeedbackFollowupCard';
+import CitizenResponseMonitoringPanel from '@/components/CitizenResponseMonitoringPanel';
 import TaskDependenciesCard from '@/components/TaskDependenciesCard';
 import { AccessGate } from './shared';
 import { canRoleAction, defaultDashboardForDesignation, isReadOnly } from '@/lib/roles';
@@ -573,6 +574,14 @@ export default function CaseFileView({ id }: { id: string }) {
           readOnly={readOnly}
           onUpdated={() => void load(true)}
         />
+
+        {!readOnly && (
+          <CitizenResponseMonitoringPanel
+            defaultComplaintId={g.id}
+            defaultComplaintToken={g.token}
+            compact
+          />
+        )}
 
         {tracePkg?.explainability && (
           <div className="space-y-2">

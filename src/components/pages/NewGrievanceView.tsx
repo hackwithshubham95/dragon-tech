@@ -49,6 +49,11 @@ import {
   type ComplaintDraft,
 } from '@/lib/complaint-drafts';
 import CitizenShell from '@/components/CitizenShell';
+import {
+  enqueuePendingSubmission,
+  flushDuePendingSubmissions,
+  isLikelyNetworkError,
+} from '@/lib/offline-submissions';
 import CitizenMapPicker from '@/components/CitizenMapPicker';
 import {
   SeverityPill,
@@ -421,9 +426,135 @@ export default function NewGrievanceView() {
     const next = upsertComplaintDraft(draftStorageKey, latestDraftRef.current);
     setSavedDrafts(next);
     setDraftSavedAt(new Date().toISOString());
+    if (user?.id) {
+      const s = latestDraftRef.current;
+      void fetch('/api/ext05/drafts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionKey: s.id,
+          source: 'FORM',
+          description: s.description || s.title || '',
+          category: s.category || null,
+          location: s.address || null,
+          ward: s.wardId || null,
+          landmark: s.landmark || null,
+          additionalInfo: {
+            title: s.title,
+            priority: s.priority,
+            taluka: s.taluka,
+            isPublic: s.isPublic,
+            step: s.step,
+            latitude: s.latitude,
+            longitude: s.longitude,
+            dynamicAnswers: s.dynamicAnswers,
+          },
+          attachmentRefs: s.photos.map((p) => ({ id: p.id, url: p.url, fileName: p.fileName })),
+        }),
+      }).catch(() => {});
+    }
     setDraftToast(uiText.draftSavedMsg);
     setTimeout(() => setDraftToast(''), 3500);
   };
+
+  // Extension 05: Periodic cross-device PostgreSQL draft sync + ?draft=<id> resume + auto online retry
+  useEffect(() => {
+    if (!user?.id || submittedRef.current || created) return;
+    if (!latestDraftRef.current || !hasMeaningfulDraftContent(latestDraftRef.current)) return;
+    const dbTimer = window.setTimeout(() => {
+      if (submittedRef.current || !latestDraftRef.current || !navigator.onLine) return;
+      const s = latestDraftRef.current;
+      void fetch('/api/ext05/drafts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionKey: s.id,
+          source: 'FORM',
+          description: s.description || s.title || '',
+          category: s.category || null,
+          location: s.address || null,
+          ward: s.wardId || null,
+          landmark: s.landmark || null,
+          additionalInfo: {
+            title: s.title,
+            priority: s.priority,
+            taluka: s.taluka,
+            isPublic: s.isPublic,
+            step: s.step,
+            latitude: s.latitude,
+            longitude: s.longitude,
+            dynamicAnswers: s.dynamicAnswers,
+          },
+          attachmentRefs: s.photos.map((p) => ({ id: p.id, url: p.url, fileName: p.fileName })),
+        }),
+      }).catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(dbTimer);
+  }, [
+    user?.id,
+    created,
+    clientRequestId,
+    step,
+    category,
+    title,
+    description,
+    priority,
+    wardId,
+    taluka,
+    address,
+    landmark,
+    latitude,
+    longitude,
+    photos,
+    isPublic,
+    dynamicAnswers,
+  ]);
+
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const resumeId = params.get('draft');
+    if (!resumeId) return;
+    fetch(`/api/ext05/drafts/${encodeURIComponent(resumeId)}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const d = data?.draft;
+        if (!d) return;
+        let info: Record<string, any> = {};
+        try {
+          if (d.additional_info_json) info = JSON.parse(d.additional_info_json);
+        } catch {}
+        if (d.category) setCategory(d.category);
+        if (d.description) setDescription(d.description);
+        if (info.title) setTitle(String(info.title));
+        if (info.priority) setPriority(String(info.priority));
+        if (d.ward) setWardId(d.ward);
+        if (info.taluka) setTaluka(String(info.taluka));
+        if (d.location) setAddress(d.location);
+        if (d.landmark) setLandmark(d.landmark);
+        if (typeof info.latitude === 'number') setLatitude(info.latitude);
+        if (typeof info.longitude === 'number') setLongitude(info.longitude);
+        if (typeof info.isPublic === 'boolean') setIsPublic(info.isPublic);
+        if (info.dynamicAnswers && typeof info.dynamicAnswers === 'object') {
+          setDynamicAnswers(info.dynamicAnswers);
+        }
+        if (typeof info.step === 'number' && info.step >= 1 && info.step <= 4) {
+          setStep(info.step);
+        }
+        setDraftToast(`Resumed saved draft ${d.draft_code}.`);
+        setTimeout(() => setDraftToast(''), 4000);
+      })
+      .catch(() => {});
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined') return;
+    const onOnline = () => {
+      void flushDuePendingSubmissions(user.id);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [user?.id]);
 
   const handleResumeDraft = (d: ComplaintDraft) => {
     submittedRef.current = false;
@@ -757,7 +888,22 @@ export default function NewGrievanceView() {
       setDraftSavedAt('');
       setCreated(data as Grievance & { deduplicated?: boolean });
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Submission failed — complaint was NOT saved.');
+      if (isLikelyNetworkError(e)) {
+        enqueuePendingSubmission(user.id, {
+          submissionKey: clientRequestId,
+          source: 'FORM',
+          endpoint: '/api/grievances',
+          summaryLabel: title.trim() || description.trim() || category || 'Civic complaint',
+          sensitive: !isPublic,
+          draftId: clientRequestId,
+          payload,
+        });
+        setErr(
+          'Your internet connection was interrupted. Your complaint has been saved and will be submitted automatically when the connection is restored.'
+        );
+      } else {
+        setErr(e instanceof Error ? e.message : 'Submission failed — complaint was NOT saved.');
+      }
     } finally {
       setBusy(false);
     }

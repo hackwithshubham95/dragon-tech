@@ -57,6 +57,7 @@ export class ControlledToolActions {
       affectedPopulation?: string;
       aiExtractedJson?: string;
       slaHours?: number;
+      clientRequestId?: string | null;
     },
     context: ActionContext
   ): Promise<ActionResult> {
@@ -130,14 +131,35 @@ export class ControlledToolActions {
               ai_extracted_json: params.aiExtractedJson || null,
               sla_deadline: slaDeadline,
               created_by: validActorId,
+              client_request_id: params.clientRequestId || null,
             },
             include: { department: true, zone: true },
           });
           break;
         } catch (createErr: any) {
-          if (createErr?.code === 'P2002' && attempt < 7) {
-            complaintId = `MH-MC-2026-${Math.floor(100000 + Math.random() * 899999)}`;
-            continue;
+          if (createErr?.code === 'P2002') {
+            if (params.clientRequestId) {
+              const target = Array.isArray(createErr?.meta?.target)
+                ? createErr.meta.target.join(',')
+                : String(createErr?.meta?.target || '');
+              if (target.includes('client_request_id')) {
+                const existingDup = await prisma.complaint.findUnique({
+                  where: { client_request_id: params.clientRequestId },
+                  include: { department: true, zone: true },
+                });
+                if (existingDup) {
+                  return {
+                    success: true,
+                    message: 'Returning previously registered grievance (idempotent retry).',
+                    data: { ...existingDup, deduplicated: true },
+                  };
+                }
+              }
+            }
+            if (attempt < 7) {
+              complaintId = `MH-MC-2026-${Math.floor(100000 + Math.random() * 899999)}`;
+              continue;
+            }
           }
           throw createErr;
         }
