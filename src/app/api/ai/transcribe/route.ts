@@ -7,6 +7,56 @@ const MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MB safety limit
 
 const ALLOWED_LANGS = new Set(['auto', 'mr', 'hi', 'en']);
 
+let cachedSttHealth: { available: boolean; reason: string; checkedAt: number } | null = null;
+const STT_HEALTH_TTL_MS = 5 * 60 * 1000;
+
+function markCloudSttUnavailable(reason: string) {
+  cachedSttHealth = { available: false, reason, checkedAt: Date.now() };
+}
+
+function markCloudSttAvailable(reason: string) {
+  cachedSttHealth = { available: true, reason, checkedAt: Date.now() };
+}
+
+export async function GET() {
+  if (cachedSttHealth && Date.now() - cachedSttHealth.checkedAt < STT_HEALTH_TTL_MS) {
+    return NextResponse.json({
+      cloudAvailable: cachedSttHealth.available,
+      mode: cachedSttHealth.available ? 'cloud' : 'browser',
+      reason: cachedSttHealth.reason,
+    });
+  }
+
+  // If Groq key exists, trust it directly without burning quota
+  if ((process.env.GROQ_API_KEY || '').trim()) {
+    markCloudSttAvailable('groq_configured');
+    return NextResponse.json({ cloudAvailable: true, mode: 'cloud', reason: 'groq_configured' });
+  }
+
+  const googleKeys = collectGoogleKeys();
+  for (const key of googleKeys) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite?key=${encodeURIComponent(key)}`,
+        { method: 'GET', signal: AbortSignal.timeout(4000) }
+      );
+      if (res.ok) {
+        markCloudSttAvailable('gemini_ok');
+        return NextResponse.json({ cloudAvailable: true, mode: 'cloud', reason: 'gemini_ok' });
+      }
+    } catch {
+      // try next key
+    }
+  }
+
+  markCloudSttUnavailable('no_working_cloud_stt_key');
+  return NextResponse.json({
+    cloudAvailable: false,
+    mode: 'browser',
+    reason: 'no_working_cloud_stt_key',
+  });
+}
+
 function collectGoogleKeys(): string[] {
   const raw = [
     process.env.GEMINI_API_KEY || '',
@@ -278,6 +328,7 @@ export async function POST(req: NextRequest) {
     // 1. Primary: Gemini Multimodal Audio (best for Marathi + Hindi + mixed Minglish)
     const geminiRes = await transcribeWithGemini(buffer, mimeType, language);
     if (geminiRes) {
+      markCloudSttAvailable('gemini_ok');
       return NextResponse.json({
         ok: true,
         transcript: geminiRes.transcript,
@@ -290,6 +341,7 @@ export async function POST(req: NextRequest) {
     // 2. Fallback: Mistral Voxtral Transcribe
     const mistralRes = await transcribeWithMistral(buffer, mimeType, fileName, language);
     if (mistralRes) {
+      markCloudSttAvailable('mistral_ok');
       return NextResponse.json({
         ok: true,
         transcript: mistralRes.transcript,
@@ -302,6 +354,7 @@ export async function POST(req: NextRequest) {
     // 3. Fallback: Groq Whisper
     const groqRes = await transcribeWithGroq(buffer, mimeType, fileName, language);
     if (groqRes) {
+      markCloudSttAvailable('groq_ok');
       return NextResponse.json({
         ok: true,
         transcript: groqRes.transcript,
@@ -311,6 +364,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    markCloudSttUnavailable('all_cloud_providers_failed');
     return NextResponse.json(
       {
         ok: false,

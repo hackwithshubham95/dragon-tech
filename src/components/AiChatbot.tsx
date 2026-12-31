@@ -615,6 +615,7 @@ export default function AiChatbot({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const cloudVoiceAvailableRef = useRef<boolean | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -1216,6 +1217,18 @@ export default function AiChatbot({
         return;
       }
 
+      if (data?.fallback) {
+        cloudVoiceAvailableRef.current = false;
+        setVoiceError(
+          lang === 'mr'
+            ? 'लाइव्ह ब्राउझर मायक सुरू केला आहे — कृपया पुन्हा मायक दाबून बोला.'
+            : lang === 'hi'
+              ? 'लाइव ब्राउज़र माइक चालू किया गया है — कृपया दोबारा माइक दबाकर बोलें।'
+              : 'Switched to live browser mic. Tap the mic button again and speak.'
+        );
+        return;
+      }
+
       setVoiceError(
         data?.error ||
           (lang === 'mr'
@@ -1365,6 +1378,22 @@ export default function AiChatbot({
     voiceRestartTimestampsRef.current = [];
     userStoppedVoiceRef.current = false;
     void (async () => {
+      // Probe cloud STT once; if invalid/exhausted (401/402), jump straight to live browser speech
+      if (cloudVoiceAvailableRef.current === null) {
+        try {
+          const probe = await fetch('/api/ai/transcribe', { cache: 'no-store' });
+          const info = await probe.json().catch(() => ({}));
+          cloudVoiceAvailableRef.current = Boolean(info?.cloudAvailable);
+        } catch {
+          cloudVoiceAvailableRef.current = false;
+        }
+      }
+
+      if (cloudVoiceAvailableRef.current === false) {
+        startBrowserSpeechFallback(true);
+        return;
+      }
+
       const started = await startAiAudioRecording();
       if (!started && !userStoppedVoiceRef.current) {
         startBrowserSpeechFallback(true);
