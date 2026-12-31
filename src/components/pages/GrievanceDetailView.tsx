@@ -23,6 +23,7 @@ import { useI18n } from '@/lib/i18n';
 import { Button, Card, ErrorNote, Spinner, Textarea, cx } from '@/components/ui';
 import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/components/cases';
 import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
+import DepartmentSequenceTimeline from '@/components/DepartmentSequenceTimeline';
 import WorkProgressDrawer from '@/components/WorkProgressDrawer';
 import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
@@ -257,6 +258,8 @@ export default function GrievanceDetailView({ id }: { id: string }) {
           }}
         />
 
+        <DepartmentSequenceTimeline complaintIdOrToken={g.token} showPhotos={false} />
+
         <div className="grid lg:grid-cols-[1.4fr_1fr] gap-5">
           <Card className="p-5 sm:p-6 bg-paper-2">
             <h2 className="font-display text-xl mb-5">{t('timeline')}</h2>
@@ -264,36 +267,37 @@ export default function GrievanceDetailView({ id }: { id: string }) {
           </Card>
 
           <div className="space-y-5">
-            {(g.before_photo_url || g.after_photo_url || g.photo_url) && (
+            {(g.before_photo_url || g.after_photo_url || g.photo_url || (g.photo_urls && g.photo_urls.length > 0)) && (
               <Card className="p-5">
                 <h2 className="font-display text-xl mb-3">
                   {g.after_photo_url ? 'Before & After Evidence' : t('evidence')}
                 </h2>
                 <div className={cx('grid gap-3', g.after_photo_url ? 'sm:grid-cols-2' : 'grid-cols-1')}>
-                  {(g.before_photo_url || g.photo_url) && (
+                  {(g.photo_urls && g.photo_urls.length > 0
+                    ? g.photo_urls
+                    : g.before_photo_url || g.photo_url
+                      ? [g.before_photo_url || g.photo_url || '']
+                      : []
+                  ).map((url, idx) => (
                     <a
-                      href={g.before_photo_url || g.photo_url || '#'}
+                      key={url}
+                      href={url}
                       target="_blank"
                       rel="noreferrer"
                       className="block group"
                     >
                       <div className="rounded-xl border border-line overflow-hidden bg-paper">
                         <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-bold text-amber-900">
-                          BEFORE · Citizen
+                          BEFORE · Citizen {idx > 0 ? `#${idx + 1}` : ''}
                         </div>
                         <img
-                          src={g.before_photo_url || g.photo_url || ''}
-                          alt={g.before_photo_caption || 'Citizen complaint evidence'}
+                          src={url}
+                          alt={g.before_photo_caption || `Citizen complaint evidence ${idx + 1}`}
                           className="w-full object-cover h-48 group-hover:opacity-95 transition"
                         />
-                        {g.before_photo_caption && (
-                          <p className="px-3 py-1.5 text-[11.5px] text-muted border-t border-line">
-                            {g.before_photo_caption}
-                          </p>
-                        )}
                       </div>
                     </a>
-                  )}
+                  ))}
                   {g.after_photo_url && (
                     <a
                       href={g.after_photo_url}

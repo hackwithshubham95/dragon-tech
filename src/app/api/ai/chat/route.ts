@@ -11,6 +11,7 @@ import { prisma } from '@/lib/prisma';
 import { getAppBaseUrl } from '@/lib/services/email-service';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
+import { classifyComplaintSeverity } from '@/lib/services/smart-severity';
 import {
   classifyCivicGrievance,
   detectChatbotConversationalReply,
@@ -890,12 +891,28 @@ export async function POST(req: NextRequest) {
       botReply = `कृपया खालील **नागरिक सत्यापन कार्ड** तपासून पहा आणि तक्रार नोंदवण्यासाठी **"तक्रार दाखल करा"** बटनावर क्लिक करा.`;
     }
 
+    // Smart Severity Classification (contextual AI — never keyword-only)
+    const smartSeverity = await classifyComplaintSeverity({
+      text: fullContextText,
+      description: intake.description,
+      location: intake.location_text,
+      category: intake.category,
+      language: effectiveLanguage,
+    });
+
     const structuredDraft = {
       category: intake.category,
       subcategory: intake.subcategory,
       description: intake.description,
       location_text: intake.location_text,
-      urgency: isSensitiveDraft && intake.urgency === 'LOW' ? 'HIGH' : intake.urgency,
+      urgency:
+        smartSeverity.severity === 'CRITICAL'
+          ? 'EMERGENCY'
+          : isSensitiveDraft && intake.urgency === 'LOW'
+            ? 'HIGH'
+            : smartSeverity.severity === 'MEDIUM'
+              ? 'MEDIUM'
+              : 'LOW',
       department_id: policy.department_id,
       department_code: policy.department_code,
       department_name: policy.department_name,
@@ -906,10 +923,12 @@ export async function POST(req: NextRequest) {
       auto_resolution_permitted:
         !isSensitiveDraft && !isIdentityHiddenDraft && policy.auto_routing_allowed,
       mandatory_human_review: Boolean(
-        isSensitiveDraft || isIdentityHiddenDraft || policy.mandatory_human_review
+        isSensitiveDraft || isIdentityHiddenDraft || policy.mandatory_human_review || smartSeverity.aiFailed
       ),
       human_review_reasons: policy.mandatory_human_review_reasons,
-      confidence: intake.confidence,
+      confidence: smartSeverity.confidence ?? intake.confidence,
+      smart_severity: smartSeverity,
+      evidence_required: smartSeverity.evidenceRequired,
       provider_mode: intake.provider_mode,
       is_mock: intake.is_mock,
       model_used: intake.model_used,

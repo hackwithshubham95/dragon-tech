@@ -177,6 +177,14 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     } catch {}
   }
 
+  let smartSeverityData: any = aiExtracted?.smart_severity || null;
+  let evidenceVerificationData: any = smartSeverityData?.evidenceVerification || null;
+  if (!evidenceVerificationData && (beforeEvidence?.verification_json || latestEvidence?.verification_json)) {
+    try {
+      evidenceVerificationData = JSON.parse(beforeEvidence?.verification_json || latestEvidence?.verification_json);
+    } catch {}
+  }
+
   const normalizedSent = normalizeSentimentValue(aiExtracted?.sentiment);
   const detSent = computeDeterministicSentiment(c.description || c.original_text, c.urgency, Boolean(c.sensitive_flag));
   const aiSentiment = normalizedSent || detSent.sentiment;
@@ -221,6 +229,29 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     description: c.description || c.original_text,
   });
 
+  const taskRows = Array.isArray(c.tasks) ? c.tasks : [];
+  const handoffCount = taskRows.reduce(
+    (sum: number, t: any) =>
+      sum + (Number(t.transfer_count || 0) || (Array.isArray(t.handoffs) ? t.handoffs.length : 0)),
+    0
+  );
+  const hasHandoff = handoffCount > 0 || taskRows.length > 1;
+  const citizenPhotoUrls = evidenceRows
+    .filter((e: any) => String(e?.role || '').toUpperCase() !== 'AFTER' && e?.file_url)
+    .map((e: any) => String(e.file_url))
+    .filter((u: string, idx: number, arr: string[]) => Boolean(u) && arr.indexOf(u) === idx)
+    .slice(0, 3);
+  const taskSummary = taskRows.length > 0
+    ? {
+        total: taskRows.length,
+        completed: taskRows.filter((t: any) => t.status === 'COMPLETED').length,
+        blocked: taskRows.filter((t: any) => t.status === 'BLOCKED').length,
+        warning_issued: taskRows.filter((t: any) => t.status === 'WARNING_ISSUED').length,
+        loop_frozen: taskRows.filter((t: any) => t.status === 'LOOP_FROZEN').length,
+        can_close: taskRows.filter((t: any) => t.required !== false && t.status !== 'COMPLETED').length === 0,
+      }
+    : null;
+
   return {
     id: c.id,
     token: c.complaint_id,
@@ -232,7 +263,13 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     raw_category: c.category,
     raw_status: c.status,
     department_id: c.department_id,
+    department_name: c.department?.name || null,
+    department_code: c.department?.code || null,
     ward_id: c.zone_id,
+    latitude: typeof c.latitude === 'number' ? c.latitude : null,
+    longitude: typeof c.longitude === 'number' ? c.longitude : null,
+    has_handoff: hasHandoff,
+    handoff_count: handoffCount,
     citizen_user_id: c.citizen_id,
     citizen_name: c.citizen?.name || 'Citizen',
     citizen_phone: c.citizen?.phone || '',
@@ -256,18 +293,49 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
         : null,
     closed_at: c.status === 'CLOSED' ? new Date(c.updated_at).toISOString() : null,
     photo_url: beforeEvidence?.file_url || latestEvidence?.file_url || latestInspection?.photo_url || null,
+    photo_urls: citizenPhotoUrls,
     before_photo_url: beforeEvidence?.file_url || (!afterEvidence && latestEvidence?.file_url) || null,
     before_photo_caption: beforeEvidence?.caption || (!afterEvidence && latestEvidence?.caption) || null,
     after_photo_url: afterEvidence?.file_url || null,
     after_photo_caption: afterEvidence?.caption || null,
     evidence_verification: (() => {
       const rawJson = afterEvidence?.verification_json || beforeEvidence?.verification_json;
-      if (!rawJson) return null;
-      try {
-        return JSON.parse(rawJson);
-      } catch {
+      let parsed: Record<string, any> | null = null;
+      if (rawJson) {
+        try {
+          parsed = JSON.parse(rawJson);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!parsed && !evidenceVerificationData && !latestEvidence?.verification_status) {
         return null;
       }
+      return {
+        ...(parsed || {}),
+        ...(evidenceVerificationData
+          ? {
+              status:
+                evidenceVerificationData.status ||
+                beforeEvidence?.verification_status ||
+                latestEvidence?.verification_status ||
+                parsed?.status ||
+                null,
+              reason: evidenceVerificationData.reason || parsed?.reason || null,
+              matchesComplaint:
+                evidenceVerificationData.matchesComplaint ?? parsed?.matchesComplaint ?? null,
+              issueVisible: evidenceVerificationData.issueVisible ?? parsed?.issueVisible ?? null,
+              isBlurry: evidenceVerificationData.isBlurry ?? parsed?.isBlurry ?? null,
+              isIrrelevant: evidenceVerificationData.isIrrelevant ?? parsed?.isIrrelevant ?? null,
+              isDuplicate: Boolean(evidenceVerificationData.isDuplicate ?? parsed?.isDuplicate),
+              confidence: evidenceVerificationData.confidence ?? parsed?.confidence ?? null,
+              provider: evidenceVerificationData.provider || parsed?.provider || null,
+              modelUsed: evidenceVerificationData.modelUsed || parsed?.modelUsed || null,
+            }
+          : latestEvidence?.verification_status && !parsed?.status
+            ? { status: latestEvidence.verification_status }
+            : {}),
+      };
     })(),
     is_public: !c.sensitive_flag,
     upvotes: (upvotesMap ? upvotesMap[c.id] : isPostgresProvider() ? 0 : readGovStore().upvotes[c.id]) || 0,
@@ -290,5 +358,8 @@ export function mapComplaintToUiGrievance(c: any, upvotesMap?: Record<string, nu
     sla_alerts: slaAlerts,
     priority_score_breakdown: priorityBreakdown,
     ai_unverified_label: 'AI-generated, not verified',
+    evidence_mode: c.evidence_mode || null,
+    task_summary: taskSummary,
+    smart_severity: smartSeverityData,
   };
 }

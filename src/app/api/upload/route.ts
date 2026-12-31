@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isReadOnlyStaffRole, requireAuth } from '@/lib/server-auth';
-
-const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+import { ALLOWED_IMAGE_MIME_TYPES, storeEvidenceImage } from '@/lib/services/image-storage';
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,21 +12,32 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       );
     }
+
     const b = await req.json();
-    const contentType = b.contentType || 'image/jpeg';
-    if (!ALLOWED_TYPES.includes(contentType)) {
-      return NextResponse.json({ error: 'Only JPEG, PNG, and WEBP images are allowed' }, { status: 400 });
+    const contentType = String(b.contentType || 'image/jpeg').trim().toLowerCase();
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(contentType)) {
+      return NextResponse.json(
+        { error: 'Only JPG, JPEG, PNG, and WEBP images are allowed.' },
+        { status: 400 }
+      );
     }
-    const base64 = String(b.fileBase64 || '');
+
+    const base64 = String(b.fileBase64 || '').trim();
     if (!base64) {
-      return NextResponse.json({ error: 'Missing image payload' }, { status: 400 });
+      return NextResponse.json({ error: 'Missing image payload.' }, { status: 400 });
     }
-    const approxBytes = (base64.length * 3) / 4;
-    if (approxBytes > 5 * 1024 * 1024) {
-      return NextResponse.json({ error: 'File exceeds 5 MB limit' }, { status: 400 });
-    }
-    return NextResponse.json({ url: `data:${contentType};base64,${base64}` });
+
+    const stored = await storeEvidenceImage(base64, contentType);
+    return NextResponse.json({
+      url: stored.url,
+      contentType: stored.contentType,
+      sizeBytes: stored.sizeBytes,
+      sha256: stored.sha256,
+      storageBackend: stored.storageBackend,
+    });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    const msg = err?.message || 'Upload failed.';
+    const isValidation = /only jpg|5 mb|corrupted|invalid image|missing image/i.test(msg);
+    return NextResponse.json({ error: msg }, { status: isValidation ? 400 : 500 });
   }
 }

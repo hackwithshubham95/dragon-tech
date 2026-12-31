@@ -6,6 +6,7 @@ import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
+import { publishRealtimeEvent } from '@/lib/realtime-bus';
 
 export async function POST(
   req: NextRequest,
@@ -182,6 +183,16 @@ export async function POST(
         customPayload: { from_status: complaint.status, to_status },
       }).catch((e) => console.warn('[POST status] webhook notice:', e));
     }
+
+    publishRealtimeEvent({
+      type: to_status === 'CLOSED' || to_status === 'RESOLUTION_REPORTED' ? 'COMPLAINT_RESOLVED' : 'TASK_HANDOFF',
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      targetDepartmentId: complaint.department_id,
+      targetUserId: complaint.citizen_id,
+      citizenId: complaint.citizen_id,
+      summary: `Status updated for ${complaint.complaint_id} → ${to_status}`,
+    });
 
     return NextResponse.json({
       success: true,

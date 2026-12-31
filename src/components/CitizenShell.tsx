@@ -10,6 +10,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { BrandLockup } from './Brand';
 import LanguageSwitcher from './LanguageSwitcher';
+import NotificationBell from './NotificationBell';
 import { cx } from './ui';
 
 const NAV = [
@@ -31,7 +32,7 @@ export default function CitizenShell({ children }: { children: ReactNode }) {
 
   const isRouteActive = (to: string, end?: boolean) => {
     if (end) return pathname === to;
-    if (to === '/new' && pathname === '/citizen/new') return true;
+    if (to === '/new' && (pathname === '/citizen/new' || pathname === '/file')) return true;
     if (to === '/my' && pathname.startsWith('/citizen/complaints')) return true;
     if (to === '/notices' && pathname === '/citizen/notifications') return true;
     return pathname === to || pathname.startsWith(`${to}/`);
@@ -69,6 +70,7 @@ export default function CitizenShell({ children }: { children: ReactNode }) {
               <div className="hidden sm:block">
                 <LanguageSwitcher />
               </div>
+              <NotificationBell />
               <div className="relative">
                 <button
                   onClick={() => setMenu((m) => !m)}

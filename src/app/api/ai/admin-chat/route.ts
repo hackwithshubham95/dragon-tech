@@ -557,6 +557,13 @@ export async function POST(req: NextRequest) {
         const defaultOfficer = targetOfficers[0] || null;
 
         await prisma.$transaction(async (tx) => {
+          const actorById = await tx.user.findUnique({ where: { id: user.id }, select: { id: true } });
+          const actorByEmail =
+            !actorById && user.email
+              ? await tx.user.findFirst({ where: { email: user.email.toLowerCase() }, select: { id: true } })
+              : null;
+          const safeActorId = actorById?.id || actorByEmail?.id || null;
+
           for (const c of targets) {
             const isSens = c.sensitive_flag || c.identity_protection_flag || c.status === 'HUMAN_REVIEW_REQUIRED';
             const nextOfficerId = isSens ? null : defaultOfficer?.id || null;
@@ -576,7 +583,7 @@ export async function POST(req: NextRequest) {
               data: {
                 complaint_id: c.id,
                 event_type: 'DEPARTMENT_TRANSFERRED',
-                actor_id: user.id,
+                actor_id: safeActorId,
                 actor_role: user.role,
                 payload_json: JSON.stringify({
                   from_department_code: c.department.code,
@@ -593,13 +600,13 @@ export async function POST(req: NextRequest) {
                 complaint_id: c.id,
                 from_status: c.status,
                 to_status: c.status,
-                changed_by_id: user.id,
+                changed_by_id: safeActorId,
                 remarks: `[Dept Transfer] ${noteText}`.slice(0, 500),
               },
             });
             await tx.auditLog.create({
               data: {
-                user_id: user.id,
+                user_id: safeActorId,
                 actor_type: 'HUMAN',
                 action:
                   action === 'TRANSFER_DEPARTMENT_BULK'

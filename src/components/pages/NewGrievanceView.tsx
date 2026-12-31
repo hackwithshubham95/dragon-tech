@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from '@/lib/motion';
@@ -19,23 +19,31 @@ import {
   HeartPulse,
   ImagePlus,
   Lightbulb,
+  Loader2,
   MapPin,
   PawPrint,
   ReceiptIndianRupee,
   RefreshCw,
+  Sparkles,
   Trash2,
   Trees,
   Waves,
-  WifiOff,
+  X,
   type LucideIcon,
 } from 'lucide-react';
-import { apiSend, uploadEvidence, type Grievance } from '@/lib/ui-api';
+import { type Grievance } from '@/lib/ui-api';
 import { CATEGORIES, useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { Button, Card, ErrorNote, Field, Input, Select, Textarea, cx } from '@/components/ui';
 import { fmtDate } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
+import CitizenMapPicker from '@/components/CitizenMapPicker';
+import {
+  SeverityPill,
+  fileToBase64,
+  type SmartSeverityAnalysis,
+} from '@/components/SmartEvidenceUpload';
 
 interface PolicyFieldDef {
   field_id: string;
@@ -53,32 +61,20 @@ interface PolicyCategoryMeta {
   evidence_mode: string | null;
 }
 
-interface SavedDraft {
-  step: number;
-  category: string;
-  title: string;
-  description: string;
-  priority: string;
-  wardId: string;
-  taluka: string;
-  address: string;
-  landmark: string;
-  photo: string;
-  isPublic: boolean;
-  dynamicAnswers: Record<string, string | number | boolean>;
-  clientRequestId: string;
-  savedAt: string;
+interface UploadedPhotoItem {
+  id: string;
+  url: string;
+  previewUrl: string;
+  fileName: string;
+  detectedCategory?: string;
+  detectedSubject?: string;
+  provider?: string;
 }
 
-interface OutboxItem {
-  clientRequestId: string;
-  payload: Record<string, unknown>;
-  title: string;
-  queuedAt: string;
-}
-
-const DRAFT_STORAGE_KEY = 'jansahayak_new_grievance_draft';
-const OUTBOX_STORAGE_KEY = 'jansahayak_offline_outbox';
+const MAX_PHOTOS = 3;
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const ALLOWED_PHOTO_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png']);
+const ALLOWED_PHOTO_EXT = /\.(jpe?g|png)$/i;
 
 const CATEGORY_ICONS: Record<string, LucideIcon> = {
   Droplets,
@@ -128,37 +124,14 @@ function makeRequestId(): string {
   return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function readOutbox(): OutboxItem[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(OUTBOX_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeOutbox(items: OutboxItem[]) {
-  if (typeof window === 'undefined') return;
-  try {
-    if (items.length === 0) window.localStorage.removeItem(OUTBOX_STORAGE_KEY);
-    else window.localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(items));
-  } catch {}
-}
-
-function isNetworkFailure(err: unknown): boolean {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
-  if (err instanceof TypeError) return true;
-  const msg = err instanceof Error ? err.message : String(err || '');
-  return /failed to fetch|networkerror|load failed|network request failed/i.test(msg);
-}
-
 export default function NewGrievanceView() {
-  const { t, lang } = useI18n();
+  const { t, lang, tCategory } = useI18n();
   const { user, profile } = useAuth();
   const meta = useMeta();
   const router = useRouter();
+
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const galleryRef = useRef<HTMLInputElement>(null);
 
   const [step, setStep] = useState(0);
   const [category, setCategory] = useState('');
@@ -169,29 +142,81 @@ export default function NewGrievanceView() {
   const [taluka, setTaluka] = useState('Nanded');
   const [address, setAddress] = useState('');
   const [landmark, setLandmark] = useState('');
-  const [photo, setPhoto] = useState('');
+  const [latitude, setLatitude] = useState<number | null>(null);
+  const [longitude, setLongitude] = useState<number | null>(null);
+  const [photos, setPhotos] = useState<UploadedPhotoItem[]>([]);
   const [isPublic, setIsPublic] = useState(true);
   const [dynamicAnswers, setDynamicAnswers] = useState<Record<string, string | number | boolean>>({});
-  const [clientRequestId, setClientRequestId] = useState<string>(() => makeRequestId());
+  const [clientRequestId] = useState<string>(() => makeRequestId());
 
   const [activePolicyVersion, setActivePolicyVersion] = useState('V1');
   const [policyFields, setPolicyFields] = useState<PolicyFieldDef[]>([]);
   const [policyCategories, setPolicyCategories] = useState<PolicyCategoryMeta[]>([]);
 
-  const [pendingDraft, setPendingDraft] = useState<SavedDraft | null>(null);
-  const [draftChecked, setDraftChecked] = useState(false);
-  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
-  const [isOnline, setIsOnline] = useState(true);
-  const [flushingOutbox, setFlushingOutbox] = useState(false);
-  const [offlineNote, setOfflineNote] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoErr, setPhotoErr] = useState('');
+  const [autoFillBadge, setAutoFillBadge] = useState('');
+  const [manualBypass, setManualBypass] = useState(false);
+  const [manualBypassReason, setManualBypassReason] = useState('');
 
-  const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [created, setCreated] = useState<(Grievance & { deduplicated?: boolean }) | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const [severityAnalysis, setSeverityAnalysis] = useState<SmartSeverityAnalysis | null>(null);
+  const [analyzingSeverity, setAnalyzingSeverity] = useState(false);
+  const [lastAnalyzedKey, setLastAnalyzedKey] = useState('');
+
   const steps = [t('stepCategory'), t('stepDetails'), t('stepLocation'), t('stepEvidence'), t('stepReview')];
+
+  const uiText = {
+    en: {
+      photoHeading: 'Upload Photos (Optional · Auto-Detects Category)',
+      photoSub: 'JPG or PNG · max 5 MB each · up to 3 photos. Selecting a photo auto-fills Category, Title, Description & Priority (editable).',
+      takePhoto: 'Take Photo',
+      chooseGallery: 'Choose from Gallery / Files',
+      removePhoto: 'Remove photo',
+      detecting: 'Uploading & auto-detecting issue from photo…',
+      maxErr: 'You can attach up to 3 photos only.',
+      typeErr: 'Only JPG and PNG images are allowed.',
+      sizeErr: 'Each photo must be 5 MB or smaller.',
+      loginFirst: 'Please sign in first to upload photos and save your complaint to the database.',
+      autoFilled: 'AI auto-detected from photo — you can edit any field below:',
+      successTitle: 'Complaint Filed Successfully',
+      photosCount: 'Photos attached',
+    },
+    mr: {
+      photoHeading: 'फोटो अपलोड करा (ऐच्छिक · प्रकार आपोआप ओळखतो)',
+      photoSub: 'JPG किंवा PNG · प्रत्येक कमाल 5 MB · कमाल 3 फोटो. फोटो निवडल्यावर प्रकार, शीर्षक, माहिती व प्राधान्य आपोआप भरले जाईल (बदलता येते).',
+      takePhoto: 'फोटो काढा',
+      chooseGallery: 'गॅलरी / फाइल्समधून निवडा',
+      removePhoto: 'फोटो काढा',
+      detecting: 'फोटो अपलोड करून समस्या ओळखत आहे…',
+      maxErr: 'कमाल 3 फोटो जोडता येतात.',
+      typeErr: 'फक्त JPG आणि PNG फोटो स्वीकारले जातात.',
+      sizeErr: 'प्रत्येक फोटो 5 MB पेक्षा लहान असावा.',
+      loginFirst: 'फोटो अपलोड करण्यासाठी आणि डेटाबेसमध्ये तक्रार जतन करण्यासाठी कृपया आधी साइन इन करा.',
+      autoFilled: 'फोटोवरून AI ने आपोआप भरले — खाली तुम्ही काहीही बदलू शकता:',
+      successTitle: 'तक्रार यशस्वीरित्या नोंदवली गेली',
+      photosCount: 'जोडलेले फोटो',
+    },
+    hi: {
+      photoHeading: 'फ़ोटो अपलोड करें (वैकल्पिक · श्रेणी स्वतः पहचानता है)',
+      photoSub: 'JPG या PNG · प्रत्येक अधिकतम 5 MB · अधिकतम 3 फ़ोटो। फ़ोटो चुनने पर श्रेणी, शीर्षक, विवरण और प्राथमिकता स्वतः भर जाती है (संपादन योग्य)।',
+      takePhoto: 'फ़ोटो लें',
+      chooseGallery: 'गैलरी / फ़ाइलों से चुनें',
+      removePhoto: 'फ़ोटो हटाएँ',
+      detecting: 'फ़ोटो अपलोड करके समस्या पहचान रहे हैं…',
+      maxErr: 'अधिकतम 3 फ़ोटो ही जोड़ सकते हैं।',
+      typeErr: 'केवल JPG और PNG फ़ोटो की अनुमति है।',
+      sizeErr: 'प्रत्येक फ़ोटो 5 MB या उससे कम होनी चाहिए।',
+      loginFirst: 'फ़ोटो अपलोड करने और डेटाबेस में शिकायत सहेजने के लिए कृपया पहले साइन इन करें।',
+      autoFilled: 'फ़ोटो से AI द्वारा स्वतः भरा गया — आप किसी भी फ़ील्ड को बदल सकते हैं:',
+      successTitle: 'शिकायत सफलतापूर्वक दर्ज हो गई',
+      photosCount: 'संलग्न फ़ोटो',
+    },
+  }[lang];
 
   const dept = useMemo(() => {
     const code = CATEGORY_DEPT[category] || 'SWM';
@@ -217,7 +242,6 @@ export default function NewGrievanceView() {
 
   const wardIdResolved = wardId || profile?.ward_id || meta.wards[0]?.id || '';
 
-  // Load active policy field schemas from public read-only endpoint (graceful offline fallback)
   useEffect(() => {
     fetch('/api/policy/active-fields', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
@@ -230,172 +254,184 @@ export default function NewGrievanceView() {
       .catch(() => {});
   }, []);
 
-  // Load saved draft & offline outbox once on mount
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    setIsOnline(navigator.onLine);
-    setOutbox(readOutbox());
-    try {
-      const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as SavedDraft;
-        if (parsed && (parsed.category || parsed.title || parsed.description || parsed.address)) {
-          setPendingDraft(parsed);
-        }
-      }
-    } catch {}
-    setDraftChecked(true);
-  }, []);
-
-  // Auto-save unfinished draft while filling out the form
-  useEffect(() => {
-    if (!draftChecked || pendingDraft || created || typeof window === 'undefined') return;
-    if (!category && !title.trim() && !description.trim() && !address.trim()) return;
-    const draft: SavedDraft = {
-      step,
-      category,
-      title,
-      description,
-      priority,
-      wardId,
-      taluka,
-      address,
-      landmark,
-      photo,
-      isPublic,
-      dynamicAnswers,
-      clientRequestId,
-      savedAt: new Date().toISOString(),
-    };
-    try {
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
-    } catch {}
-  }, [
-    draftChecked,
-    pendingDraft,
-    created,
-    step,
-    category,
-    title,
-    description,
-    priority,
-    wardId,
-    taluka,
-    address,
-    landmark,
-    photo,
-    isPublic,
-    dynamicAnswers,
-    clientRequestId,
-  ]);
-
-  const clearSavedDraft = () => {
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-      } catch {}
-    }
-    setPendingDraft(null);
-  };
-
-  const resumeSavedDraft = () => {
-    if (!pendingDraft) return;
-    setStep(Number.isInteger(pendingDraft.step) ? pendingDraft.step : 0);
-    setCategory(pendingDraft.category || '');
-    setTitle(pendingDraft.title || '');
-    setDescription(pendingDraft.description || '');
-    setPriority(pendingDraft.priority || 'medium');
-    setWardId(pendingDraft.wardId || '');
-    setTaluka(pendingDraft.taluka || 'Nanded');
-    setAddress(pendingDraft.address || '');
-    setLandmark(pendingDraft.landmark || '');
-    setPhoto(pendingDraft.photo || '');
-    setIsPublic(typeof pendingDraft.isPublic === 'boolean' ? pendingDraft.isPublic : true);
-    setDynamicAnswers(pendingDraft.dynamicAnswers || {});
-    setClientRequestId(pendingDraft.clientRequestId || makeRequestId());
-    setPendingDraft(null);
-  };
-
-  const flushOutbox = useCallback(async () => {
-    const items = readOutbox();
-    if (items.length === 0) {
-      setOutbox([]);
-      return;
-    }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setOfflineNote('Still offline. Pending submission stays safely queued.');
-      return;
-    }
-    setFlushingOutbox(true);
+  const handlePhotoFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setPhotoErr('');
     setErr('');
-    setOfflineNote('');
-    const remaining: OutboxItem[] = [];
-    let lastCreated: (Grievance & { deduplicated?: boolean }) | null = null;
-    for (const item of items) {
-      try {
-        const res = await apiSend<Grievance & { deduplicated?: boolean }>('grievances', 'POST', item.payload);
-        lastCreated = res;
-      } catch (e) {
-        if (isNetworkFailure(e)) {
-          remaining.push(item);
-        } else {
-          setErr(e instanceof Error ? e.message : 'Queued submission rejected by server.');
-        }
+
+    if (!user) {
+      setPhotoErr(uiText.loginFirst);
+      return;
+    }
+
+    const files = Array.from(fileList);
+    if (photos.length + files.length > MAX_PHOTOS) {
+      setPhotoErr(uiText.maxErr);
+      return;
+    }
+
+    // Validate every selected file BEFORE uploading
+    for (const f of files) {
+      const mime = (f.type || '').toLowerCase();
+      if (!ALLOWED_PHOTO_MIMES.has(mime) && !ALLOWED_PHOTO_EXT.test(f.name)) {
+        setPhotoErr(uiText.typeErr);
+        return;
+      }
+      if (f.size === 0 || f.size > MAX_PHOTO_BYTES) {
+        setPhotoErr(uiText.sizeErr);
+        return;
       }
     }
-    writeOutbox(remaining);
-    setOutbox(remaining);
-    setFlushingOutbox(false);
-    if (lastCreated) {
-      clearSavedDraft();
-      setCreated(lastCreated);
-      setOfflineNote(
-        lastCreated.deduplicated
-          ? 'Reconnected — retry deduplicated cleanly (returned existing ticket).'
-          : 'Reconnected — queued grievance submitted successfully.'
-      );
-    } else if (remaining.length > 0) {
-      setOfflineNote('Connection unstable — pending submission remains queued for retry.');
-    }
-  }, []);
 
-  // Track online/offline transitions and auto-flush pending submissions
+    setPhotoBusy(true);
+    try {
+      for (const file of files) {
+        const base64 = await fileToBase64(file);
+        const contentType = file.type && ALLOWED_PHOTO_MIMES.has(file.type.toLowerCase())
+          ? file.type.toLowerCase()
+          : /\.png$/i.test(file.name)
+            ? 'image/png'
+            : 'image/jpeg';
+
+        const res = await fetch('/api/ai/detect-photo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileBase64: base64,
+            fileName: file.name,
+            contentType,
+            language: lang,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || `Upload failed (${res.status})`);
+        }
+
+        const newItem: UploadedPhotoItem = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          url: data.fileUrl,
+          previewUrl: data.fileUrl,
+          fileName: file.name,
+          detectedCategory: data?.detection?.category,
+          detectedSubject: data?.detection?.detectedSubject,
+          provider: data?.detection?.provider,
+        };
+        setPhotos((prev) => (prev.length < MAX_PHOTOS ? [...prev, newItem] : prev));
+
+        // Auto-fill editable form fields on detection (first photo or when category isn't set yet)
+        if (data?.detection) {
+          const det = data.detection;
+          if (det.category && (!category || photos.length === 0)) {
+            setCategory(det.category);
+          }
+          if (det.title && !title.trim()) {
+            setTitle(String(det.title).slice(0, 110));
+          }
+          if (det.description && !description.trim()) {
+            setDescription(String(det.description).slice(0, 900));
+          }
+          if (det.priority && (!category || photos.length === 0)) {
+            setPriority(String(det.priority));
+          }
+          setAutoFillBadge(
+            `${det.categoryLabel || det.category} · ${Math.round((Number(det.confidence) || 0.7) * 100)}%`
+          );
+        }
+      }
+    } catch (e: any) {
+      setPhotoErr(e?.message || 'Photo upload failed.');
+    } finally {
+      setPhotoBusy(false);
+      if (cameraRef.current) cameraRef.current.value = '';
+      if (galleryRef.current) galleryRef.current.value = '';
+    }
+  };
+
+  const removePhoto = (id: string) => {
+    setPhotos((prev) => prev.filter((p) => p.id !== id));
+    setPhotoErr('');
+  };
+
+  const runSeverityAnalysis = useCallback(async (force = false, photoCountOverride?: number) => {
+    const cleanTitle = title.trim();
+    const cleanDesc = description.trim();
+    if (cleanTitle.length < 4 && cleanDesc.length < 8) return null;
+    const effectivePhotoCount = photoCountOverride !== undefined ? photoCountOverride : photos.length;
+    const key = `${category}::${cleanTitle}::${cleanDesc}::${address.trim()}::p${effectivePhotoCount}`;
+    if (!force && key === lastAnalyzedKey && severityAnalysis) {
+      return severityAnalysis;
+    }
+    setAnalyzingSeverity(true);
+    try {
+      const res = await fetch('/api/ai/severity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: cleanTitle,
+          description: cleanDesc,
+          text: `${cleanTitle}. ${cleanDesc}`.trim(),
+          category,
+          location: [address.trim(), landmark.trim(), taluka.trim()].filter(Boolean).join(', '),
+          language: lang,
+          hasPhoto: effectivePhotoCount > 0,
+          photoCount: effectivePhotoCount,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.analysis) {
+        setSeverityAnalysis(data.analysis);
+        setLastAnalyzedKey(key);
+        const mappedPrio =
+          data.analysis.severity === 'CRITICAL'
+            ? 'critical'
+            : data.analysis.severity === 'HIGH'
+              ? 'high'
+              : data.analysis.severity === 'LOW'
+                ? 'low'
+                : 'medium';
+        setPriority(mappedPrio);
+        return data.analysis as SmartSeverityAnalysis;
+      }
+    } catch {
+      // Backend still computes authoritative severity on submit
+    } finally {
+      setAnalyzingSeverity(false);
+    }
+    return null;
+  }, [category, title, description, address, landmark, taluka, lang, photos.length, lastAnalyzedKey, severityAnalysis]);
+
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onOnline = () => {
-      setIsOnline(true);
-      flushOutbox();
-    };
-    const onOffline = () => {
-      setIsOnline(false);
-      setOfflineNote('You are offline. Any submission will be queued safely and retried when back online.');
-    };
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, [flushOutbox]);
+    if (step === 3 && (title.trim().length >= 4 || description.trim().length >= 8)) {
+      const key = `${category}::${title.trim()}::${description.trim()}::${address.trim()}::p${photos.length}`;
+      if (key !== lastAnalyzedKey && !analyzingSeverity) {
+        void runSeverityAnalysis(false);
+      }
+    }
+  }, [step, category, title, description, address, photos.length, lastAnalyzedKey, analyzingSeverity, runSeverityAnalysis]);
+
+  // Auto-analyze severity when user finishes typing description or attaches/removes a photo
+  useEffect(() => {
+    const cleanTitle = title.trim();
+    const cleanDesc = description.trim();
+    if (cleanTitle.length < 4 && cleanDesc.length < 8) return;
+    const key = `${category}::${cleanTitle}::${cleanDesc}::${address.trim()}::p${photos.length}`;
+    if (key === lastAnalyzedKey) return;
+    const timer = window.setTimeout(() => {
+      void runSeverityAnalysis(false);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [category, title, description, address, photos.length, lastAnalyzedKey, runSeverityAnalysis]);
+
+  const criticalEvidenceMissing =
+    severityAnalysis?.severity === 'CRITICAL' && photos.length === 0 && !manualBypass;
 
   const canNext = () => {
     if (step === 0) return !!category;
     if (step === 1) return title.trim().length >= 6 && description.trim().length >= 10;
     if (step === 2) return address.trim().length >= 3;
+    if (step === 3) return !analyzingSeverity && !photoBusy && !criticalEvidenceMissing;
     return true;
-  };
-
-  const handleUpload = async (file: File) => {
-    setErr('');
-    setUploading(true);
-    try {
-      const url = await uploadEvidence(file);
-      setPhoto(url);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Upload failed');
-    } finally {
-      setUploading(false);
-    }
   };
 
   const buildNormalizedAnswers = () => {
@@ -415,28 +451,15 @@ export default function NewGrievanceView() {
     return out;
   };
 
-  const queuePayloadOffline = (payload: Record<string, unknown>) => {
-    const existing = readOutbox().filter((i) => i.clientRequestId !== clientRequestId);
-    const updated: OutboxItem[] = [
-      ...existing,
-      {
-        clientRequestId,
-        payload,
-        title: title.trim() || 'Pending Grievance',
-        queuedAt: new Date().toISOString(),
-      },
-    ];
-    writeOutbox(updated);
-    setOutbox(updated);
-    setOfflineNote(
-      'Connection unavailable — complaint saved in your offline queue with a single request key. It will auto-retry when online (no duplicate ticket).'
-    );
-  };
-
   const submit = async () => {
     setErr('');
-    setOfflineNote('');
+    if (!user) {
+      setErr(uiText.loginFirst);
+      return;
+    }
+
     const answersObj = buildNormalizedAnswers();
+    const photoUrls = photos.map((p) => p.url).slice(0, MAX_PHOTOS);
     const payload: Record<string, unknown> = {
       title: title.trim(),
       description: description.trim(),
@@ -444,13 +467,16 @@ export default function NewGrievanceView() {
       department_id: dept?.id,
       ward_id: wardIdResolved,
       taluka: taluka.trim() || 'Nanded',
-      citizen_user_id: user?.id,
+      citizen_user_id: user.id,
       citizen_name: profile?.full_name || 'Citizen',
       citizen_phone: profile?.phone || '',
       location_text: address.trim(),
       landmark: landmark.trim(),
+      latitude,
+      longitude,
       priority,
-      photo_url: photo || null,
+      photo_url: photoUrls[0] || null,
+      photo_urls: photoUrls,
       is_public: isPublic,
       channel: 'web',
       language: lang,
@@ -458,45 +484,158 @@ export default function NewGrievanceView() {
       actor_name: profile?.full_name || 'Citizen',
       client_request_id: clientRequestId,
       answers_json: Object.keys(answersObj).length > 0 ? answersObj : undefined,
+      manual_verification_bypass: manualBypass,
+      manual_verification_reason: manualBypass ? manualBypassReason.trim() : undefined,
     };
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      queuePayloadOffline(payload);
-      return;
-    }
 
     setBusy(true);
     try {
-      const g = await apiSend<Grievance & { deduplicated?: boolean }>('grievances', 'POST', payload);
-      const remaining = readOutbox().filter((i) => i.clientRequestId !== clientRequestId);
-      writeOutbox(remaining);
-      setOutbox(remaining);
-      clearSavedDraft();
-      setCreated(g);
-    } catch (e) {
-      if (isNetworkFailure(e)) {
-        queuePayloadOffline(payload);
-      } else {
-        setErr(e instanceof Error ? e.message : 'Submission failed');
+      const res = await fetch('/api/grievances', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data?.code === 'EVIDENCE_REQUIRED') {
+          if (data.analysis) {
+            setSeverityAnalysis(data.analysis);
+            setPriority('critical');
+          }
+          setStep(3);
+          setErr(data.error || 'Photo evidence is mandatory for CRITICAL complaints.');
+          return;
+        }
+        throw new Error(data?.error || `Database save failed (${res.status})`);
       }
+
+      // Strictly confirm persisted DB record before showing success!
+      if (!data?.id || !data?.token) {
+        throw new Error('Server did not return a saved complaint ID or Token. Please retry.');
+      }
+      setCreated(data as Grievance & { deduplicated?: boolean });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Submission failed — complaint was NOT saved.');
     } finally {
       setBusy(false);
     }
   };
 
+  const photoPickerBox = (
+    <div className="rounded-2xl border-2 border-dashed border-brand/30 bg-brand-50/40 p-4 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-[13px] font-bold text-ink flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-brand" /> {uiText.photoHeading}
+          </p>
+          <p className="text-[11.5px] text-muted mt-0.5">{uiText.photoSub}</p>
+        </div>
+        <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-white border border-line text-brand shrink-0">
+          {photos.length}/{MAX_PHOTOS}
+        </span>
+      </div>
+
+      {/* 2 Clear Buttons: Take Photo & Choose from Gallery / Files */}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={photoBusy || photos.length >= MAX_PHOTOS}
+          onClick={() => cameraRef.current?.click()}
+        >
+          <Camera className="w-4 h-4" /> {uiText.takePhoto}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={photoBusy || photos.length >= MAX_PHOTOS}
+          onClick={() => galleryRef.current?.click()}
+        >
+          <ImagePlus className="w-4 h-4" /> {uiText.chooseGallery}
+        </Button>
+      </div>
+
+      {photoBusy && (
+        <div className="flex items-center gap-2 text-xs font-semibold text-brand">
+          <Loader2 className="w-4 h-4 animate-spin" /> {uiText.detecting}
+        </div>
+      )}
+
+      {autoFillBadge && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11.5px] text-emerald-900 flex flex-wrap items-center gap-2">
+          <Sparkles className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+          <span className="font-medium">{uiText.autoFilled}</span>
+          <span className="font-bold px-2 py-0.5 rounded-full bg-white border border-emerald-300 text-emerald-800">
+            {autoFillBadge}
+          </span>
+        </div>
+      )}
+
+      {photoErr && (
+        <p role="alert" className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+          {photoErr}
+        </p>
+      )}
+
+      {photos.length > 0 && (
+        <div className="grid grid-cols-3 gap-3 pt-1">
+          {photos.map((item) => (
+            <div key={item.id} className="relative rounded-xl border border-line bg-white overflow-hidden">
+              <img
+                src={item.previewUrl}
+                alt={item.fileName}
+                className="w-full h-24 sm:h-28 object-cover"
+              />
+              <button
+                type="button"
+                aria-label={uiText.removePhoto}
+                onClick={() => removePhoto(item.id)}
+                className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-white/95 border border-rose-200 text-rose-600 shadow grid place-items-center hover:bg-rose-50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+              <div className="px-2 py-1 text-[10px] text-muted truncate border-t border-line">
+                {item.detectedCategory ? tCategory(item.detectedCategory) : item.fileName}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <CitizenShell>
+      {/* Hidden File Inputs shared across Step 0 & Step 3 */}
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/jpeg,image/png"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => void handlePhotoFiles(e.target.files)}
+      />
+      <input
+        ref={galleryRef}
+        type="file"
+        accept="image/jpeg,image/png"
+        multiple
+        className="hidden"
+        onChange={(e) => void handlePhotoFiles(e.target.files)}
+      />
+
       {created ? (
         <div className="max-w-xl mx-auto">
           <Card className="p-8 text-center">
             <div className="w-16 h-16 rounded-2xl bg-ok-50 text-ok grid place-items-center mx-auto">
               <CheckCircle2 className="w-9 h-9" />
             </div>
-            <h1 className="font-display text-2xl mt-5">{t('submitted')}</h1>
+            <h1 className="font-display text-2xl mt-5">{uiText.successTitle}</h1>
             <p className="text-sm text-muted mt-1.5">{created.title}</p>
-            {(created.deduplicated || offlineNote) && (
+            {created.deduplicated && (
               <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-brand-50 border border-brand/20 px-3 py-1 text-[11px] font-semibold text-brand">
-                {created.deduplicated ? 'Idempotent retry — returned existing ticket (no duplicate)' : offlineNote}
+                Idempotent retry — returned existing DB ticket
               </p>
             )}
 
@@ -504,12 +643,13 @@ export default function NewGrievanceView() {
               <p className="text-[11px] uppercase tracking-wider font-bold text-brand">{t('yourToken')}</p>
               <p className="font-mono font-bold text-2xl text-brand mt-1 tracking-wide">{created.token}</p>
               <button
+                type="button"
                 onClick={() => {
                   navigator.clipboard?.writeText(created.token);
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1800);
                 }}
-                className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-bold text-brand hover:underline"
+                className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-bold text-brand hover:underline cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" /> {copied ? 'Copied!' : 'Copy token'}
               </button>
@@ -518,13 +658,28 @@ export default function NewGrievanceView() {
             <div className="mt-4 grid grid-cols-2 gap-3 text-left">
               <div className="rounded-xl border border-line p-3">
                 <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{t('department')}</p>
-                <p className="text-[13px] font-semibold mt-0.5">{dept ? dept[`name_${lang}` as 'name_en'] : '—'}</p>
+                <p className="text-[13px] font-semibold mt-0.5">
+                  {created.department_name || (dept ? dept[`name_${lang}` as 'name_en'] : '—')}
+                </p>
               </div>
               <div className="rounded-xl border border-line p-3">
                 <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{t('slaPromise')}</p>
                 <p className="text-[13px] font-semibold mt-0.5">{fmtDate(created.due_at)}</p>
               </div>
             </div>
+
+            {photos.length > 0 && (
+              <div className="mt-4 text-left">
+                <p className="text-[11px] uppercase tracking-wider text-muted font-bold mb-1.5">
+                  {uiText.photosCount}: {photos.length}
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {photos.map((p) => (
+                    <img key={p.id} src={p.previewUrl} alt={p.fileName} className="h-16 w-full rounded-lg border border-line object-cover" />
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex gap-3 mt-6">
               <Link href={`/g/${created.id}`} className="flex-1">
@@ -550,51 +705,20 @@ export default function NewGrievanceView() {
             </span>
           </div>
 
-          <div className="space-y-2.5 mt-4 mb-5">
-            {pendingDraft && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand/30 bg-brand-50 px-4 py-3 text-xs text-brand">
-                <div>
-                  <strong className="block">Saved Draft Found</strong>
-                  <span>
-                    {pendingDraft.title || pendingDraft.category || 'Unfinished grievance'} · saved{' '}
-                    {new Date(pendingDraft.savedAt).toLocaleString()}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button size="sm" onClick={resumeSavedDraft}>
-                    Resume Draft
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={clearSavedDraft}>
-                    Discard
-                  </Button>
-                </div>
-              </div>
-            )}
+          {!user && (
+            <div className="mt-4 rounded-xl border border-[#E7D8B6] bg-[#FDF8EC] px-4 py-3 text-sm text-[#6E4F12] flex flex-wrap items-center justify-between gap-3">
+              <span>{uiText.loginFirst}</span>
+              <Link href="/login">
+                <Button size="sm">{t('login')}</Button>
+              </Link>
+            </div>
+          )}
 
-            {(!isOnline || outbox.length > 0 || offlineNote) && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-                <div className="flex items-start gap-2">
-                  <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                  <div>
-                    <strong className="block">
-                      {!isOnline ? 'Offline Mode' : outbox.length > 0 ? `${outbox.length} Pending Offline Submission(s)` : 'Connectivity Notice'}
-                    </strong>
-                    <span>{offlineNote || 'Saved locally with idempotent request key — ready to retry.'}</span>
-                  </div>
-                </div>
-                {outbox.length > 0 && (
-                  <Button size="sm" variant="outline" loading={flushingOutbox} onClick={flushOutbox}>
-                    <RefreshCw className="w-3.5 h-3.5" /> Retry Now
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1 mb-6 overflow-x-auto pb-1">
+          <div className="flex items-center gap-1 my-6 overflow-x-auto pb-1">
             {steps.map((s, i) => (
               <div key={s} className="flex items-center gap-1 shrink-0">
                 <button
+                  type="button"
                   onClick={() => i < step && setStep(i)}
                   className={cx(
                     'flex items-center gap-2 px-3 py-2 rounded-xl text-[12px] font-bold transition',
@@ -620,28 +744,33 @@ export default function NewGrievanceView() {
             <AnimatePresence mode="wait">
               <motion.div key={step}>
                 {step === 0 && (
-                  <div>
-                    <h2 className="font-display text-xl mb-4">{t('stepCategory')}</h2>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      {CATEGORIES.map((c) => {
-                        const Icon = CATEGORY_ICONS[c.icon] || CircleHelp;
-                        const active = category === c.key;
-                        return (
-                          <button
-                            key={c.key}
-                            onClick={() => setCategory(c.key)}
-                            className={cx(
-                              'p-4 rounded-2xl border-2 text-left transition-all duration-200 hover:-translate-y-0.5',
-                              active ? 'border-brand bg-brand-50 shadow-md' : 'border-line bg-white hover:border-brand-400'
-                            )}
-                          >
-                            <Icon className={cx('w-6 h-6 mb-2', active ? 'text-brand' : 'text-muted')} />
-                            <p className={cx('text-[13px] font-bold leading-tight', active && 'text-brand')}>
-                              {c.label[lang === 'mr' ? 1 : lang === 'hi' ? 2 : 0]}
-                            </p>
-                          </button>
-                        );
-                      })}
+                  <div className="space-y-5">
+                    {photoPickerBox}
+
+                    <div>
+                      <h2 className="font-display text-xl mb-3">{t('stepCategory')}</h2>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        {CATEGORIES.map((c) => {
+                          const Icon = CATEGORY_ICONS[c.icon] || CircleHelp;
+                          const active = category === c.key;
+                          return (
+                            <button
+                              key={c.key}
+                              type="button"
+                              onClick={() => setCategory(c.key)}
+                              className={cx(
+                                'p-4 rounded-2xl border-2 text-left transition-all duration-200 hover:-translate-y-0.5',
+                                active ? 'border-brand bg-brand-50 shadow-md' : 'border-line bg-white hover:border-brand-400'
+                              )}
+                            >
+                              <Icon className={cx('w-6 h-6 mb-2', active ? 'text-brand' : 'text-muted')} />
+                              <p className={cx('text-[13px] font-bold leading-tight', active && 'text-brand')}>
+                                {c.label[lang === 'mr' ? 1 : lang === 'hi' ? 2 : 0]}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -650,7 +779,12 @@ export default function NewGrievanceView() {
                   <div className="space-y-4">
                     <h2 className="font-display text-xl">{t('stepDetails')}</h2>
                     <Field label={t('titleLabel')} required hint="min 6 characters">
-                      <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Overflowing drain near bus stand" maxLength={110} />
+                      <Input
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="Overflowing drain near bus stand"
+                        maxLength={110}
+                      />
                     </Field>
                     <Field label={t('descLabel')} required hint="min 10 characters">
                       <Textarea
@@ -660,13 +794,55 @@ export default function NewGrievanceView() {
                         maxLength={900}
                       />
                     </Field>
-                    <Field label={t('priority')}>
-                      <Select value={priority} onChange={(e) => setPriority(e.target.value)}>
-                        <option value="low">Low / कमी / कम</option>
-                        <option value="medium">Medium / मध्यम</option>
-                        <option value="high">High / जास्त / उच्च</option>
-                        <option value="critical">Critical / अतितात्काळ</option>
-                      </Select>
+                    <Field label={t('priority')} hint="Auto-suggested — you can change it">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select value={priority} onChange={(e) => setPriority(e.target.value)} className="flex-1 min-w-[180px]">
+                          <option value="low">Low / कमी / कम</option>
+                          <option value="medium">Medium / मध्यम</option>
+                          <option value="high">High / जास्त / उच्च</option>
+                          <option value="critical">Critical / अतितात्काळ</option>
+                        </Select>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          loading={analyzingSeverity}
+                          disabled={title.trim().length < 4 && description.trim().length < 8}
+                          onClick={() => void runSeverityAnalysis(true)}
+                        >
+                          Analyse Severity (AI)
+                        </Button>
+                      </div>
+                      {severityAnalysis && (
+                        <div
+                          className={cx(
+                            'mt-2.5 rounded-xl border px-3.5 py-2.5 text-[11.5px] space-y-1',
+                            severityAnalysis.severity === 'CRITICAL'
+                              ? 'bg-red-50 border-red-300 text-red-900'
+                              : severityAnalysis.severity === 'HIGH'
+                                ? 'bg-orange-50 border-orange-300 text-orange-900'
+                                : severityAnalysis.severity === 'MEDIUM'
+                                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          )}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <SeverityPill severity={severityAnalysis.severity} />
+                            <span className="px-2 py-0.5 rounded-full bg-white/90 border border-current/20 font-bold text-[10.5px]">
+                              SLA: {severityAnalysis.slaHours || (severityAnalysis.severity === 'CRITICAL' ? 4 : severityAnalysis.severity === 'HIGH' ? 12 : severityAnalysis.severity === 'MEDIUM' ? 24 : 48)} hrs
+                            </span>
+                            <span className="font-semibold">
+                              {Math.round(severityAnalysis.confidence * 100)}% confidence
+                            </span>
+                            {severityAnalysis.evidenceRequired && (
+                              <span className="font-bold text-red-700">· Photo mandatory</span>
+                            )}
+                            {severityAnalysis.severity === 'HIGH' && (
+                              <span className="font-bold text-orange-800">· Photo recommended</span>
+                            )}
+                          </div>
+                          <p className="leading-snug">{severityAnalysis.reason}</p>
+                        </div>
+                      )}
                     </Field>
 
                     {activeRequiredFields.length > 0 && (
@@ -765,10 +941,23 @@ export default function NewGrievanceView() {
                     <Field label={t('landmarkLabel')} hint={t('optional')}>
                       <Input value={landmark} onChange={(e) => setLandmark(e.target.value)} placeholder="Opposite Zilla Parishad school" />
                     </Field>
+
+                    <CitizenMapPicker
+                      latitude={latitude}
+                      longitude={longitude}
+                      onChange={(nextLat, nextLng, resolvedAddress) => {
+                        setLatitude(nextLat);
+                        setLongitude(nextLng);
+                        if (resolvedAddress && !address.trim()) {
+                          setAddress(resolvedAddress);
+                        }
+                      }}
+                    />
+
                     <div className="flex items-start gap-2.5 rounded-xl bg-brand-50 border border-[#C6E0D9] p-3.5">
                       <MapPin className="w-4 h-4 text-brand shrink-0 mt-0.5" />
                       <p className="text-[12.5px] text-brand leading-relaxed">
-                        Accurate ward, taluka, and landmark details let the grievance desk route your case to the right field engineer under Policy {activePolicyVersion}.
+                        Accurate ward, taluka, and map pin details help route your complaint to the right field officer under Policy {activePolicyVersion}.
                       </p>
                     </div>
                   </div>
@@ -776,57 +965,97 @@ export default function NewGrievanceView() {
 
                 {step === 3 && (
                   <div className="space-y-4">
-                    <h2 className="font-display text-xl">{t('stepEvidence')}</h2>
-                    {activeMasterCategory?.evidence_mode === 'before_after' && (
-                      <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-                        <strong>Evidence Policy ({activePolicyVersion}):</strong> Before/after repair verification is required for this category. Attach a clear current photo now (missing metadata never accuses you of fraud).
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-xl">{t('stepEvidence')}</h2>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        loading={analyzingSeverity}
+                        onClick={() => void runSeverityAnalysis(true)}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Re-run AI Severity
+                      </Button>
+                    </div>
+
+                    {severityAnalysis && (
+                      <div
+                        className={cx(
+                          'rounded-xl border px-3.5 py-2.5 text-xs space-y-1',
+                          severityAnalysis.severity === 'CRITICAL'
+                            ? 'bg-red-50 border-red-300 text-red-900'
+                            : severityAnalysis.severity === 'HIGH'
+                              ? 'bg-orange-50 border-orange-300 text-orange-900'
+                              : severityAnalysis.severity === 'MEDIUM'
+                                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <SeverityPill severity={severityAnalysis.severity} />
+                          <span className="px-2 py-0.5 rounded-full bg-white/90 border border-current/20 font-bold text-[10.5px]">
+                            SLA: {severityAnalysis.slaHours || (severityAnalysis.severity === 'CRITICAL' ? 4 : severityAnalysis.severity === 'HIGH' ? 12 : severityAnalysis.severity === 'MEDIUM' ? 24 : 48)} hrs
+                          </span>
+                          <span className="font-bold">
+                            Severity Assessment ({Math.round(severityAnalysis.confidence * 100)}%)
+                          </span>
+                        </div>
+                        <p>{severityAnalysis.reason}</p>
+                        <p className="text-[11px] font-semibold">
+                          {severityAnalysis.severity === 'CRITICAL'
+                            ? 'Photo is MANDATORY for CRITICAL safety complaints.'
+                            : severityAnalysis.severity === 'HIGH'
+                              ? 'Photo is strongly recommended for HIGH priority complaints.'
+                              : 'Photo optional — attaching a clear photo increases confidence and helps officers act faster.'}
+                        </p>
                       </div>
                     )}
-                    <Field label={t('photoLabel')} hint={t('optional')}>
-                      {photo ? (
-                        <div className="relative inline-block">
-                          <img src={photo} alt="evidence" className="h-44 rounded-xl border border-line object-cover" />
-                          <button
-                            onClick={() => setPhoto('')}
-                            className="absolute top-2 right-2 w-8 h-8 rounded-lg bg-white/90 grid place-items-center text-danger hover:bg-white"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      ) : (
-                        <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-line rounded-2xl py-10 cursor-pointer hover:border-brand-400 hover:bg-brand-50/40 transition">
-                          {uploading ? (
-                            <>
-                              <Camera className="w-7 h-7 text-brand animate-pulse" />
-                              <span className="text-[13px] font-semibold text-brand">{t('uploading')}</span>
-                            </>
-                          ) : (
-                            <>
-                              <ImagePlus className="w-7 h-7 text-muted" />
-                              <span className="text-[13px] font-semibold text-muted">{t('uploadPhoto')}</span>
-                              <span className="text-[11px] text-muted/70">JPG / PNG up to 5 MB</span>
-                            </>
-                          )}
+
+                    {photoPickerBox}
+
+                    {criticalEvidenceMissing && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2 text-xs text-amber-950">
+                        <label className="flex items-start gap-2 cursor-pointer">
                           <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) handleUpload(f);
-                            }}
+                            type="checkbox"
+                            checked={manualBypass}
+                            onChange={(e) => setManualBypass(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 accent-amber-700"
                           />
+                          <span>
+                            <strong className="block">Emergency / Cannot Upload Photo — Request Manual Verification</strong>
+                            <span className="text-[11px] text-amber-900">
+                              Ticket routes directly to an authorised officer for urgent manual review.
+                            </span>
+                          </span>
                         </label>
-                      )}
-                    </Field>
+                        {manualBypass && (
+                          <input
+                            value={manualBypassReason}
+                            onChange={(e) => setManualBypassReason(e.target.value)}
+                            placeholder="Briefly explain why photo could not be attached"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs text-slate-900"
+                            maxLength={250}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {err && <ErrorNote message={err} />}
+
                     <label className="flex items-start gap-3 rounded-xl border border-line p-3.5 cursor-pointer hover:border-brand-400 transition">
-                      <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} className="mt-1 w-4 h-4 accent-[#0D5C56]" />
+                      <input
+                        type="checkbox"
+                        checked={isPublic}
+                        onChange={(e) => setIsPublic(e.target.checked)}
+                        className="mt-1 w-4 h-4 accent-[#0D5C56]"
+                      />
                       <span>
                         <span className="block text-[13px] font-bold flex items-center gap-1.5">
                           <Globe className="w-4 h-4 text-brand" /> {t('makePublic')}
                         </span>
                         <span className="block text-[12px] text-muted mt-0.5">
-                          Other residents can view this civic issue for public awareness. Official priority is based strictly on severity, urgency, and affected population.
+                          Other residents can view this civic issue on the transparency board.
                         </span>
                       </span>
                     </label>
@@ -846,8 +1075,18 @@ export default function NewGrievanceView() {
                         ['Taluka', taluka || 'Nanded'],
                         [t('addressLabel'), address],
                         [t('landmarkLabel'), landmark || '—'],
+                        ['Coordinates', latitude !== null && longitude !== null ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}` : '—'],
                         [t('department'), activeMasterCategory?.responsible_department || (dept ? dept[`name_${lang}` as 'name_en'] : '—')],
-                        [t('slaPromise'), activeMasterCategory ? `${activeMasterCategory.sla_days} days (${activePolicyVersion})` : `${dept?.sla_hours || 48} hours`],
+                        [
+                          t('slaPromise'),
+                          severityAnalysis?.severity === 'CRITICAL'
+                            ? '4 hours (CRITICAL)'
+                            : severityAnalysis?.severity === 'HIGH'
+                              ? '12 hours (HIGH)'
+                              : activeMasterCategory
+                                ? `${activeMasterCategory.sla_days} days (${activePolicyVersion})`
+                                : `${dept?.sla_hours || 48} hours`,
+                        ],
                       ].map(([k, v]) => (
                         <div key={k as string} className="flex gap-4 px-4 py-2.5">
                           <span className="text-[12px] font-bold text-muted w-32 shrink-0 uppercase tracking-wide">{k}</span>
@@ -865,7 +1104,13 @@ export default function NewGrievanceView() {
                         </div>
                       ))}
                     </div>
-                    {photo && <img src={photo} alt="evidence" className="h-32 rounded-xl border border-line object-cover" />}
+                    {photos.length > 0 && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {photos.map((p) => (
+                          <img key={p.id} src={p.previewUrl} alt={p.fileName} className="h-24 w-full rounded-xl border border-line object-cover" />
+                        ))}
+                      </div>
+                    )}
                     {err && <ErrorNote message={err} />}
                   </div>
                 )}
@@ -881,7 +1126,7 @@ export default function NewGrievanceView() {
                   {t('next')} <ArrowRight className="w-4 h-4" />
                 </Button>
               ) : (
-                <Button variant="accent" size="lg" loading={busy} onClick={submit}>
+                <Button variant="accent" size="lg" loading={busy} onClick={() => void submit()}>
                   <CheckCircle2 className="w-4 h-4" /> {t('submitGrievance')}
                 </Button>
               )}
