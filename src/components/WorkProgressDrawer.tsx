@@ -56,6 +56,9 @@ interface WorkProgressPayload {
     title: string;
     category: string;
     status: string;
+    priority?: string;
+    urgency?: string;
+    site_inspection_required?: boolean;
     department: { id: string; code: string; name: string } | null;
     ward: { id: string; zone_code: string; name: string } | null;
     location: string;
@@ -209,6 +212,8 @@ export default function WorkProgressDrawer({
   const [amount, setAmount] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState('');
+  const [feedbackNotice, setFeedbackNotice] = useState('');
+  const [sendingFeedbackEmail, setSendingFeedbackEmail] = useState(false);
 
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -280,12 +285,44 @@ export default function WorkProgressDrawer({
       setRemark('');
       setReason('');
       setAmount('');
+      if (json.feedbackEmailTriggered) {
+        setFeedbackNotice('Feedback request email sent to the citizen with rating link.');
+      }
       await fetchProgress();
       onUpdated?.();
     } catch (e: any) {
       setSaveErr(e?.message || 'Failed to update stage');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSendFeedbackEmail = async () => {
+    if (!complaintId) return;
+    setSendingFeedbackEmail(true);
+    setSaveErr('');
+    setFeedbackNotice('');
+    try {
+      const res = await fetch(`/api/complaints/${encodeURIComponent(complaintId)}/work-progress`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'SEND_FEEDBACK_EMAIL' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Could not send feedback email.');
+      }
+      if (json.status === 'SKIPPED_NO_RECIPIENT') {
+        setFeedbackNotice('Citizen uses a demo email (@jansahayak.gov.in) — real emails send to registered Gmail/real addresses.');
+      } else if (json.deduplicated) {
+        setFeedbackNotice('Feedback request email was already sent for this cycle.');
+      } else {
+        setFeedbackNotice('Feedback request email sent to the citizen with rating link.');
+      }
+    } catch (e: any) {
+      setSaveErr(e?.message || 'Failed to send feedback email.');
+    } finally {
+      setSendingFeedbackEmail(false);
     }
   };
 
@@ -318,6 +355,18 @@ export default function WorkProgressDrawer({
               {data && (
                 <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
                   {data.summary.completed_count} of {data.summary.total_applicable} completed
+                </span>
+              )}
+              {data?.complaint.priority && (
+                <span
+                  className={`text-[10.5px] font-bold px-2 py-0.5 rounded border uppercase ${
+                    data.complaint.site_inspection_required
+                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {data.complaint.priority}
+                  {data.complaint.site_inspection_required === false ? ' · Inspection skipped' : ''}
                 </span>
               )}
             </div>
@@ -358,7 +407,7 @@ export default function WorkProgressDrawer({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {loading && (
             <div className="py-12 text-center text-sm text-slate-500">
-              Loading 8-stage work progress...
+              Loading work progress...
             </div>
           )}
 
@@ -386,6 +435,19 @@ export default function WorkProgressDrawer({
                 </div>
               )}
 
+              {feedbackNotice && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 flex items-center justify-between gap-2">
+                  <span>{feedbackNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setFeedbackNotice('')}
+                    className="font-bold underline cursor-pointer shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
               {data.cycles.length > 1 && (
                 <div className="flex items-center gap-2 flex-wrap bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs">
                   <span className="font-bold text-slate-700">Work Cycle:</span>
@@ -407,7 +469,8 @@ export default function WorkProgressDrawer({
               )}
 
               <div className="relative space-y-3">
-                {stagesToShow.map((stage) => {
+                {stagesToShow.map((stage, stageIdx) => {
+                  const displayNumber = stageIdx + 1;
                   const stage2Completed = stagesToShow.some(
                     (s) => s.stage_number === 2 && s.status === 'COMPLETED'
                   );
@@ -446,7 +509,7 @@ export default function WorkProgressDrawer({
                           </span>
                           <div>
                             <p className="text-xs font-bold text-slate-900">
-                              {stage.stage_number}. {stage.name}
+                              {displayNumber}. {stage.name}
                             </p>
                             <p className="text-[11px] text-slate-500">
                               {stage.completed_at
@@ -502,6 +565,23 @@ export default function WorkProgressDrawer({
                             {data.complaint.feedback.comment}
                           </p>
                         )}
+                        {stage.stage_number === 8 &&
+                          stage.status !== 'COMPLETED' &&
+                          canUpdate &&
+                          isViewingActiveCycle &&
+                          !data.complaint.is_cancelled &&
+                          stagesToShow.some((s) => s.stage_number === 7 && s.status === 'COMPLETED') && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                disabled={sendingFeedbackEmail}
+                                onClick={() => void handleSendFeedbackEmail()}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {sendingFeedbackEmail ? 'Sending email...' : 'Send Feedback Email to Citizen'}
+                              </button>
+                            </div>
+                          )}
 
                         {stage.stage_number === 2 &&
                           !hasAssignedOfficer &&

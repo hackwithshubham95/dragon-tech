@@ -4,7 +4,9 @@
 
 import { prisma } from '@/lib/prisma';
 import { checkResolutionEvidenceRequirement } from './evidence-policy';
+import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { ServerSessionUser, isReadOnlyStaffRole } from '@/lib/server-auth';
+import { EmailService } from './email-service';
 
 export const WORK_PROGRESS_STAGES = [
   { number: 1, key: 'REGISTRATION', label: 'Registration' },
@@ -16,6 +18,18 @@ export const WORK_PROGRESS_STAGES = [
   { number: 7, key: 'WORK_COMPLETED', label: 'Work Completed' },
   { number: 8, key: 'CLOSED_WITH_FEEDBACK', label: 'Closed with Feedback' },
 ] as const;
+
+/**
+ * Dynamic Site Inspection rule:
+ * - HIGH / CRITICAL priority (or EMERGENCY urgency) => Stage 3 (Site Inspection) REQUIRED (8 stages)
+ * - LOW / MEDIUM priority => Stage 3 (Site Inspection) SKIPPED from working process (7 stages)
+ * Stage 3 DB row is preserved so changing priority automatically hides/restores it.
+ */
+export function isSiteInspectionRequired(priority?: string | null, urgency?: string | null): boolean {
+  const p = String(priority || '').trim().toUpperCase();
+  const u = String(urgency || '').trim().toUpperCase();
+  return p === 'HIGH' || p === 'CRITICAL' || u === 'HIGH' || u === 'EMERGENCY' || u === 'CRITICAL';
+}
 
 export type StageStatus =
   | 'PENDING'
@@ -202,9 +216,131 @@ export class WorkProgressService {
       };
     }
 
-    await prisma.$transaction(async (tx) => {
+    let effectiveComplaintStatus = complaint.status;
+
+    const autoAssignedOfficer = await prisma.$transaction(async (tx): Promise<{ id: string; userId: string; name: string } | null> => {
+      let assignedResult: { id: string; userId: string; name: string } | null = null;
       const cycle = await this.ensureActiveCycle(tx, complaint.id);
-      if (complaint.assigned_officer_id) {
+      let resolvedOfficerId = complaint.assigned_officer_id;
+      let resolvedOfficerName = complaint.assigned_officer?.user?.name || null;
+
+      // Auto-assign Stage 2 automatically without asking when no officer is assigned yet.
+      // Sensitive / identity-protected cases keep HUMAN_REVIEW_REQUIRED closure guard & prefer Supervisor/Senior.
+      if (
+        !resolvedOfficerId &&
+        complaint.status !== 'CLOSED' &&
+        complaint.status !== 'CANCELLED_WITH_REASON'
+      ) {
+        const deptOfficers = await tx.officer.findMany({
+          where: { department_id: complaint.department_id, is_available: true },
+          include: {
+            user: { select: { id: true, name: true, role: true } },
+            _count: {
+              select: {
+                complaints: { where: { status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON'] } } },
+              },
+            },
+          },
+          orderBy: { created_at: 'asc' },
+        });
+        const poolBase =
+          deptOfficers.length > 0
+            ? deptOfficers
+            : await tx.officer.findMany({
+                where: { is_available: true },
+                include: {
+                  user: { select: { id: true, name: true, role: true } },
+                  _count: {
+                    select: {
+                      complaints: { where: { status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON'] } } },
+                    },
+                  },
+                },
+                orderBy: { created_at: 'asc' },
+              });
+
+        if (poolBase.length > 0) {
+          const isSens = Boolean(complaint.sensitive_flag || complaint.identity_protection_flag);
+          const preferred = isSens
+            ? poolBase.filter((o) =>
+                ['DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER'].includes(o.user.role)
+              )
+            : poolBase.filter((o) =>
+                ['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(o.user.role)
+              );
+          const pool = preferred.length > 0 ? preferred : poolBase;
+          pool.sort((a, b) => a._count.complaints - b._count.complaints);
+          const chosen = pool[0];
+
+          const nextStatus =
+            ['REGISTERED', 'TRIAGED'].includes(complaint.status) && !isSens
+              ? 'ASSIGNED'
+              : complaint.status;
+
+          const claimed = await tx.complaint.updateMany({
+            where: { id: complaint.id, assigned_officer_id: null },
+            data: {
+              assigned_officer_id: chosen.id,
+              needs_officer: false,
+              status: nextStatus,
+              updated_at: new Date(),
+            },
+          });
+
+          if (claimed.count > 0) {
+            resolvedOfficerId = chosen.id;
+            resolvedOfficerName = chosen.user.name;
+            effectiveComplaintStatus = nextStatus;
+            assignedResult = {
+              id: chosen.id,
+              userId: chosen.user.id,
+              name: chosen.user.name,
+            };
+
+            const assigner = await tx.user.findFirst({
+              where: { role: { in: ['ADMIN', 'DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER'] } },
+              select: { id: true },
+            });
+            await tx.complaintAssignment.create({
+              data: {
+                complaint_id: complaint.id,
+                assigned_to_user_id: chosen.user.id,
+                assigned_by_user_id: assigner?.id || chosen.user.id,
+                role: chosen.designation,
+                notes: isSens
+                  ? `Automatic Stage 2 assignment (${chosen.user.name}); Human Review closure guard preserved.`
+                  : `Automatic Stage 2 assignment (${chosen.user.name}) via Administration Portal.`,
+              },
+            });
+            await tx.complaintEvent.create({
+              data: {
+                complaint_id: complaint.id,
+                event_type: 'ASSIGNED',
+                actor_role: 'SYSTEM',
+                description: `Auto-assigned to ${chosen.user.name} at Stage 2 (${complaint.department?.code || 'DEPT'}).`,
+              },
+            });
+            await tx.auditLog.create({
+              data: {
+                user_id: assigner?.id || null,
+                actor_type: 'SYSTEM',
+                action: 'AUTO_ASSIGN_STAGE2',
+                entity_type: 'Complaint',
+                entity_id: complaint.id,
+                complaint_id: complaint.id,
+                old_values: JSON.stringify({ assigned_officer_id: null, status: complaint.status }),
+                new_values: JSON.stringify({
+                  assigned_officer_id: chosen.id,
+                  assigned_officer_name: chosen.user.name,
+                  status: nextStatus,
+                }),
+              },
+            });
+          }
+        }
+      }
+
+      if (resolvedOfficerId) {
         const stage2 = await tx.complaintStageState.findUnique({
           where: {
             complaint_id_cycle_number_stage_number: {
@@ -222,13 +358,16 @@ export class WorkProgressService {
             toStatus: 'COMPLETED',
             actorName: 'JanSahayak AI',
             actorRole: 'SYSTEM',
-            responsibleOfficerId: complaint.assigned_officer_id,
-            responsibleName: complaint.assigned_officer?.user?.name || null,
-            remark: 'Synced from existing officer assignment',
-            reason: 'Assignment Reconciliation',
+            responsibleOfficerId: resolvedOfficerId,
+            responsibleName: resolvedOfficerName,
+            remark: assignedResult
+              ? `Auto-assigned to ${resolvedOfficerName} via Administration Portal`
+              : 'Synced from existing officer assignment',
+            reason: assignedResult ? 'Automatic Stage 2 Assignment' : 'Assignment Reconciliation',
           });
         }
       }
+      return assignedResult;
     });
 
     const [cycles, allStages, allHistory] = await Promise.all([
@@ -249,13 +388,19 @@ export class WorkProgressService {
       }),
     ]);
 
+    const siteInspectionRequired = isSiteInspectionRequired(complaint.priority, complaint.urgency);
+    const filterStagesForPriority = <T extends { stage_number: number }>(rows: T[]) =>
+      siteInspectionRequired ? rows : rows.filter((s) => s.stage_number !== 3);
+
     const activeCycle = cycles.find((c) => c.is_active) || cycles[0];
     const activeCycleNum = activeCycle?.cycle_number || 1;
-    const activeStages = allStages.filter((s) => s.cycle_number === activeCycleNum);
+    const activeStages = filterStagesForPriority(
+      allStages.filter((s) => s.cycle_number === activeCycleNum)
+    );
 
     const applicableStages = activeStages.filter((s) => s.status !== 'NOT_REQUIRED');
     const completedCount = applicableStages.filter((s) => s.status === 'COMPLETED').length;
-    const totalApplicable = applicableStages.length || 8;
+    const totalApplicable = applicableStages.length || (siteInspectionRequired ? 8 : 7);
     const currentStageRow =
       activeStages.find((s) => s.status !== 'COMPLETED' && s.status !== 'NOT_REQUIRED') ||
       activeStages[activeStages.length - 1];
@@ -308,7 +453,8 @@ export class WorkProgressService {
     const stage2Completed = stage2Row?.status === 'COMPLETED';
     const effectiveAssignedOfficerName = isCitizen
       ? null
-      : complaint.assigned_officer?.user?.name ||
+      : autoAssignedOfficer?.name ||
+        complaint.assigned_officer?.user?.name ||
         (stage2Completed
           ? stage2Row?.responsible_name ||
             complaint.department?.officer_name ||
@@ -326,7 +472,7 @@ export class WorkProgressService {
       blocking_reason: string;
     } | null = null;
 
-    if (!isCitizen && !complaint.assigned_officer_id && !stage2Completed && !isCancelled) {
+    if (!isCitizen && !complaint.assigned_officer_id && !autoAssignedOfficer && !stage2Completed && !isCancelled) {
       let blockingReason =
         'No officer has been assigned yet. Assign an officer from the Case File or Master Grid (⋯ → Reassign officer).';
       if (complaint.status === 'HUMAN_REVIEW_REQUIRED') {
@@ -365,7 +511,10 @@ export class WorkProgressService {
           token: complaint.complaint_id,
           title: complaint.description?.slice(0, 100) || complaint.category,
           category: complaint.category,
-          status: complaint.status,
+          status: effectiveComplaintStatus,
+          priority: complaint.priority,
+          urgency: complaint.urgency,
+          site_inspection_required: siteInspectionRequired,
           department: complaint.department
             ? {
                 id: complaint.department.id,
@@ -378,7 +527,7 @@ export class WorkProgressService {
           assigned_officer_name: effectiveAssignedOfficerName,
           assigned_officer_user_id: isCitizen
             ? null
-            : complaint.assigned_officer?.user?.id || null,
+            : autoAssignedOfficer?.userId || complaint.assigned_officer?.user?.id || null,
           assignment_diagnostic: assignmentDiagnostic,
           reopen_count: complaint.reopen_count,
           sla_deadline: complaint.sla_deadline.toISOString(),
@@ -410,9 +559,9 @@ export class WorkProgressService {
           started_at: c.started_at.toISOString(),
           closed_at: c.closed_at ? c.closed_at.toISOString() : null,
           reopen_reason: c.reopen_reason,
-          stages: allStages
-            .filter((s) => s.cycle_number === c.cycle_number)
-            .map(formatStage),
+          stages: filterStagesForPriority(
+            allStages.filter((s) => s.cycle_number === c.cycle_number)
+          ).map(formatStage),
         })),
       },
     };
@@ -450,6 +599,14 @@ export class WorkProgressService {
     }
 
     const { stageNumber, newStatus, actor } = params;
+    const siteInspectionRequired = isSiteInspectionRequired(complaint.priority, complaint.urgency);
+    if (stageNumber === 3 && !siteInspectionRequired) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Site Inspection is not part of the workflow for LOW or MEDIUM priority complaints.',
+      };
+    }
     if (stageNumber < 3 || stageNumber > 8) {
       return {
         ok: false as const,
@@ -523,10 +680,12 @@ export class WorkProgressService {
           orderBy: { stage_number: 'asc' },
         });
 
-        // Prerequisite check: all prior stages 1..(stageNumber-1) must be COMPLETED or NOT_REQUIRED
+        // Prerequisite check: all prior applicable stages 1..(stageNumber-1) must be COMPLETED or NOT_REQUIRED
+        // (Skips Stage 3 Site Inspection when priority is LOW/MEDIUM.)
         const blockingPrior = stages.find(
           (s) =>
             s.stage_number < stageNumber &&
+            (siteInspectionRequired || s.stage_number !== 3) &&
             s.status !== 'COMPLETED' &&
             s.status !== 'NOT_REQUIRED'
         );
@@ -649,10 +808,53 @@ export class WorkProgressService {
           },
         });
 
-        return updatedStage;
+        return { updatedStage, cycleNumber: cycle.cycle_number };
       });
 
-      return { ok: true as const, stage: result };
+      // Automatically notify citizen for feedback when workflow enters its final stage
+      // (Stage 7 Work Completed -> COMPLETED moves to Stage 8 Feedback awaited, or Stage 8 -> IN_PROGRESS)
+      let feedbackEmailTriggered = false;
+      const enteredFinalFeedbackStage =
+        (stageNumber === 7 && newStatus === 'COMPLETED') ||
+        (stageNumber === 8 && newStatus === 'IN_PROGRESS');
+
+      if (enteredFinalFeedbackStage) {
+        feedbackEmailTriggered = true;
+        const dispatchFeedback = async () => {
+          await prisma.notification
+            .create({
+              data: {
+                user_id: complaint.citizen_id,
+                complaint_id: complaint.id,
+                channel: 'IN_APP',
+                title: `Feedback Requested for #${complaint.complaint_id}`,
+                message: 'Work on your grievance is complete. Please open your complaint to rate the resolution (1–5 ★) or reopen if needed.',
+                is_read: false,
+              },
+            })
+            .catch(() => {});
+          await EmailService.notifyCitizenFeedbackRequest(complaint.id, result.cycleNumber).catch(() => {});
+        };
+        if (shouldDeferSideEffects()) {
+          runInBackground('stage8-feedback-email', dispatchFeedback);
+        } else {
+          await dispatchFeedback();
+        }
+      } else if (stageNumber === 8 && newStatus === 'COMPLETED') {
+        const dispatchClosed = () =>
+          EmailService.notifyCitizenStatusChange({
+            complaintId: complaint.id,
+            fromStatus: complaint.status,
+            toStatus: 'CLOSED',
+          }).catch(() => {});
+        if (shouldDeferSideEffects()) {
+          runInBackground('stage8-closed-email', dispatchClosed);
+        } else {
+          await dispatchClosed();
+        }
+      }
+
+      return { ok: true as const, stage: result.updatedStage, feedbackEmailTriggered };
     } catch (err: any) {
       if (err && typeof err.status === 'number') {
         return { ok: false as const, status: err.status, error: err.message };

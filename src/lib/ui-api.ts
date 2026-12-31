@@ -202,6 +202,30 @@ export interface Feedback {
   created_at: string;
 }
 
+export interface WorkUpdateRecord {
+  id: string;
+  complaint_db_id: string;
+  complaint_token: string;
+  complaint_title: string;
+  original_created_at: string;
+  old_due_at: string | null;
+  new_due_at: string | null;
+  date_changed: boolean;
+  old_department_id: string | null;
+  old_department_code: string | null;
+  old_department_name: string | null;
+  new_department_id: string | null;
+  new_department_code: string | null;
+  new_department_name: string | null;
+  department_changed: boolean;
+  officer_review_report: string;
+  clearance_status: 'IN_REVIEW' | 'CLEARED' | 'PENDING_INFO' | string;
+  actor_name: string;
+  actor_role: string;
+  policy_version?: string | null;
+  created_at: string;
+}
+
 export interface Profile {
   id: string;
   user_id: string;

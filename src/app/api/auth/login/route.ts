@@ -15,7 +15,7 @@ import { EmailService } from '@/lib/services/email-service';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { email, role, phone, identifier, password, signup, full_name, language, staffPosition } = body;
+    const { email, role, phone, identifier, password, signup, full_name, language, staffPosition, portal } = body;
 
     const demoEnabled = isDemoMode();
     const queryTarget = (identifier || email || phone || '').toString().trim();
@@ -189,9 +189,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const resolvedRole = staffPosition
-      ? resolveEffectiveStaffRole(user.role as UserRole, staffPosition)
-      : ({ ok: true as const, role: user.role as UserRole, scopedFromAdmin: false });
+    if (portal === 'admin' && user.role === 'CITIZEN') {
+      return NextResponse.json(
+        { error: 'This email belongs to a Citizen account. Please use the Citizen Portal.' },
+        { status: 403 }
+      );
+    }
+
+    const resolvedRole =
+      portal === 'citizen'
+        ? ({ ok: true as const, role: 'CITIZEN' as UserRole, scopedFromAdmin: false })
+        : staffPosition
+        ? resolveEffectiveStaffRole(user.role as UserRole, staffPosition)
+        : ({ ok: true as const, role: user.role as UserRole, scopedFromAdmin: false });
     if (!resolvedRole.ok) {
       return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
     }
@@ -202,8 +212,8 @@ export async function POST(req: NextRequest) {
       email: user.email,
       role: resolvedRole.role,
       phone: user.phone || null,
-      department_id: user.department_id || null,
-      officer_id: user.officer?.id || null,
+      department_id: resolvedRole.role === 'CITIZEN' ? null : user.department_id || null,
+      officer_id: resolvedRole.role === 'CITIZEN' ? null : user.officer?.id || null,
     };
 
     const redirectUrl = getDefaultDashboardPath(resolvedRole.role);

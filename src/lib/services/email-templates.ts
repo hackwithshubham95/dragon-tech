@@ -14,7 +14,10 @@ export type EmailNotificationType =
   | 'ASSIGN_OFFICER'
   | 'OFFICER_VERIFY'
   | 'OFFICER_BACKLOG_SUMMARY'
-  | 'LOGIN_OTP';
+  | 'LOGIN_OTP'
+  | 'FEEDBACK_REQUEST_CITIZEN'
+  | 'WORK_UPDATE_REPORT_CITIZEN'
+  | 'WORK_UPDATE_REPORT_ADMIN';
 
 export function stripHeaderNewlines(raw?: string | null): string {
   return String(raw ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -952,6 +955,201 @@ export function renderLoginOtpEmail(input: {
       language: input.language,
       footerNote:
         'Sent for email OTP authentication on JanSahayak AI. This code is never stored in plain text.',
+    }),
+  };
+}
+
+export function renderCitizenFeedbackRequestEmail(input: {
+  recipientName?: string | null;
+  complaintToken: string;
+  category: string;
+  departmentName?: string | null;
+  feedbackUrl: string;
+  sensitive?: boolean;
+  simulated?: boolean;
+  language?: string | null;
+}): { subject: string; html: string } {
+  const lang = input.language === 'mr' || input.language === 'hi' ? input.language : 'en';
+  const safeName = input.sensitive ? 'Citizen' : escapeHtml(input.recipientName || 'Citizen');
+  const safeToken = escapeHtml(input.complaintToken);
+  const safeCategory = input.sensitive ? 'Confidential Grievance' : escapeHtml(input.category);
+  const safeDept = input.departmentName ? escapeHtml(input.departmentName) : 'Municipal Department';
+
+  const heading =
+    lang === 'mr'
+      ? 'काम पूर्ण झाले — तुमचा अभिप्राय द्या'
+      : lang === 'hi'
+        ? 'कार्य पूर्ण हुआ — अपना फ़ीडबैक दें'
+        : 'Work Completed — Share Your Feedback';
+
+  const intro =
+    lang === 'mr'
+      ? `नमस्कार <strong>${safeName}</strong>, तुमची तक्रार <strong>#${safeToken}</strong> चे काम पूर्ण झाले आहे. कृपया खालील बटनावर क्लिक करून तुमचे समाधान रेट करा (1–5 ★) किंवा काम अपूर्ण असल्यास पुन्हा उघडण्याची विनंती करा.`
+      : lang === 'hi'
+        ? `नमस्ते <strong>${safeName}</strong>, आपकी शिकायत <strong>#${safeToken}</strong> का कार्य पूर्ण हो गया है। कृपया नीचे दिए गए बटन पर क्लिक करके अपनी रेटिंग (1–5 ★) दें या यदि समस्या बनी हुई है तो शिकायत पुनः खोलने का अनुरोध करें।`
+        : `Hello <strong>${safeName}</strong>, work on your grievance <strong>#${safeToken}</strong> has reached the final feedback stage. Please click below to rate the resolution (1–5 ★) or reopen the case if the issue is still not fixed.`;
+
+  const ctaLabel =
+    lang === 'mr'
+      ? 'अभिप्राय व रेटिंग द्या (1–5 ★)'
+      : lang === 'hi'
+        ? 'फ़ीडबैक व रेटिंग दें (1–5 ★)'
+        : 'Give Feedback & Rate (1–5 ★)';
+
+  const subject =
+    lang === 'mr'
+      ? `[JanSahayak AI] अभिप्राय आवश्यक: तक्रार #${input.complaintToken}`
+      : lang === 'hi'
+        ? `[JanSahayak AI] फ़ीडबैक आवश्यक: शिकायत #${input.complaintToken}`
+        : `[JanSahayak AI] Please Share Your Feedback for #${input.complaintToken}`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px 0;">${intro}</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#6B7280;width:38%;"><strong>Grievance ID</strong></td><td style="font-family:monospace;font-weight:700;color:#1D4E89;">${safeToken}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Department</strong></td><td>${safeDept}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Category</strong></td><td>${safeCategory}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Current Stage</strong></td><td><strong style="color:#0D5C56;">Awaiting Citizen Feedback</strong></td></tr>
+    </table>
+    <p style="margin:14px 0 0 0;font-size:12px;color:#6B7280;">
+      Note: Your silence is never treated as approval. Please confirm or dispute the work directly from the link below.
+    </p>
+  `;
+
+  return {
+    subject: stripHeaderNewlines(subject),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(`Action requested: rate or confirm resolution for #${input.complaintToken}`),
+      heading,
+      badgeText: 'FEEDBACK REQUESTED',
+      badgeColor: '#D97706',
+      bodyHtml,
+      ctaUrl: input.feedbackUrl,
+      ctaLabel,
+      simulated: input.simulated,
+      language: lang,
+      footerNote:
+        'Sent automatically when your grievance enters the final feedback stage on JanSahayak AI.',
+    }),
+  };
+}
+
+export function renderWorkUpdateReportEmail(input: {
+  audience: 'CITIZEN' | 'ADMIN';
+  recipientName?: string | null;
+  complaintToken: string;
+  complaintTitle: string;
+  originalCreatedAt: string;
+  oldDueAt?: string | null;
+  newDueAt?: string | null;
+  dateChanged: boolean;
+  oldDepartmentName?: string | null;
+  newDepartmentName?: string | null;
+  departmentChanged: boolean;
+  clearanceStatus: string;
+  officerReviewReport: string;
+  actorName: string;
+  actorRole: string;
+  actionUrl: string;
+  sensitive?: boolean;
+  simulated?: boolean;
+  language?: string | null;
+}): { subject: string; html: string } {
+  const safeToken = escapeHtml(input.complaintToken);
+  const safeTitle =
+    input.sensitive && input.audience === 'ADMIN'
+      ? 'Confidential Sensitive Grievance'
+      : escapeHtml(input.complaintTitle || 'Municipal Grievance');
+  const safeName =
+    input.audience === 'ADMIN'
+      ? 'Administration Team'
+      : input.sensitive
+        ? 'Citizen'
+        : escapeHtml(input.recipientName || 'Citizen');
+
+  const fmt = (iso?: string | null) => {
+    if (!iso) return 'Not set';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Not set';
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+
+  const clearanceLabel =
+    input.clearanceStatus === 'CLEARED'
+      ? 'Cleared'
+      : input.clearanceStatus === 'PENDING_INFO'
+        ? 'More Info Needed'
+        : 'Under Officer Review';
+
+  const badgeColor =
+    input.clearanceStatus === 'CLEARED'
+      ? '#15803D'
+      : input.clearanceStatus === 'PENDING_INFO'
+        ? '#D97706'
+        : '#0369A1';
+
+  const safeReport =
+    input.sensitive && input.audience === 'ADMIN'
+      ? escapeHtml(SecurityGuard.redactPiiText(input.officerReviewReport))
+      : escapeHtml(input.officerReviewReport);
+
+  const dateValue = input.dateChanged
+    ? `<span style="color:#6B7280;text-decoration:line-through;">${escapeHtml(fmt(input.oldDueAt))}</span> &rarr; <strong style="color:#15803D;">${escapeHtml(fmt(input.newDueAt))}</strong>`
+    : `${escapeHtml(fmt(input.newDueAt || input.oldDueAt))} <span style="color:#6B7280;">(unchanged)</span>`;
+
+  const deptValue = input.departmentChanged
+    ? `<span style="color:#6B7280;text-decoration:line-through;">${escapeHtml(input.oldDepartmentName || 'Previous')}</span> &rarr; <strong style="color:#15803D;">${escapeHtml(input.newDepartmentName || 'Updated')}</strong>`
+    : `${escapeHtml(input.newDepartmentName || input.oldDepartmentName || '—')} <span style="color:#6B7280;">(unchanged)</span>`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;">Hello <strong>${safeName}</strong>,</p>
+    <p style="margin:0 0 14px 0;">
+      An official <strong>Extension 01 Work Update &amp; Clearance Report</strong> has been recorded for complaint <strong>#${safeToken}</strong>.
+    </p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;font-size:13px;margin-bottom:14px;">
+      <tr><td style="color:#166534;width:36%;"><strong>Complaint ID</strong></td><td style="font-family:monospace;font-weight:700;color:#14532D;">${safeToken}</td></tr>
+      <tr><td style="color:#166534;"><strong>Issue</strong></td><td>${safeTitle}</td></tr>
+      <tr><td style="color:#166534;"><strong>Original Date</strong></td><td>${escapeHtml(fmt(input.originalCreatedAt))} <span style="color:#6B7280;">(preserved)</span></td></tr>
+      <tr><td style="color:#166534;"><strong>Work Target Date</strong></td><td>${dateValue}</td></tr>
+      <tr><td style="color:#166534;"><strong>Department</strong></td><td>${deptValue}</td></tr>
+      <tr><td style="color:#166534;"><strong>Clearance Status</strong></td><td><strong style="color:${badgeColor};">${escapeHtml(clearanceLabel)}</strong></td></tr>
+    </table>
+    <div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:12px 14px;margin-bottom:12px;">
+      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#475569;margin-bottom:6px;">
+        Officer Review Report for Clearance
+      </div>
+      <div style="font-size:13px;color:#0F172A;line-height:1.5;white-space:pre-line;">${safeReport}</div>
+      <div style="font-size:11.5px;color:#64748B;margin-top:8px;">
+        Updated by: <strong>${escapeHtml(input.actorName)}</strong> (${escapeHtml(input.actorRole.replace(/_/g, ' '))})
+      </div>
+    </div>
+  `;
+
+  const subjectPrefix = input.audience === 'ADMIN' ? 'Admin Report' : 'Work Update Report';
+
+  return {
+    subject: stripHeaderNewlines(
+      `[JanSahayak AI] ${subjectPrefix} #${input.complaintToken} — ${clearanceLabel}`
+    ),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(
+        `Work update (${clearanceLabel}) recorded for #${input.complaintToken}`
+      ),
+      heading:
+        input.audience === 'ADMIN'
+          ? 'Officer Work Update & Clearance Report'
+          : 'Work Update on Your Complaint',
+      badgeText: `${clearanceLabel.toUpperCase()} · #${safeToken}`,
+      badgeColor,
+      bodyHtml,
+      ctaUrl: input.actionUrl,
+      ctaLabel: input.audience === 'ADMIN' ? 'Open Case File' : 'View Complaint Update',
+      simulated: input.simulated,
+      language: input.audience === 'CITIZEN' ? input.language : 'en',
+      footerNote:
+        input.audience === 'ADMIN'
+          ? 'Copy sent to Administration upon Extension 01 officer work update.'
+          : 'This same update report is also visible inside the Updates & Schemes box on your JanSahayak AI Home Page.',
     }),
   };
 }

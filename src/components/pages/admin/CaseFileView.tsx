@@ -8,6 +8,7 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ClipboardCheck,
   FileText,
   IndianRupee,
   Mail,
@@ -28,6 +29,7 @@ import {
   type GEvent,
   type Grievance,
   type Inspection,
+  type WorkUpdateRecord,
 } from '@/lib/ui-api';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
@@ -40,6 +42,8 @@ import { PriorityBadge, SlaBar, StageTrack, StatusBadge, TimelineList } from '@/
 import { fmtDate, fmtMoney } from '@/lib/ui-helpers';
 import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
+import WorkUpdateModal from '@/components/WorkUpdateModal';
+import WorkUpdatesCard from '@/components/WorkUpdatesCard';
 import { AccessGate } from './shared';
 import { canRoleAction, defaultDashboardForDesignation, isReadOnly } from '@/lib/roles';
 import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
@@ -67,6 +71,10 @@ export default function CaseFileView({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyErr, setVerifyErr] = useState('');
+  const [workUpdates, setWorkUpdates] = useState<WorkUpdateRecord[]>([]);
+  const [workUpdateOpen, setWorkUpdateOpen] = useState(false);
+  const [updateToast, setUpdateToast] = useState('');
+  const canUpdateWork = canRoleAction(designation, 'update_progress');
 
   const load = useCallback(async (silent = false) => {
     if (!silent) {
@@ -74,7 +82,7 @@ export default function CaseFileView({ id }: { id: string }) {
       setErr('');
     }
     try {
-      const [rows, ev, ins, ap, f, traceRes, emailsRes] = await Promise.all([
+      const [rows, ev, ins, ap, f, traceRes, emailsRes, updatesRes] = await Promise.all([
         apiGet<Grievance[]>('grievances', { id }),
         apiGet<GEvent[]>('events', { grievance_id: id }).catch(() => (silent ? null : [])),
         apiGet<Inspection[]>('inspections', { grievance_id: id }).catch(() => (silent ? null : [])),
@@ -88,6 +96,9 @@ export default function CaseFileView({ id }: { id: string }) {
               .then((r) => (r.ok ? r.json() : null))
               .catch(() => null)
           : Promise.resolve(null),
+        fetch(`/api/complaints/${encodeURIComponent(id)}/work-update`, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
       if (rows[0] || !silent) setG(rows[0] || null);
       if (ev !== null) setEvents(ev);
@@ -96,6 +107,7 @@ export default function CaseFileView({ id }: { id: string }) {
       if (f !== null) setFb(f);
       if (traceRes?.audit || !silent) setTracePkg(traceRes?.audit || null);
       if (emailsRes?.logs || !silent) setEmailLogs(emailsRes?.logs || []);
+      if (Array.isArray(updatesRes?.updates)) setWorkUpdates(updatesRes.updates);
     } catch (e) {
       if (!silent) {
         setErr(e instanceof Error ? e.message : t('error'));
@@ -113,7 +125,7 @@ export default function CaseFileView({ id }: { id: string }) {
 
   useSmartAutoRefresh(() => load(true), {
     enabled: Boolean(id),
-    paused: busy || Boolean(emailBusyId) || verifyBusy,
+    paused: busy || Boolean(emailBusyId) || verifyBusy || workUpdateOpen,
   });
 
   const runAiPhotoVerification = async () => {
@@ -191,6 +203,11 @@ export default function CaseFileView({ id }: { id: string }) {
         </Link>
 
         {err && <ErrorNote message={err} onRetry={() => load(false)} />}
+        {updateToast && (
+          <div className="rounded-xl border border-green-300 bg-green-50 text-green-800 px-4 py-2.5 text-[13px] font-semibold">
+            {updateToast}
+          </div>
+        )}
 
         {restricted ? (
           <Card className="p-5 sm:p-7 space-y-4">
@@ -235,7 +252,18 @@ export default function CaseFileView({ id }: { id: string }) {
             {g.escalation_level > 0 && <Badge tone="bg-[#F6E4F1] text-[#7A2D63] border-[#E6C2DA]">Escalation L{g.escalation_level}</Badge>}
             <Badge tone="bg-paper text-muted border-line">{g.channel.replace(/_/g, ' ')}</Badge>
             <StateBadge tone={redressalState(g).tone}>{redressalState(g).label}</StateBadge>
-            <span className="text-[12px] text-muted ml-auto">{tCategory(g.category)}</span>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {!readOnly && canUpdateWork && (
+                <button
+                  type="button"
+                  onClick={() => setWorkUpdateOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white px-3.5 py-1.5 text-[12.5px] font-bold shadow-xs transition cursor-pointer"
+                >
+                  <ClipboardCheck className="w-4 h-4" /> Update Work
+                </button>
+              )}
+              <span className="text-[12px] text-muted">{tCategory(g.category)}</span>
+            </div>
           </div>
 
           <h1 className="font-display text-[26px] sm:text-[32px] leading-tight">{g.title}</h1>
@@ -315,9 +343,18 @@ export default function CaseFileView({ id }: { id: string }) {
           )}
 
           <div className="mt-6 pt-5 border-t border-line">
-            <StageTrack stage={g.stage} />
+            <StageTrack stage={g.stage} priority={g.priority} />
           </div>
         </Card>
+
+        {workUpdates.length > 0 && (
+          <WorkUpdatesCard
+            updates={workUpdates}
+            title="Work Updates · Extension 01"
+            subtitle="Date updates, department changes, and officer clearance reports shared directly with this citizen."
+            compact
+          />
+        )}
 
         {tracePkg?.explainability && (
           <div className="space-y-2">
@@ -729,6 +766,19 @@ export default function CaseFileView({ id }: { id: string }) {
         </>
         )}
       </div>
+      <WorkUpdateModal
+        grievance={g}
+        open={workUpdateOpen}
+        onClose={() => setWorkUpdateOpen(false)}
+        onUpdated={(u, mail) => {
+          const mailNote = mail
+            ? ` · Emails — User: ${mail.citizen || '—'}, Admin: ${mail.admin || '—'}`
+            : '';
+          setUpdateToast(`Work update saved for ${u.complaint_token} — shown in citizen's Scheme box${mailNote}.`);
+          setTimeout(() => setUpdateToast(''), 5500);
+          load(true);
+        }}
+      />
       </AccessGate>
     </AdminShell>
   );

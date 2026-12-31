@@ -178,12 +178,16 @@ export async function POST(
       },
     });
 
-    await EmailService.notifyCitizenStatusChange({
-      complaintId: complaint.id,
-      fromStatus: complaint.status,
-      toStatus: targetStatus,
-      historyId: statusHist.id,
-    }).catch(() => {});
+    if (auto_notify_citizen && targetStatus === 'CITIZEN_NOTIFIED') {
+      await EmailService.notifyCitizenFeedbackRequest(complaint.id).catch(() => {});
+    } else {
+      await EmailService.notifyCitizenStatusChange({
+        complaintId: complaint.id,
+        fromStatus: complaint.status,
+        toStatus: targetStatus,
+        historyId: statusHist.id,
+      }).catch(() => {});
+    }
 
     // Attach & automatically verify officer AFTER photo evidence (EXIF metadata + hash + Gemini Vision)
     let evidenceVerification: any = null;

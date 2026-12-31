@@ -1,22 +1,34 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Camera, HardHat, ImagePlus, Trash2 } from 'lucide-react';
+import { Camera, ClipboardCheck, HardHat, ImagePlus, Trash2 } from 'lucide-react';
 import { apiSend, uploadEvidence, type Grievance } from '@/lib/ui-api';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
+import { useMeta } from '@/context/MetaContext';
 import { Button, Card, ErrorNote, Field, Input, Modal, Select, Tabs, Textarea } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
 import AdminShell from '@/components/AdminShell';
 import WorkProgressDrawer from '@/components/WorkProgressDrawer';
+import WorkUpdateModal from '@/components/WorkUpdateModal';
+import { canRoleAction } from '@/lib/roles';
 import { AccessGate, PageHead, QueueState, useCases } from './shared';
 
 type Tab = 'queue' | 'revision' | 'sanctioned';
 
 export default function FieldInspectionView() {
-  const { t } = useI18n();
-  const { profile } = useAuth();
+  const { t, lang } = useI18n();
+  const { profile, designation } = useAuth();
+  const meta = useMeta();
   const { rows, loading, err, reload } = useCases({ limit: 300 });
+  const canUpdateWork = canRoleAction(designation, 'update_progress');
+  const myStaffDept = useMemo(() => {
+    const staffRec = meta.staff.find(
+      (s) => (profile?.email && s.email?.toLowerCase() === profile.email.toLowerCase()) || s.id === profile?.user_id
+    );
+    if (!staffRec?.department_id) return null;
+    return meta.departments.find((d) => String(d.id) === String(staffRec.department_id)) || null;
+  }, [meta.staff, meta.departments, profile]);
 
   const [tab, setTab] = useState<Tab>('queue');
   const [active, setActive] = useState<Grievance | null>(null);
@@ -36,6 +48,8 @@ export default function FieldInspectionView() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [progressTarget, setProgressTarget] = useState<{ id: string; trigger: HTMLElement | null } | null>(null);
+  const [workUpdateTarget, setWorkUpdateTarget] = useState<Grievance | null>(null);
+  const [updateToast, setUpdateToast] = useState('');
 
   const queue = useMemo(() => rows.filter((g) => ['assigned', 'inspection'].includes(g.stage)), [rows]);
   const revision = useMemo(() => rows.filter((g) => g.approval_status === 'revision_required'), [rows]);
@@ -147,6 +161,22 @@ export default function FieldInspectionView() {
       <AccessGate module="field">
         <PageHead title={t('fieldTitle')} subtitle={t('fieldSub')} icon={<HardHat className="w-5 h-5" />} onRefresh={reload} loading={loading} />
 
+        {myStaffDept && (designation === 'field_je' || designation === 'supervisor') && (
+          <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-[12.5px] text-sky-900">
+            Showing complaints assigned to your department:{' '}
+            <strong>
+              {myStaffDept.code} · {lang === 'mr' ? myStaffDept.name_mr : myStaffDept.name_en}
+            </strong>
+            . Complaints for other departments are routed to their respective officers (or visible in Admin login).
+          </div>
+        )}
+
+        {updateToast && (
+          <div className="mb-4 rounded-xl border border-green-300 bg-green-50 text-green-800 px-4 py-2.5 text-[13px] font-semibold">
+            {updateToast}
+          </div>
+        )}
+
         <div className="mb-5">
           <Tabs<Tab>
             value={tab}
@@ -176,10 +206,19 @@ export default function FieldInspectionView() {
                   <button
                     type="button"
                     onClick={(e) => setProgressTarget({ id: g.id, trigger: e.currentTarget })}
-                    className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+                    className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-bold transition cursor-pointer"
                   >
                     Work Progress
                   </button>
+                  {canUpdateWork && (
+                    <button
+                      type="button"
+                      onClick={() => setWorkUpdateTarget(g)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" /> Update Work
+                    </button>
+                  )}
                   {tab === 'sanctioned' ? (
                     <Button size="sm" onClick={() => openResolveModal(g)}>
                       {t('markResolved')}
@@ -330,6 +369,19 @@ export default function FieldInspectionView() {
           canUpdate={true}
           onUpdated={reload}
           returnFocusTo={progressTarget?.trigger || null}
+        />
+        <WorkUpdateModal
+          grievance={workUpdateTarget}
+          open={Boolean(workUpdateTarget)}
+          onClose={() => setWorkUpdateTarget(null)}
+          onUpdated={(u, mail) => {
+            const mailNote = mail
+              ? ` · Emails — User: ${mail.citizen || '—'}, Admin: ${mail.admin || '—'}`
+              : '';
+            setUpdateToast(`Work update saved for ${u.complaint_token} — shown in citizen's Scheme box${mailNote}.`);
+            setTimeout(() => setUpdateToast(''), 5500);
+            reload();
+          }}
         />
       </AccessGate>
     </AdminShell>

@@ -1,0 +1,719 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                  String                    @id @default(uuid())
+  name                String
+  email               String                    @unique
+  phone               String?
+  role                String                    @default("CITIZEN") // CITIZEN, CFC_CLERK, GRIEVANCE_DESK_OPERATOR, DEPARTMENT_SUPERVISOR, FIELD_OFFICER, SENIOR_OFFICER, ADMIN
+  password_hash       String?
+  department_id       String?
+  created_at          DateTime                  @default(now())
+  updated_at          DateTime                  @updatedAt
+
+  user_roles          UserRole[]
+  complaints          Complaint[]               @relation("CitizenComplaints")
+  assigned_complaints ComplaintAssignment[]     @relation("AssignedTo")
+  created_assignments ComplaintAssignment[]     @relation("AssignedBy")
+  officer             Officer?
+  notifications       Notification[]
+  audit_logs          AuditLog[]
+  status_history      ComplaintStatusHistory[]
+  inspection_reports  InspectionReport[]
+  resolution_reports  ResolutionReport[]
+  approvals           Approval[]
+  human_reviews       HumanReview[]
+  email_logs          EmailNotificationLog[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String      @id @default(uuid())
+  name        String      @unique // CITIZEN, CFC_CLERK, GRIEVANCE_DESK_OPERATOR, DEPARTMENT_SUPERVISOR, FIELD_OFFICER, SENIOR_OFFICER, ADMIN
+  description String
+  created_at  DateTime    @default(now())
+  updated_at  DateTime    @updatedAt
+
+  user_roles  UserRole[]
+
+  @@map("roles")
+}
+
+model UserRole {
+  id         String   @id @default(uuid())
+  user_id    String
+  role_id    String
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, role_id])
+  @@map("user_roles")
+}
+
+model Department {
+  id                      String             @id @default(uuid())
+  name                    String
+  code                    String             @unique // SWM, SAN, WTR, PWD, ELE
+  description             String
+  contact_email           String
+  officer_name            String?
+  officer_email           String?
+  verified_at             DateTime?
+  verification_token_hash String?
+  token_expires_at        DateTime?
+  updated_by              String?
+  is_active               Boolean            @default(true)
+  created_at              DateTime           @default(now())
+  updated_at              DateTime           @updatedAt
+
+  zones          DepartmentZone[]
+  officers       Officer[]
+  categories     ComplaintCategory[]
+  sla_rules      SlaRule[]
+  policy_rules   PolicyRule[]
+  complaints     Complaint[]
+  root_incidents RootIncident[]
+
+  @@map("departments")
+}
+
+model DepartmentZone {
+  id               String      @id @default(uuid())
+  department_id    String
+  name             String
+  zone_code        String
+  boundary_geojson String?
+  created_at       DateTime    @default(now())
+  updated_at       DateTime    @updatedAt
+
+  department Department  @relation(fields: [department_id], references: [id], onDelete: Cascade)
+  complaints Complaint[]
+  root_incidents RootIncident[]
+
+  @@map("department_zones")
+}
+
+model Officer {
+  id                      String   @id @default(uuid())
+  user_id                 String   @unique
+  department_id           String
+  designation             String
+  employee_id             String   @unique
+  phone                   String
+  badge_no                String
+  configured_email        String?
+  verified_at             DateTime?
+  verification_token_hash String?
+  token_expires_at        DateTime?
+  updated_by              String?
+  is_available            Boolean  @default(true)
+  created_at              DateTime @default(now())
+  updated_at              DateTime @updatedAt
+
+  user       User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [department_id], references: [id], onDelete: Cascade)
+  complaints Complaint[] @relation("OfficerAssigned")
+
+  @@map("officers")
+}
+
+model ComplaintCategory {
+  id                 String   @id @default(uuid())
+  department_id      String
+  name               String
+  slug               String   @unique
+  description        String
+  default_priority   String   @default("MEDIUM")
+  default_sla_hours  Int      @default(48)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  department Department @relation(fields: [department_id], references: [id], onDelete: Cascade)
+  sla_rules  SlaRule[]
+
+  @@map("complaint_categories")
+}
+
+model SlaRule {
+  id                      String   @id @default(uuid())
+  department_id           String
+  category_id             String?
+  priority                String   // LOW, MEDIUM, HIGH, CRITICAL
+  resolution_time_hours   Int
+  escalation_time_hours   Int
+  reminder_interval_hours Int
+  created_at              DateTime @default(now())
+  updated_at              DateTime @updatedAt
+
+  department Department         @relation(fields: [department_id], references: [id], onDelete: Cascade)
+  category   ComplaintCategory? @relation(fields: [category_id], references: [id], onDelete: SetNull)
+
+  @@map("sla_rules")
+}
+
+model PolicyRule {
+  id                   String   @id @default(uuid())
+  rule_name            String
+  department_id        String?
+  condition_expression String
+  action               String
+  is_active            Boolean  @default(true)
+  created_at           DateTime @default(now())
+  updated_at           DateTime @updatedAt
+
+  department Department? @relation(fields: [department_id], references: [id], onDelete: SetNull)
+
+  @@map("policy_rules")
+}
+
+model Complaint {
+  id                       String    @id @default(uuid())
+  complaint_id             String    @unique // e.g. MH-MC-2026-00101
+  citizen_id               String
+  original_text            String
+  language                 String    @default("mr") // mr, hi, en
+  category                 String
+  subcategory              String?
+  description              String
+  location                 String
+  latitude                 Float?
+  longitude                Float?
+  urgency                  String    @default("MEDIUM") // LOW, MEDIUM, HIGH, EMERGENCY
+  priority                 String    @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  status                   String    @default("DRAFT")  // 19 state machine statuses
+  department_id            String
+  zone_id                  String?
+  assigned_officer_id      String?
+  sensitive_flag           Boolean   @default(false)
+  identity_protection_flag Boolean   @default(false)
+  needs_officer            Boolean   @default(false)
+  confidence_score         Float?
+  reopen_count             Int       @default(0)
+  affected_population      String?
+  ai_extracted_json        String?
+  auto_resolve_verdict_json String?
+  sla_deadline             DateTime
+  created_by               String?
+  created_at               DateTime  @default(now())
+  updated_at               DateTime  @updatedAt
+  root_incident_id         String?
+
+  citizen            User                    @relation("CitizenComplaints", fields: [citizen_id], references: [id])
+  department         Department              @relation(fields: [department_id], references: [id])
+  zone               DepartmentZone?         @relation(fields: [zone_id], references: [id], onDelete: SetNull)
+  assigned_officer   Officer?                @relation("OfficerAssigned", fields: [assigned_officer_id], references: [id], onDelete: SetNull)
+  root_incident      RootIncident?           @relation(fields: [root_incident_id], references: [id], onDelete: SetNull)
+  events             ComplaintEvent[]
+  assignments        ComplaintAssignment[]
+  evidence           ComplaintEvidence[]
+  status_history     ComplaintStatusHistory[]
+  parent_relations   ComplaintRelation[]     @relation("ParentComplaint")
+  child_relations    ComplaintRelation[]     @relation("RelatedComplaint")
+  inspection_reports InspectionReport[]
+  work_orders        WorkOrder[]
+  resolution_reports ResolutionReport[]
+  approvals                  Approval[]
+  human_reviews              HumanReview[]
+  notifications              Notification[]
+  sla_risk_alerts            SlaRiskAlert[]
+  duplicate_source_reviews   DuplicateCandidateReview[] @relation("DuplicateSource")
+  duplicate_target_reviews   DuplicateCandidateReview[] @relation("DuplicateCandidate")
+  email_logs                 EmailNotificationLog[]
+
+  @@index([department_id, status, created_at])
+  @@index([root_incident_id])
+  @@index([sla_deadline])
+  @@map("complaints")
+}
+
+model ComplaintEvent {
+  id           String   @id @default(uuid())
+  complaint_id String
+  event_type   String
+  actor_id     String?
+  actor_role   String?
+  payload_json String?
+  description  String
+  created_at   DateTime @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@map("complaint_events")
+}
+
+model ComplaintAssignment {
+  id                  String   @id @default(uuid())
+  complaint_id        String
+  assigned_to_user_id String
+  assigned_by_user_id String
+  role                String
+  notes               String?
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+
+  complaint   Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  assigned_to User      @relation("AssignedTo", fields: [assigned_to_user_id], references: [id])
+  assigned_by User      @relation("AssignedBy", fields: [assigned_by_user_id], references: [id])
+
+  @@map("complaint_assignments")
+}
+
+model ComplaintEvidence {
+  id             String   @id @default(uuid())
+  complaint_id   String
+  file_url       String
+  file_type      String
+  caption        String?
+  uploaded_by_id String?
+  is_internal    Boolean  @default(false)
+  created_at     DateTime @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@map("complaint_evidence")
+}
+
+model ComplaintStatusHistory {
+  id            String   @id @default(uuid())
+  complaint_id  String
+  from_status   String
+  to_status     String
+  changed_by_id String?
+  remarks       String?
+  created_at    DateTime @default(now())
+
+  complaint  Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  changed_by User?     @relation(fields: [changed_by_id], references: [id], onDelete: SetNull)
+
+  @@map("complaint_status_history")
+}
+
+model ComplaintRelation {
+  id                   String   @id @default(uuid())
+  parent_complaint_id  String
+  related_complaint_id String
+  relation_type        String   // DUPLICATE, DEPENDENT, CHILD
+  created_at           DateTime @default(now())
+
+  parent  Complaint @relation("ParentComplaint", fields: [parent_complaint_id], references: [id], onDelete: Cascade)
+  related Complaint @relation("RelatedComplaint", fields: [related_complaint_id], references: [id], onDelete: Cascade)
+
+  @@map("complaint_relations")
+}
+
+model RootIncident {
+  id            String   @id @default(uuid())
+  incident_code String   @unique
+  title         String
+  department_id String
+  zone_id       String?
+  description   String
+  status        String   @default("ACTIVE")
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  department Department      @relation(fields: [department_id], references: [id], onDelete: Cascade)
+  zone       DepartmentZone? @relation(fields: [zone_id], references: [id], onDelete: SetNull)
+  complaints Complaint[]
+
+  @@index([department_id, status])
+  @@map("root_incidents")
+}
+
+model InspectionReport {
+  id                 String   @id @default(uuid())
+  complaint_id       String
+  inspector_id       String
+  inspection_date    DateTime @default(now())
+  findings           String
+  estimated_cost     Float?
+  recommended_action String
+  location_verified  Boolean  @default(true)
+  problem_confirmed  Boolean  @default(true)
+  severity           String   @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  required_work      String?
+  materials_required String?
+  notes              String?
+  is_verified        Boolean  @default(false)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  inspector User      @relation(fields: [inspector_id], references: [id])
+
+  @@map("inspection_reports")
+}
+
+model WorkOrder {
+  id                 String    @id @default(uuid())
+  complaint_id       String
+  order_code         String    @unique
+  contractor_or_crew String
+  description        String
+  scheduled_start    DateTime?
+  scheduled_end      DateTime?
+  status             String    @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED, CANCELLED
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@map("work_orders")
+}
+
+model ResolutionReport {
+  id                 String   @id @default(uuid())
+  complaint_id       String
+  resolved_by_id     String
+  actions_taken      String
+  materials_used     String?
+  completion_date    DateTime @default(now())
+  citizen_signoff    Boolean  @default(false)
+  verification_notes String?
+  is_verified        Boolean  @default(false)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  complaint   Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  resolved_by User      @relation(fields: [resolved_by_id], references: [id])
+
+  @@map("resolution_reports")
+}
+
+model Approval {
+  id            String    @id @default(uuid())
+  complaint_id  String
+  approver_id   String
+  approval_type String    // WORK_ORDER, RESOLUTION, SENSITIVE_CLOSURE, ESCALATION
+  status        String    @default("PENDING") // PENDING, APPROVED, REJECTED
+  comments      String?
+  approved_at   DateTime?
+  created_at    DateTime  @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  approver  User      @relation(fields: [approver_id], references: [id])
+
+  @@map("approvals")
+}
+
+model HumanReview {
+  id             String    @id @default(uuid())
+  complaint_id   String
+  reviewer_id    String?
+  status         String    @default("PENDING") // PENDING, APPROVED, MODIFIED, REJECTED
+  review_reason  String
+  findings       String?
+  recommendation String?
+  reviewed_at    DateTime?
+  created_at     DateTime  @default(now())
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+  reviewer  User?     @relation(fields: [reviewer_id], references: [id], onDelete: SetNull)
+
+  @@map("human_reviews")
+}
+
+model Notification {
+  id              String   @id @default(uuid())
+  user_id         String
+  complaint_id    String?
+  channel         String   @default("IN_APP") // IN_APP, SMS, EMAIL
+  title           String
+  message         String
+  is_read         Boolean  @default(false)
+  delivery_status String   @default("DELIVERED") // DELIVERED, PENDING, FAILED
+  sent_at         DateTime @default(now())
+  created_at      DateTime @default(now())
+
+  user      User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  complaint Complaint? @relation(fields: [complaint_id], references: [id], onDelete: SetNull)
+
+  @@map("notifications")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  user_id      String?
+  actor_type   String?  // HUMAN, AI_SYSTEM, SYSTEM
+  agent_name   String?  // INTAKE_AGENT, POLICY_AGENT, RAG_AGENT, DUPLICATE_AGENT, SLA_AGENT, TOOL_ASSIGNMENT, TOOL_WEBHOOK, TOOL_NOTIFICATION, AUTO_RESOLVE_AGENT
+  model_name   String?  // e.g. gemini-3.6-flash or deterministic-rules-v1
+  confidence   Float?
+  reasoning    String?
+  complaint_id String?
+  action       String
+  entity_type  String
+  entity_id    String
+  ip_address   String?
+  old_values   String?
+  new_values   String?
+  created_at   DateTime @default(now())
+
+  user User? @relation(fields: [user_id], references: [id], onDelete: SetNull)
+
+  @@index([actor_type, created_at])
+  @@index([complaint_id, created_at])
+  @@map("audit_logs")
+}
+
+model ModelVersion {
+  id                 String    @id @default(uuid())
+  model_name         String
+  version            String
+  provider           String
+  status             String    @default("ACTIVE") // ACTIVE, CANDIDATE, DEPRECATED
+  accuracy_benchmark Float?
+  deployed_at        DateTime?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  @@map("model_versions")
+}
+
+model PolicyVersion {
+  id             String    @id @default(uuid())
+  policy_name    String
+  version_number String
+  rules_content  String
+  effective_from DateTime  @default(now())
+  effective_to   DateTime?
+  is_current     Boolean   @default(true)
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+
+  @@map("policy_versions")
+}
+
+// ============================================================================
+// HACKFUSION SYNTHETIC DATASET PACK MODELS
+// Runtime source of truth for departments, policy categories & historical cases
+// ============================================================================
+
+model DepartmentDirectory {
+  department_id        String   @id // D001 .. D020 (preserving original ID)
+  department_name      String
+  service_scope        String?
+  jurisdiction_type    String?
+  jurisdiction_mapping String?
+  contact_email_demo   String?
+  contact_channel      String?
+  mock_webhook_id      String?
+  is_real_contact      Boolean  @default(false)
+  notes                String?
+  data_origin          String   @default("SYNTHETIC_DEMO")
+  created_at           DateTime @default(now())
+  updated_at           DateTime @updatedAt
+
+  categories           GrievanceCategoryMaster[]
+  historical_grievances MockGrievanceHistory[]
+
+  @@map("department_directory")
+}
+
+model GrievanceCategoryMaster {
+  category_id               String   @id // C001 .. C030 (preserving original ID)
+  category                  String
+  subcategory               String
+  responsible_department_id String
+  responsible_department    String
+  default_assignee          String?
+  sla_days                  Int
+  sensitive                 Boolean  @default(false)
+  identity_hiding           Boolean  @default(false)
+  default_priority          String   @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  auto_resolution_allowed   Boolean  @default(false)
+  policy_note               String?
+  data_origin               String   @default("SYNTHETIC_DEMO")
+  created_at                DateTime @default(now())
+  updated_at                DateTime @updatedAt
+
+  department            DepartmentDirectory    @relation(fields: [responsible_department_id], references: [department_id], onDelete: Cascade)
+  historical_grievances MockGrievanceHistory[]
+
+  @@map("grievance_category_master")
+}
+
+model MockGrievanceHistory {
+  grievance_id            String    @id // GRV-00001 .. GRV-00800 (preserving original ID)
+  complaint_text          String
+  category_id             String
+  category                String
+  subcategory             String?
+  department_id           String
+  broad_location_taluka   String?
+  broad_location_locality String?
+  submission_date         DateTime?
+  resolution_date         DateTime?
+  status                  String    // In Progress, Resolved
+  resolution_text         String?
+  citizen_feedback        String?
+  priority                String?   // LOW, MEDIUM, HIGH, CRITICAL
+  sla_days                Int?
+  sensitive               Boolean   @default(false)
+  identity_hiding         Boolean   @default(false)
+  resolution_actor        String?   // HUMAN_OFFICER, AI_SYSTEM_DEMO, NOT_RESOLVED
+  ai_auto_closed          Boolean   @default(false)
+  data_origin             String    @default("SYNTHETIC_DEMO")
+  created_at              DateTime  @default(now())
+  updated_at              DateTime  @updatedAt
+
+  category_master      GrievanceCategoryMaster @relation(fields: [category_id], references: [category_id], onDelete: Cascade)
+  department_directory DepartmentDirectory     @relation(fields: [department_id], references: [department_id], onDelete: Cascade)
+
+  @@map("mock_grievance_history")
+}
+
+// ============================================================================
+// AGENTIC AI EXECUTION, PREDICTIVE SLA & DUPLICATE REVIEW MODELS
+// ============================================================================
+
+model AgentToolExecutionLog {
+  id                String   @id @default(uuid())
+  tool_name         String   // tool_update_database_state | tool_autonomous_assignment | tool_dispatch_webhook | tool_send_multichannel_notification
+  action_type       String   @default("AUTONOMOUS")
+  complaint_id      String?
+  complaint_token   String?
+  root_incident_id  String?
+  actor_id          String?
+  actor_role        String?
+  status            String   // SUCCESS | FAILED | SIMULATED | PENDING
+  idempotency_key   String?  @unique
+  input_payload     String?
+  output_payload    String?
+  error_message     String?
+  execution_time_ms Int      @default(0)
+  is_simulated      Boolean  @default(true)
+  created_at        DateTime @default(now())
+
+  @@index([tool_name, created_at])
+  @@index([complaint_id])
+  @@index([status])
+  @@map("agent_tool_execution_logs")
+}
+
+model SlaRiskAlert {
+  id                 String    @id @default(uuid())
+  complaint_id       String
+  complaint_token    String
+  department_id      String
+  risk_level         String    // HIGH | BREACHED | PREDICTED_BREACH
+  risk_score         Float
+  progress_pct       Float
+  predicted_breach   Boolean   @default(false)
+  reason             String
+  recommended_action String
+  alert_key          String    @unique
+  status             String    @default("OPEN") // OPEN | ACKNOWLEDGED | RESOLVED
+  acknowledged_by_id String?
+  acknowledged_at    DateTime?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  complaint Complaint @relation(fields: [complaint_id], references: [id], onDelete: Cascade)
+
+  @@index([department_id, status])
+  @@index([risk_level, created_at])
+  @@map("sla_risk_alerts")
+}
+
+model MonitoringRun {
+  id                       String    @id @default(uuid())
+  trigger_type             String    @default("MANUAL") // SCHEDULED | MANUAL | POST_REGISTRATION
+  status                   String    @default("RUNNING") // RUNNING | COMPLETED | FAILED
+  scanned_count            Int       @default(0)
+  high_risk_count          Int       @default(0)
+  predicted_breach_count   Int       @default(0)
+  breached_count           Int       @default(0)
+  alerts_created           Int       @default(0)
+  recurring_patterns_found Int       @default(0)
+  duration_ms              Int       @default(0)
+  error_message            String?
+  started_at               DateTime  @default(now())
+  completed_at             DateTime?
+
+  @@index([started_at])
+  @@map("monitoring_runs")
+}
+
+model DuplicateCandidateReview {
+  id                     String    @id @default(uuid())
+  source_complaint_id    String
+  candidate_complaint_id String
+  root_incident_id       String?
+  similarity_score       Float
+  confidence_band        String    // UNLIKELY_DUPLICATE | POSSIBLE_RELATIONSHIP | STRONG_DUPLICATE_CANDIDATE | VERY_STRONG_DUPLICATE_CANDIDATE
+  factor_breakdown_json  String?
+  explanation            String
+  status                 String    @default("PENDING_REVIEW") // PENDING_REVIEW | CONFIRMED_DUPLICATE | MARKED_SEPARATE
+  reviewed_by_id         String?
+  review_notes           String?
+  reviewed_at            DateTime?
+  created_at             DateTime  @default(now())
+  updated_at             DateTime  @updatedAt
+
+  source_complaint    Complaint @relation("DuplicateSource", fields: [source_complaint_id], references: [id], onDelete: Cascade)
+  candidate_complaint Complaint @relation("DuplicateCandidate", fields: [candidate_complaint_id], references: [id], onDelete: Cascade)
+
+  @@unique([source_complaint_id, candidate_complaint_id])
+  @@index([status, created_at])
+  @@map("duplicate_candidate_reviews")
+}
+
+model TextEmbedding {
+  id          String   @id @default(uuid())
+  source_type String   // HISTORY | COMPLAINT
+  source_id   String   // e.g. GRV-00001 or Complaint.id
+  model_name  String   // e.g. gemini-embedding-2 or gemini-embedding-001
+  dimensions  Int
+  vector_json String
+  masked_text String
+  text_hash   String
+  category_id String?
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@unique([source_type, source_id, model_name])
+  @@index([source_type, model_name])
+  @@map("text_embeddings")
+}
+
+model EmailNotificationLog {
+  id                  String    @id @default(uuid())
+  complaint_id        String?
+  complaint_token     String?
+  recipient_user_id   String?
+  recipient_email     String
+  cc                  String?
+  recipient_role      String?
+  notification_type   String    // NEW_COMPLAINT | ASSIGN_DEPARTMENT | ASSIGN_OFFICER | OFFICER_VERIFY
+  subject             String
+  html_preview        String?
+  provider            String    // smtp | resend | simulated
+  provider_message_id String?
+  status              String    @default("PENDING") // PENDING | SENT | FAILED | SIMULATED | SKIPPED_NO_OFFICER
+  idempotency_key     String    @unique
+  attempt_count       Int       @default(1)
+  error_message       String?
+  sent_at             DateTime?
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @updatedAt
+
+  complaint Complaint? @relation(fields: [complaint_id], references: [id], onDelete: SetNull)
+  recipient User?      @relation(fields: [recipient_user_id], references: [id], onDelete: SetNull)
+
+  @@index([status, created_at])
+  @@index([complaint_id, created_at])
+  @@index([recipient_user_id, created_at])
+  @@map("email_notification_logs")
+}
+

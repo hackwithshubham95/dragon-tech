@@ -118,17 +118,37 @@ export function resolveEffectiveStaffRole(
   if (!raw || raw === 'AUTO') {
     return { ok: true, role: actualRole, scopedFromAdmin: false };
   }
-  if (!STAFF_ROLE_VALUES.includes(raw as UserRole)) {
-    return { ok: false, status: 400, error: 'Invalid staff position selected.' };
-  }
-  const requested = raw as UserRole;
   if (actualRole === 'CITIZEN') {
     return {
       ok: false,
       status: 403,
-      error: 'This email belongs to a Citizen account and cannot sign in to a staff position.',
+      error: 'This email belongs to a Citizen account. Please use the Citizen Portal.',
     };
   }
+  if (raw === 'OFFICER') {
+    if (actualRole === 'ADMIN') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'This email belongs to an Administrator account. Please select Administration Login.',
+      };
+    }
+    return { ok: true, role: actualRole, scopedFromAdmin: false };
+  }
+  if (raw === 'ADMIN') {
+    if (actualRole !== 'ADMIN') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'This email belongs to an Officer account. Please select Officer Login.',
+      };
+    }
+    return { ok: true, role: 'ADMIN', scopedFromAdmin: false };
+  }
+  if (!STAFF_ROLE_VALUES.includes(raw as UserRole)) {
+    return { ok: false, status: 400, error: 'Invalid login type selected. Choose Administration or Officer Login.' };
+  }
+  const requested = raw as UserRole;
   if (actualRole === 'ADMIN') {
     return { ok: true, role: requested, scopedFromAdmin: requested !== 'ADMIN' };
   }
@@ -136,7 +156,7 @@ export function resolveEffectiveStaffRole(
     return {
       ok: false,
       status: 403,
-      error: `Your account is assigned as ${STAFF_ROLE_LABELS[actualRole]}, not ${STAFF_ROLE_LABELS[requested]}. Please select your assigned position.`,
+      error: `Your account is assigned as ${STAFF_ROLE_LABELS[actualRole]}, not ${STAFF_ROLE_LABELS[requested]}.`,
     };
   }
   return { ok: true, role: actualRole, scopedFromAdmin: false };
