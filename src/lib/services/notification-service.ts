@@ -118,11 +118,10 @@ export class NotificationService {
       },
     });
 
-    // If channel is SMS or user has phone, simulate SMS dispatch
+    // If channel is SMS or user has phone, simulate SMS dispatch without logging citizen PII or complaint text
     if (channel === 'SMS' || phone) {
-      // Mock SMS gateway logging for simulated Maharashtra Nagarpalika
       console.log(
-        `[MOCK SMS GATEWAY] Dispatched SMS to ${phone || 'Citizen'}: "[JanSahayak AI] ${title} - ${message.slice(0, 80)}..." (Status: DELIVERED)`
+        `[MOCK SMS GATEWAY] Simulated SMS queued (notificationId=${record.id}, channel=${channel}, length=${message.length}, status=DELIVERED)`
       );
     }
 
@@ -179,7 +178,7 @@ export class NotificationService {
       }
 
       console.log(
-        `[MOCK WEBHOOK GATEWAY] Simulated dispatch to ${webhookId} (${contactEmail}) for Grievance ${complaintToken || complaintId}. No external request sent.`
+        `[MOCK WEBHOOK GATEWAY] Simulated dispatch to ${webhookId} for Grievance ${complaintToken || complaintId}. No external request sent.`
       );
 
       return {

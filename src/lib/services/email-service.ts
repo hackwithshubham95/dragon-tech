@@ -458,7 +458,7 @@ export class EmailService {
       };
     } catch (err: any) {
       const safeErr = sanitizeEmailError(err?.message || err);
-      console.warn(`[EMAIL_SERVICE] SMTP delivery failed (${params.to}): ${safeErr}`);
+      console.warn(`[EMAIL_SERVICE] SMTP delivery failed: ${safeErr}`);
       return {
         ok: false,
         error: safeErr,

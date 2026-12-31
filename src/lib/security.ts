@@ -227,6 +227,35 @@ export class SecurityGuard {
             notes: rr.notes ? SecurityGuard.redactPiiText(String(rr.notes)) : rr.notes,
           }))
         : c.resolution_reports,
+      evidence: Array.isArray(c.evidence)
+        ? c.evidence.map((ev: any) => ({
+            ...ev,
+            uploaded_by_id: ev.uploaded_by_id === citizenId ? null : ev.uploaded_by_id,
+            caption: ev.caption ? SecurityGuard.redactPiiText(String(ev.caption)) : ev.caption,
+          }))
+        : c.evidence,
+      work_orders: Array.isArray(c.work_orders)
+        ? c.work_orders.map((wo: any) => ({
+            ...wo,
+            description: wo.description ? SecurityGuard.redactPiiText(String(wo.description)) : wo.description,
+          }))
+        : c.work_orders,
+      parent_relations: Array.isArray(c.parent_relations)
+        ? c.parent_relations.map((rel: any) => ({
+            ...rel,
+            related: rel.related
+              ? { id: rel.related.id, complaint_id: rel.related.complaint_id, status: rel.related.status }
+              : rel.related,
+          }))
+        : c.parent_relations,
+      child_relations: Array.isArray(c.child_relations)
+        ? c.child_relations.map((rel: any) => ({
+            ...rel,
+            parent: rel.parent
+              ? { id: rel.parent.id, complaint_id: rel.parent.complaint_id, status: rel.parent.status }
+              : rel.parent,
+          }))
+        : c.child_relations,
       identity_masked: true,
     };
   }

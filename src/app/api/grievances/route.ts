@@ -101,11 +101,13 @@ export async function GET(req: NextRequest) {
     }
     if (!sessionUser) {
       where.sensitive_flag = false;
+      where.identity_protection_flag = false;
     } else if (!staffAuthorized) {
       if (!publicTransparencyBoard) {
         where.citizen_id = sessionUser.id;
       } else {
         where.sensitive_flag = false;
+        where.identity_protection_flag = false;
       }
     } else if (citizenUserId) {
       where.citizen_id = citizenUserId;
@@ -128,6 +130,7 @@ export async function GET(req: NextRequest) {
     }
     if (isPublic === 'true') {
       where.sensitive_flag = false;
+      where.identity_protection_flag = false;
     }
 
     const complaints = await prisma.complaint.findMany({
@@ -184,11 +187,19 @@ export async function GET(req: NextRequest) {
         });
       }
       if (!staffAuthorized && !isOwner) {
-        const pii = SecurityGuard.maskPii({ name: ui.citizen_name });
-        ui.citizen_name = pii.maskedName;
+        ui.citizen_user_id = '';
+        ui.citizen_name = 'Protected identity';
         ui.citizen_phone = '';
+        if (ui.title) ui.title = SecurityGuard.redactPiiText(String(ui.title));
+        if (ui.description) ui.description = SecurityGuard.redactPiiText(String(ui.description));
+        if (ui.location_text) ui.location_text = SecurityGuard.redactPiiText(String(ui.location_text));
         if (ui.ai_summary) ui.ai_summary = SecurityGuard.redactPiiText(ui.ai_summary);
         if (ui.policy_gate_reason) ui.policy_gate_reason = SecurityGuard.redactPiiText(ui.policy_gate_reason);
+      }
+      if (staffAuthorized && !isOwner && !SecurityGuard.isSensitiveComplaintRecord(c)) {
+        ui.citizen_user_id = '';
+        ui.citizen_name = 'Protected identity';
+        ui.citizen_phone = '';
       }
       return ui;
     });

@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import ExcelJS from 'exceljs-hardened';
 import { prisma, isPostgresProvider } from '@/lib/prisma';
+import { SecurityGuard } from '@/lib/security';
 import {
   DATA_TYPES_SHEET_NAME,
   EXCEL_COLUMNS,
@@ -687,13 +688,59 @@ export async function generateLiveExcelSnapshot(
     if (f.complaint_id) latestFbByComplaintId.set(f.complaint_id, f);
   }
 
-  // Explicitly approved ADMIN live Excel policy (2026-12-30):
-  // Export ALL complaint data unmasked across every Excel sheet for authorized ADMIN users only.
-  // Never exports passwords, password_hash, verification tokens, token hashes, or API keys.
-  const complaintInfoById = new Map<string, { grievance_id: string }>();
+  // Strict approved privacy policy (Step 1):
+  // - Mask ALL sensitive and identity-protected rows (whole free-text, names, categories, locations, child rows)
+  //   on EVERY Excel sheet, including for ADMIN.
+  // - Remove ALL citizen names, phones, and emails from EVERY export (including normal rows).
+  // - Mask unlinked feedback rows with [REDACTED - UNLINKED].
+  // - Never export passwords, password_hash, verification tokens, token hashes, or API keys.
+  const isSyntheticInvalidEmail = (val: string | null | undefined): boolean =>
+    Boolean(val && /\.invalid\s*$/i.test(String(val).trim()));
+
+  const resolveCategoryIdForComplaint = (c: any, meta: Record<string, any> | null): string => {
+    const storedCatId = String(meta?.original_category_id || '').trim().toUpperCase();
+    if (storedCatId && catMasterById.has(storedCatId)) return storedCatId;
+    if (c.subcategory) {
+      const subHit = uniqueSubcatToId.get(c.subcategory.trim().toLowerCase());
+      if (subHit) return subHit;
+    }
+    if (c.category) {
+      const labelHit = CATEGORY_LABEL_TO_MASTER_ID[String(c.category).trim().toLowerCase()];
+      if (labelHit && catMasterById.has(labelHit)) return labelHit;
+    }
+    return '';
+  };
+
+  const userRoleById = new Map<string, string>(snapshot.users.map((u: any) => [u.id, String(u.role || '')]));
+  const nonCitizenName = (userId: string | null | undefined): string | null => {
+    if (!userId) return null;
+    if (userRoleById.get(userId) === 'CITIZEN') return null;
+    return userById.get(userId)?.name || null;
+  };
+  const safeActorId = (userId: string | null | undefined): string | null => {
+    if (!userId) return null;
+    if (userRoleById.get(userId) === 'CITIZEN') return '[REDACTED]';
+    return userId;
+  };
+
+  const complaintInfoById = new Map<
+    string,
+    { grievance_id: string; isMasked: boolean; isIdentity: boolean; redactToken: string }
+  >();
   for (const c of snapshot.complaints as any[]) {
+    const meta = safeJsonParse(c.ai_extracted_json);
+    const resolvedCatId = resolveCategoryIdForComplaint(c, meta);
+    const catRef = resolvedCatId ? catMasterById.get(resolvedCatId) || null : null;
+    const isIdentity = Boolean(
+      c.identity_protection_flag || catRef?.identity_hiding || meta?.policy_identity_hiding
+    );
+    const isSensitive = Boolean(c.sensitive_flag || catRef?.sensitive || meta?.policy_sensitive);
+    const isMasked = Boolean(isSensitive || isIdentity);
     complaintInfoById.set(c.id, {
       grievance_id: c.complaint_id,
+      isMasked,
+      isIdentity,
+      redactToken: isIdentity ? REDACTED_IDENTITY : REDACTED_SENSITIVE,
     });
   }
 
@@ -731,22 +778,15 @@ export async function generateLiveExcelSnapshot(
     const verdict = safeJsonParse(c.auto_resolve_verdict_json);
     const latestRes = latestResByComplaintId.get(c.id) || null;
     const latestFb = latestFbByComplaintId.get(c.id) || null;
+    const maskInfo = complaintInfoById.get(c.id)!;
+    const isMasked = maskInfo.isMasked;
+    const redactToken = maskInfo.redactToken;
 
     // Reliably resolve category_id from GrievanceCategoryMaster:
     // 1) stored original_category_id, 2) unique exact subcategory match,
     // 3) exact deterministic UI/seed category label match (never fuzzy-guesses 'other'/bribery).
-    let resolvedCatId = '';
+    const resolvedCatId = resolveCategoryIdForComplaint(c, meta);
     const storedCatId = String(meta?.original_category_id || '').trim().toUpperCase();
-    if (storedCatId && catMasterById.has(storedCatId)) {
-      resolvedCatId = storedCatId;
-    } else if (c.subcategory) {
-      const subHit = uniqueSubcatToId.get(c.subcategory.trim().toLowerCase());
-      if (subHit) resolvedCatId = subHit;
-    }
-    if (!resolvedCatId && c.category) {
-      const labelHit = CATEGORY_LABEL_TO_MASTER_ID[String(c.category).trim().toLowerCase()];
-      if (labelHit && catMasterById.has(labelHit)) resolvedCatId = labelHit;
-    }
     const catRef = resolvedCatId ? catMasterById.get(resolvedCatId) || null : null;
 
     // Statutory 4 policy master columns: sensitive, identity_hiding, default_priority, auto_resolution_allowed
@@ -827,47 +867,66 @@ export async function generateLiveExcelSnapshot(
 
     const aiAutoClosed = Boolean(c.status === 'CLOSED' && verdict?.approved === true);
 
-    const feedbackText = latestFb
+    const rawFeedbackText = latestFb
       ? latestFb.comment
         ? `${latestFb.rating}/5 - ${latestFb.comment}`
         : `${latestFb.rating}/5`
       : meta?.citizen_feedback
       ? String(meta.citizen_feedback)
       : '';
+    const feedbackText = rawFeedbackText ? SecurityGuard.redactPiiText(rawFeedbackText) : '';
+    const safeDemoEmail =
+      dirRef?.contact_email_demo && isSyntheticInvalidEmail(dirRef.contact_email_demo)
+        ? dirRef.contact_email_demo
+        : null;
+    const scrubCitizenNameInText = (raw: string | null | undefined): string | null => {
+      if (!raw) return null;
+      let s = SecurityGuard.redactPiiText(String(raw));
+      if (citizen?.name && citizen.name.trim().length >= 3) {
+        s = s.split(citizen.name.trim()).join('[REDACTED]');
+      }
+      return s;
+    };
 
     const rowValues: Record<string, unknown> = {
       grievance_id: c.complaint_id,
       submission_date: toIstExcelDate(c.created_at),
-      complaint_text: c.original_text || c.description || '',
-      category_id: resolvedCatId || null,
-      category: c.category || null,
-      subcategory: c.subcategory || null,
-      department_id: resolvedDeptId || null,
-      department_name: dept?.name || null,
-      default_assignee: catRef?.default_assignee || null,
-      broad_location_taluka: taluka || null,
-      broad_location_locality: locality || null,
+      complaint_text: isMasked
+        ? redactToken
+        : scrubCitizenNameInText(c.original_text || c.description || '') || '',
+      category_id: isMasked ? redactToken : resolvedCatId || null,
+      category: isMasked ? redactToken : c.category || null,
+      subcategory: isMasked ? redactToken : c.subcategory || null,
+      department_id: isMasked ? redactToken : resolvedDeptId || null,
+      department_name: isMasked ? redactToken : dept?.name || null,
+      default_assignee: isMasked ? redactToken : catRef?.default_assignee || null,
+      broad_location_taluka: isMasked ? redactToken : taluka || null,
+      broad_location_locality: isMasked ? redactToken : scrubCitizenNameInText(locality) || null,
       status: mapPrismaStatusToExcel(c.status) || null,
       priority: c.priority || null,
-      default_priority: effectiveDefaultPriority,
+      default_priority: isMasked ? null : effectiveDefaultPriority,
       sla_days: slaDays,
       sensitive: effectiveSensitive ? 'TRUE' : 'FALSE',
       identity_hiding: effectiveIdentityHiding ? 'TRUE' : 'FALSE',
       auto_resolution_allowed: effectiveAutoResolutionAllowed,
-      policy_note: catRef?.policy_note || null,
+      policy_note: isMasked ? redactToken : catRef?.policy_note || null,
       resolution_date: latestRes ? toIstExcelDate(latestRes.completion_date) : null,
-      resolution_text: latestRes?.actions_taken || null,
+      resolution_text: isMasked
+        ? latestRes
+          ? redactToken
+          : null
+        : scrubCitizenNameInText(latestRes?.actions_taken),
       resolution_actor: resolutionActor || null,
       ai_auto_closed: aiAutoClosed ? 'TRUE' : 'FALSE',
-      citizen_feedback: feedbackText || null,
-      service_scope: dirRef?.service_scope || null,
-      jurisdiction_type: dirRef?.jurisdiction_type || null,
-      jurisdiction_mapping: dirRef?.jurisdiction_mapping || null,
-      contact_email_demo: dirRef?.contact_email_demo || null,
-      contact_channel: dirRef?.contact_channel || null,
-      mock_webhook_id: dirRef?.mock_webhook_id || null,
-      is_real_contact: dirRef ? (dirRef.is_real_contact ? 'TRUE' : 'FALSE') : null,
-      notes: dirRef?.notes || null,
+      citizen_feedback: isMasked ? (rawFeedbackText ? redactToken : null) : feedbackText || null,
+      service_scope: isMasked ? redactToken : dirRef?.service_scope || null,
+      jurisdiction_type: isMasked ? redactToken : dirRef?.jurisdiction_type || null,
+      jurisdiction_mapping: isMasked ? redactToken : dirRef?.jurisdiction_mapping || null,
+      contact_email_demo: isMasked ? redactToken : safeDemoEmail,
+      contact_channel: isMasked ? redactToken : dirRef?.contact_channel || null,
+      mock_webhook_id: isMasked ? redactToken : dirRef?.mock_webhook_id || null,
+      is_real_contact: isMasked ? null : dirRef ? (dirRef.is_real_contact ? 'TRUE' : 'FALSE') : null,
+      notes: isMasked ? redactToken : dirRef?.notes || null,
       data_origin: EXPORT_DATA_ORIGIN,
     };
 
@@ -898,9 +957,9 @@ export async function generateLiveExcelSnapshot(
       raw_status: c.status,
       urgency: c.urgency,
       language: c.language,
-      department_code: dept?.code || null,
-      zone_code: zone?.zone_code || null,
-      assigned_officer_id: c.assigned_officer_id || null,
+      department_code: isMasked ? redactToken : dept?.code || null,
+      zone_code: isMasked ? redactToken : zone?.zone_code || null,
+      assigned_officer_id: isMasked ? redactToken : c.assigned_officer_id || null,
       needs_officer: c.needs_officer ? 'TRUE' : 'FALSE',
       reopen_count: c.reopen_count,
       upvote_count: liveUpvotes,
@@ -909,21 +968,21 @@ export async function generateLiveExcelSnapshot(
       master_sla_days: masterSlaDays,
       sla_matches_master: slaMatchesMaster,
       sla_deadline_ist: formatIstTimestamp(c.sla_deadline),
-      original_data_origin: meta?.data_origin ? String(meta.data_origin) : null,
-      citizen_id: c.citizen_id,
-      citizen_name: citizen?.name || null,
-      citizen_phone: citizen?.phone || null,
-      citizen_email: citizen?.email || null,
-      original_text: c.original_text || null,
-      description: c.description || null,
-      location: c.location || null,
-      latitude: c.latitude ?? null,
-      longitude: c.longitude ?? null,
-      affected_population: c.affected_population || null,
-      created_by: c.created_by || null,
-      root_incident_id: c.root_incident_id || null,
-      sensitive_flag: c.sensitive_flag ? 'TRUE' : 'FALSE',
-      identity_protection_flag: c.identity_protection_flag ? 'TRUE' : 'FALSE',
+      original_data_origin: isMasked ? redactToken : meta?.data_origin ? String(meta.data_origin) : null,
+      citizen_id: isMasked ? redactToken : '[REDACTED]',
+      citizen_name: null,
+      citizen_phone: null,
+      citizen_email: null,
+      original_text: isMasked ? redactToken : scrubCitizenNameInText(c.original_text),
+      description: isMasked ? redactToken : scrubCitizenNameInText(c.description),
+      location: isMasked ? redactToken : scrubCitizenNameInText(c.location),
+      latitude: isMasked ? null : c.latitude ?? null,
+      longitude: isMasked ? null : c.longitude ?? null,
+      affected_population: isMasked ? redactToken : c.affected_population || null,
+      created_by: c.created_by ? (isMasked ? redactToken : '[REDACTED]') : null,
+      root_incident_id: isMasked ? redactToken : c.root_incident_id || null,
+      sensitive_flag: effectiveSensitive ? 'TRUE' : 'FALSE',
+      identity_protection_flag: effectiveIdentityHiding ? 'TRUE' : 'FALSE',
       created_at_ist: formatIstTimestamp(c.created_at),
       updated_at_ist: formatIstTimestamp(c.updated_at),
     });
@@ -932,22 +991,24 @@ export async function generateLiveExcelSnapshot(
   // Compact validation rules strictly in the output workbook (never writes back to template file)
   compactMasterValidations(wsMaster, snapshot.complaints.length + 1);
 
-  // 4. Build the 12 approved extra sheets (unmasked complaint/citizen/evidence data for ADMIN only;
-  // never exports password_hash, verification_token_hash, token_expires_at, session tokens, or API keys).
+  // 4. Build the extra sheets with strict masking across EVERY sheet, including for ADMIN:
+  // - Sensitive & identity-protected complaints mask ALL free-text, names, IDs, locations, costs, and URLs.
+  // - Normal rows omit ALL citizen names, phones, and emails and scrub embedded PII.
+  // - Never exports password_hash, verification_token_hash, token_expires_at, session tokens, or API keys.
   const assignmentRows = (snapshot.assignments as any[]).map((a: any) => {
     const info = complaintInfoById.get(a.complaint_id);
-    const toUser = userById.get(a.assigned_to_user_id);
-    const byUser = userById.get(a.assigned_by_user_id);
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     return {
       id: a.id,
       complaint_id: a.complaint_id,
       grievance_id: info?.grievance_id || null,
-      assigned_to_user_id: a.assigned_to_user_id,
-      assigned_to_name: toUser?.name || null,
-      assigned_by_user_id: a.assigned_by_user_id,
-      assigned_by_name: byUser?.name || null,
-      role: a.role,
-      notes: a.notes || null,
+      assigned_to_user_id: masked ? tok : safeActorId(a.assigned_to_user_id),
+      assigned_to_name: masked ? tok : nonCitizenName(a.assigned_to_user_id),
+      assigned_by_user_id: masked ? tok : safeActorId(a.assigned_by_user_id),
+      assigned_by_name: masked ? tok : nonCitizenName(a.assigned_by_user_id),
+      role: masked ? tok : a.role,
+      notes: masked ? (a.notes ? tok : null) : a.notes ? SecurityGuard.redactPiiText(String(a.notes)) : null,
       created_at_ist: formatIstTimestamp(a.created_at),
       updated_at_ist: formatIstTimestamp(a.updated_at),
     };
@@ -955,32 +1016,34 @@ export async function generateLiveExcelSnapshot(
 
   const statusHistoryRows = (snapshot.statusHistories as any[]).map((h: any) => {
     const info = complaintInfoById.get(h.complaint_id);
-    const changer = h.changed_by_id ? userById.get(h.changed_by_id) : null;
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     return {
       id: h.id,
       complaint_id: h.complaint_id,
       grievance_id: info?.grievance_id || null,
       from_status: h.from_status,
       to_status: h.to_status,
-      changed_by_id: h.changed_by_id || null,
-      changed_by_name: changer?.name || null,
-      remarks: h.remarks || null,
+      changed_by_id: masked ? tok : safeActorId(h.changed_by_id),
+      changed_by_name: masked ? tok : nonCitizenName(h.changed_by_id),
+      remarks: masked ? (h.remarks ? tok : null) : h.remarks ? SecurityGuard.redactPiiText(String(h.remarks)) : null,
       created_at_ist: formatIstTimestamp(h.created_at),
     };
   });
 
   const approvalRows = (snapshot.approvals as any[]).map((ap: any) => {
     const info = complaintInfoById.get(ap.complaint_id);
-    const approver = userById.get(ap.approver_id);
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     return {
       id: ap.id,
       complaint_id: ap.complaint_id,
       grievance_id: info?.grievance_id || null,
-      approver_id: ap.approver_id,
-      approver_name: approver?.name || null,
-      approval_type: ap.approval_type,
+      approver_id: masked ? tok : safeActorId(ap.approver_id),
+      approver_name: masked ? tok : nonCitizenName(ap.approver_id),
+      approval_type: masked ? tok : ap.approval_type,
       status: ap.status,
-      comments: ap.comments || null,
+      comments: masked ? (ap.comments ? tok : null) : ap.comments ? SecurityGuard.redactPiiText(String(ap.comments)) : null,
       approved_at_ist: formatIstTimestamp(ap.approved_at),
       created_at_ist: formatIstTimestamp(ap.created_at),
     };
@@ -988,23 +1051,24 @@ export async function generateLiveExcelSnapshot(
 
   const inspectionRows = (snapshot.inspections as any[]).map((ins: any) => {
     const info = complaintInfoById.get(ins.complaint_id);
-    const inspector = userById.get(ins.inspector_id);
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     return {
       id: ins.id,
       complaint_id: ins.complaint_id,
       grievance_id: info?.grievance_id || null,
-      inspector_id: ins.inspector_id,
-      inspector_name: inspector?.name || null,
+      inspector_id: masked ? tok : safeActorId(ins.inspector_id),
+      inspector_name: masked ? tok : nonCitizenName(ins.inspector_id),
       inspection_date_ist: formatIstTimestamp(ins.inspection_date),
-      findings: ins.findings,
-      estimated_cost: ins.estimated_cost ?? null,
-      recommended_action: ins.recommended_action,
-      location_verified: ins.location_verified ? 'TRUE' : 'FALSE',
-      problem_confirmed: ins.problem_confirmed ? 'TRUE' : 'FALSE',
-      severity: ins.severity,
-      required_work: ins.required_work || null,
-      materials_required: ins.materials_required || null,
-      notes: ins.notes || null,
+      findings: masked ? tok : SecurityGuard.redactPiiText(String(ins.findings || '')),
+      estimated_cost: masked ? null : ins.estimated_cost ?? null,
+      recommended_action: masked ? tok : SecurityGuard.redactPiiText(String(ins.recommended_action || '')),
+      location_verified: masked ? null : ins.location_verified ? 'TRUE' : 'FALSE',
+      problem_confirmed: masked ? null : ins.problem_confirmed ? 'TRUE' : 'FALSE',
+      severity: masked ? tok : ins.severity,
+      required_work: masked ? (ins.required_work ? tok : null) : ins.required_work ? SecurityGuard.redactPiiText(String(ins.required_work)) : null,
+      materials_required: masked ? (ins.materials_required ? tok : null) : ins.materials_required ? SecurityGuard.redactPiiText(String(ins.materials_required)) : null,
+      notes: masked ? (ins.notes ? tok : null) : ins.notes ? SecurityGuard.redactPiiText(String(ins.notes)) : null,
       is_verified: ins.is_verified ? 'TRUE' : 'FALSE',
       created_at_ist: formatIstTimestamp(ins.created_at),
       updated_at_ist: formatIstTimestamp(ins.updated_at),
@@ -1013,17 +1077,18 @@ export async function generateLiveExcelSnapshot(
 
   const humanReviewRows = (snapshot.humanReviews as any[]).map((hr: any) => {
     const info = complaintInfoById.get(hr.complaint_id);
-    const reviewer = hr.reviewer_id ? userById.get(hr.reviewer_id) : null;
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     return {
       id: hr.id,
       complaint_id: hr.complaint_id,
       grievance_id: info?.grievance_id || null,
-      reviewer_id: hr.reviewer_id || null,
-      reviewer_name: reviewer?.name || null,
+      reviewer_id: masked ? tok : safeActorId(hr.reviewer_id),
+      reviewer_name: masked ? tok : nonCitizenName(hr.reviewer_id),
       status: hr.status,
-      review_reason: hr.review_reason,
-      findings: hr.findings || null,
-      recommendation: hr.recommendation || null,
+      review_reason: masked ? tok : SecurityGuard.redactPiiText(String(hr.review_reason || '')),
+      findings: masked ? (hr.findings ? tok : null) : hr.findings ? SecurityGuard.redactPiiText(String(hr.findings)) : null,
+      recommendation: masked ? (hr.recommendation ? tok : null) : hr.recommendation ? SecurityGuard.redactPiiText(String(hr.recommendation)) : null,
       reviewed_at_ist: formatIstTimestamp(hr.reviewed_at),
       created_at_ist: formatIstTimestamp(hr.created_at),
     };
@@ -1061,36 +1126,52 @@ export async function generateLiveExcelSnapshot(
     };
   });
 
-  // Include ALL feedback rows unmasked (linked and unlinked) for authorized ADMIN export
-  const feedbackRows = (snapshot.feedbacks as any[]).map((f: any) => ({
-    id: f.id,
-    grievance_id: f.grievance_id || null,
-    complaint_id: f.complaint_id || null,
-    is_linked_to_complaint: f.complaint_id ? 'TRUE' : 'FALSE',
-    rating: f.rating,
-    citizen_name: f.citizen_name || null,
-    comment: f.comment || null,
-    reopened: f.reopened ? 'TRUE' : 'FALSE',
-    created_at_ist: formatIstTimestamp(f.created_at),
-  }));
+  // Mask ALL citizen names in Feedback; mask unlinked feedback rows with REDACTED_UNLINKED
+  // and mask feedback linked to sensitive/identity-protected complaints.
+  const feedbackRows = (snapshot.feedbacks as any[]).map((f: any) => {
+    const isUnlinked = !f.complaint_id;
+    const info = f.complaint_id ? complaintInfoById.get(f.complaint_id) : undefined;
+    const masked = isUnlinked || Boolean(info?.isMasked);
+    const tok = isUnlinked ? REDACTED_UNLINKED : info?.redactToken || REDACTED_SENSITIVE;
+    return {
+      id: f.id,
+      grievance_id: isUnlinked ? REDACTED_UNLINKED : f.grievance_id || null,
+      complaint_id: f.complaint_id || null,
+      is_linked_to_complaint: isUnlinked ? 'FALSE' : 'TRUE',
+      rating: masked ? null : f.rating,
+      citizen_name: null,
+      comment: masked
+        ? f.comment
+          ? tok
+          : null
+        : f.comment
+        ? SecurityGuard.redactPiiText(String(f.comment))
+        : null,
+      reopened: masked ? null : f.reopened ? 'TRUE' : 'FALSE',
+      created_at_ist: formatIstTimestamp(f.created_at),
+    };
+  });
 
+  // Omit ALL citizen identities (names, emails, raw user IDs) from Upvotes
   const upvoteRows = (snapshot.upvotes as any[]).map((u: any) => {
     const info = complaintInfoById.get(u.complaint_id);
-    const voter = userById.get(u.user_id);
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     return {
       id: u.id,
       complaint_id: u.complaint_id,
       grievance_id: info?.grievance_id || null,
-      user_id: u.user_id,
-      user_name: voter?.name || null,
-      user_email: voter?.email || null,
+      user_id: masked ? tok : '[REDACTED]',
+      user_name: null,
+      user_email: null,
       created_at_ist: formatIstTimestamp(u.created_at),
     };
   });
 
   const evidenceSheetRows = (snapshot.evidenceRows as any[]).map((ev: any) => {
     const info = complaintInfoById.get(ev.complaint_id);
-    const uploader = ev.uploaded_by_id ? userById.get(ev.uploaded_by_id) : null;
+    const masked = Boolean(info?.isMasked);
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
     const rawUrl = String(ev.file_url || '');
     const isDataUri = /^data:/i.test(rawUrl);
     const truncated = rawUrl.length > EXCEL_MAX_CELL_TEXT;
@@ -1098,15 +1179,23 @@ export async function generateLiveExcelSnapshot(
       id: ev.id,
       complaint_id: ev.complaint_id,
       grievance_id: info?.grievance_id || null,
-      file_type: ev.file_type,
-      file_url: truncated
+      file_type: masked ? tok : ev.file_type,
+      file_url: masked
+        ? tok
+        : truncated
         ? `${rawUrl.slice(0, EXCEL_MAX_CELL_TEXT)}...[TRUNCATED:${rawUrl.length}_chars]`
         : rawUrl || null,
-      is_inline_data_uri: isDataUri ? 'TRUE' : 'FALSE',
-      raw_length: rawUrl.length,
-      caption: ev.caption || null,
-      uploaded_by_id: ev.uploaded_by_id || null,
-      uploaded_by_name: uploader?.name || null,
+      is_inline_data_uri: masked ? null : isDataUri ? 'TRUE' : 'FALSE',
+      raw_length: masked ? null : rawUrl.length,
+      caption: masked
+        ? ev.caption
+          ? tok
+          : null
+        : ev.caption
+        ? SecurityGuard.redactPiiText(String(ev.caption))
+        : null,
+      uploaded_by_id: masked ? tok : safeActorId(ev.uploaded_by_id),
+      uploaded_by_name: masked ? tok : nonCitizenName(ev.uploaded_by_id),
       is_internal: ev.is_internal ? 'TRUE' : 'FALSE',
       created_at_ist: formatIstTimestamp(ev.created_at),
     };
@@ -1158,9 +1247,10 @@ export async function generateLiveExcelSnapshot(
     { key: 'source', value: 'Neon PostgreSQL (Prisma RepeatableRead READ ONLY snapshot)' },
     { key: 'exported_by_user_id', value: adminUser.id },
     { key: 'exported_by_role', value: adminUser.role },
-    { key: 'masking_mode', value: 'UNMASKED_ADMIN_FULL_EXPORT' },
-    { key: 'unlinked_feedback_policy', value: 'INCLUDED_UNMASKED' },
-    { key: 'security_warning', value: 'CONFIDENTIAL: Contains unmasked sensitive, identity-protected, and citizen PII. Store securely and do not share or commit.' },
+    { key: 'masking_mode', value: 'STRICT_PROTECTED_MASKED_NO_CITIZEN_PII' },
+    { key: 'unlinked_feedback_policy', value: 'MASKED_REDACTED_UNLINKED' },
+    { key: 'citizen_pii_policy', value: 'ALL_CITIZEN_NAMES_PHONES_EMAILS_OMITTED' },
+    { key: 'security_warning', value: 'All sensitive/identity-protected complaints and citizen PII are masked across every sheet, including for ADMIN.' },
     { key: 'reimport_policy', value: 'BLOCKED (data_origin=NEON_LIVE_EXPORT rejected by importer)' },
     { key: 'notice', value: 'Data returns to Neon only through the validated Excel import workflow.' },
     ...Object.entries(rowCounts).map(([sheet, count]) => ({ key: `rows_${sheet}`, value: count })),
@@ -1441,7 +1531,7 @@ export async function generateLiveExcelSnapshot(
       new_values: JSON.stringify({
         export_id: exportId,
         exported_at_ist: exportedAtIst,
-        masking_mode: 'UNMASKED_ADMIN_FULL_EXPORT',
+        masking_mode: 'STRICT_PROTECTED_MASKED_NO_CITIZEN_PII',
         neon_verified: true,
         row_counts: rowCounts,
         size_bytes: buffer.length,

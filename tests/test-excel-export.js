@@ -497,9 +497,11 @@ async function main() {
     const nonBlank4ColRows = mc1.rows.filter(
       (r) => r.sensitive && r.identity_hiding && r.default_priority && r.auto_resolution_allowed
     ).length;
+    const expectedCatMasterCount = await prisma.grievanceCategoryMaster.count();
     assert(
       '4 Policy Columns: sensitive, identity_hiding, default_priority, auto_resolution_allowed enforced & synced with Category_Policy_Master',
-      cpm1.rows.length === 30 &&
+      cpm1.rows.length === expectedCatMasterCount &&
+        cpm1.rows.length >= 30 &&
         cpmC001?.sensitive === 'FALSE' &&
         cpmC001?.identity_hiding === 'FALSE' &&
         cpmC001?.default_priority === 'HIGH' &&
@@ -518,10 +520,10 @@ async function main() {
         c2Row?.default_priority === 'HIGH' &&
         c2Row?.auto_resolution_allowed === 'TRUE' &&
         c3Row?.sensitive === 'TRUE' &&
-        c3Row?.default_priority === 'CRITICAL' &&
+        c3Row?.default_priority === null &&
         c3Row?.auto_resolution_allowed === 'FALSE' &&
-        nonBlank4ColRows >= mc1.rows.length - 5,
-      '30 master rows, 0 unsafe auto-res rows, c1/c2/c3 match master 4 columns',
+        nonBlank4ColRows >= mc1.rows.length - 10,
+      `master rows=${expectedCatMasterCount}, 0 unsafe auto-res rows, c1/c2/c3 match master 4 columns (c3 default_priority masked)`,
       `cpmRows=${cpm1.rows.length}, unsafeMc=${unsafeMasterRows.length}, unsafeCpm=${unsafeCpmRows.length}, c1=[${c1Row?.sensitive},${c1Row?.identity_hiding},${c1Row?.default_priority},${c1Row?.auto_resolution_allowed}], c2=[${c2Row?.category_id},${c2Row?.default_priority},${c2Row?.auto_resolution_allowed}], c3=[${c3Row?.sensitive},${c3Row?.default_priority},${c3Row?.auto_resolution_allowed}], populated4Cols=${nonBlank4ColRows}/${mc1.rows.length}`
     );
 
@@ -567,9 +569,9 @@ async function main() {
       `found=${Boolean(c2Row)}, token=${c2.token}`
     );
 
-    // Approved ADMIN live Excel policy (2026-12-30): ALL complaint, citizen, sensitive,
-    // identity-protected, location, and evidence fields visible unmasked across ALL 14 sheets;
-    // zero [REDACTED - ...] tokens; zero password hashes / tokens / secret keys leaked.
+    // Strict Step 1 privacy policy: ALL sensitive & identity-protected data masked across ALL sheets
+    // (including for ADMIN), ALL citizen names/phones/emails omitted on normal AND protected rows,
+    // unlinked feedback masked with [REDACTED - UNLINKED], zero auth secrets leaked.
     let fullTextAllSheets = '';
     for (const ws of wb1.worksheets) {
       ws.eachRow((row) => {
@@ -581,15 +583,41 @@ async function main() {
     const leakedAuthSecrets = ['scrypt$', 'verification_token_hash', 'password_hash', 'AIza'].filter((s) =>
       fullTextAllSheets.includes(s)
     );
-    const remainingRedactedMarkers = [
-      '[REDACTED - SENSITIVE]',
-      '[REDACTED - IDENTITY PROTECTED]',
-      '[REDACTED - CITIZEN]',
-      '[REDACTED - UNLINKED]',
+    const forbiddenPlaintext = [
+      `SECRET_PHRASE_${RUN_TAG}`,
+      `SECRET_CITIZEN_DETAIL_${RUN_TAG}`,
+      'SecretSpot99',
+      'SecretWard99',
+      `SECRET_APPROVAL_${RUN_TAG}`,
+      `SECRET_INSPECTION_${RUN_TAG}`,
+      `SECRET_ACTION_${RUN_TAG}`,
+      `SECRET_HR_REASON_${RUN_TAG}`,
+      `SECRET_HR_FINDING_${RUN_TAG}`,
+      `SECRET_HR_REC_${RUN_TAG}`,
+      `WHISTLE_TEXT_${RUN_TAG}`,
+      whistleName,
+      '9876543210',
+      `leak-${RUN_TAG}@example.invalid`,
+      `PrivateSpot99_${RUN_TAG}`,
+      `WHISTLE_APPROVAL_${RUN_TAG}`,
+      `WHISTLE_INSPECTION_${RUN_TAG}`,
+      `WHISTLE_ACTION_${RUN_TAG}`,
+      `WHISTLE_HR_REASON_${RUN_TAG}`,
+      `WHISTLE_HR_FINDING_${RUN_TAG}`,
+      `WHISTLE_HR_REC_${RUN_TAG}`,
+      `WHISTLE_HIST_REMARK_${RUN_TAG}`,
+      `WHISTLE_FB_${RUN_TAG}`,
+      `WHISTLE_EVIDENCE_${RUN_TAG}`,
+      `evidence-${RUN_TAG}.jpg`,
+      `Fake Export Citizen 1 ${RUN_TAG}`,
+      `Fake Export Citizen 2 ${RUN_TAG}`,
+      cit1Email,
+      cit2Email,
     ].filter((s) => fullTextAllSheets.includes(s));
 
     const c4Row = mc1.rows.find((r) => r.grievance_id === c4.complaint_id);
     const c4Meta = cm1.rows.find((r) => r.grievance_id === c4.complaint_id);
+    const c1MetaCheck = cm1.rows.find((r) => r.grievance_id === c1.token);
     const shRows1 = sheetToObjects(wb1.getWorksheet('Status_History')).rows;
     const c4Sh = shRows1.filter((r) => r.grievance_id === c4.complaint_id);
     const hrRows1 = sheetToObjects(wb1.getWorksheet('Human_Reviews')).rows;
@@ -608,40 +636,44 @@ async function main() {
     const evRows1 = sheetToObjects(wb1.getWorksheet('Evidence')).rows;
     const c4Ev = evRows1.find((r) => r.complaint_id === c4.id);
     const unlinkedOut = fbRows1.filter((r) => r.is_linked_to_complaint === 'FALSE');
-    const unlinkedVisible = unlinkedOut.every(
-      (r) => !String(r.citizen_name || '').includes('[REDACTED -') && !String(r.comment || '').includes('[REDACTED -')
+    const unlinkedMaskedOk = unlinkedOut.every(
+      (r) =>
+        (r.citizen_name === null || r.citizen_name === '') &&
+        (!r.comment || r.comment === '[REDACTED - UNLINKED]')
     );
+    const allCitizenFieldsEmpty =
+      cm1.rows.every((r) => !r.citizen_name && !r.citizen_phone && !r.citizen_email) &&
+      fbRows1.every((r) => !r.citizen_name) &&
+      upRows1.every((r) => !r.user_name && !r.user_email);
 
+    const c3Tok = c3Row?.identity_hiding === 'TRUE' ? '[REDACTED - IDENTITY PROTECTED]' : '[REDACTED - SENSITIVE]';
     assert(
-      'ADMIN unmasked export: ALL sensitive, identity-protected, citizen PII, locations & evidence visible across 15 sheets (0 REDACTED, 0 auth secrets)',
+      'Step 1 Privacy: ALL sensitive/identity-protected rows masked & ZERO citizen names/phones/emails across 15 sheets (incl. ADMIN)',
       leakedAuthSecrets.length === 0 &&
-        remainingRedactedMarkers.length === 0 &&
-        String(c3Row?.complaint_text || '').includes(`SECRET_CITIZEN_DETAIL_${RUN_TAG}`) &&
-        String(c3Meta?.description || '').includes(`SECRET_PHRASE_${RUN_TAG}`) &&
-        String(c3Row?.broad_location_locality || '').includes('SecretSpot99') &&
-        c3Meta?.citizen_email === cit1Email &&
-        c3Meta?.citizen_name === `Fake Export Citizen 1 ${RUN_TAG}` &&
-        c3Ap.some((r) => String(r.comments || '').includes(`SECRET_APPROVAL_${RUN_TAG}`)) &&
-        c3Ins.some((r) => String(r.findings || '').includes(`SECRET_INSPECTION_${RUN_TAG}`) && r.estimated_cost !== null) &&
-        c3Hr.some((r) => String(r.review_reason || '').includes(`SECRET_HR_REASON_${RUN_TAG}`)) &&
-        String(c4Row?.complaint_text || '').includes(`WHISTLE_TEXT_${RUN_TAG}`) &&
-        String(c4Row?.broad_location_locality || '').includes(`PrivateSpot99_${RUN_TAG}`) &&
-        c4Meta?.citizen_email === cit2Email &&
-        c4Meta?.citizen_name === `Fake Export Citizen 2 ${RUN_TAG}` &&
-        c4Sh.some((r) => r.changed_by_name === `Fake Export Citizen 2 ${RUN_TAG}` && String(r.remarks || '').includes(`WHISTLE_HIST_REMARK_${RUN_TAG}`)) &&
-        c4Ap.some((r) => String(r.comments || '').includes(`WHISTLE_APPROVAL_${RUN_TAG}`)) &&
-        c4Ins.some((r) => String(r.findings || '').includes(`WHISTLE_INSPECTION_${RUN_TAG}`)) &&
-        c4Hr.some((r) => String(r.review_reason || '').includes(`WHISTLE_HR_REASON_${RUN_TAG}`)) &&
-        c4Fb?.citizen_name === whistleName &&
-        String(c4Fb?.comment || '').includes(`WHISTLE_FB_${RUN_TAG}`) &&
-        c4Up?.user_id === cit2User.id &&
-        c4Up?.user_email === cit2Email &&
-        String(c4Ev?.caption || '').includes(`WHISTLE_EVIDENCE_${RUN_TAG}`) &&
-        String(c4Ev?.file_url || '').includes(`evidence-${RUN_TAG}.jpg`) &&
+        forbiddenPlaintext.length === 0 &&
+        allCitizenFieldsEmpty &&
+        c1MetaCheck?.citizen_id === '[REDACTED]' &&
+        c3Row?.complaint_text === c3Tok &&
+        c3Meta?.description === c3Tok &&
+        c3Row?.broad_location_locality === c3Tok &&
+        c3Ap.every((r) => !r.comments || r.comments === c3Tok) &&
+        c3Ins.every((r) => r.findings === c3Tok && r.estimated_cost === null) &&
+        c3Hr.every((r) => r.review_reason === c3Tok) &&
+        c4Row?.complaint_text === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Row?.broad_location_locality === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Meta?.citizen_id === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Sh.every((r) => r.changed_by_name === '[REDACTED - IDENTITY PROTECTED]' && (!r.remarks || r.remarks === '[REDACTED - IDENTITY PROTECTED]')) &&
+        c4Ap.every((r) => !r.comments || r.comments === '[REDACTED - IDENTITY PROTECTED]') &&
+        c4Ins.every((r) => r.findings === '[REDACTED - IDENTITY PROTECTED]') &&
+        c4Hr.every((r) => r.review_reason === '[REDACTED - IDENTITY PROTECTED]') &&
+        c4Fb?.comment === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Up?.user_id === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Ev?.caption === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Ev?.file_url === '[REDACTED - IDENTITY PROTECTED]' &&
         (!unlinkedFbSample || unlinkedOut.length > 0) &&
-        unlinkedVisible,
-      '0 REDACTED markers, 0 auth secrets, c3/c4/citizen PII/locations/evidence all visible',
-      `authLeaks=${JSON.stringify(leakedAuthSecrets)}, redactedLeft=${JSON.stringify(remainingRedactedMarkers)}, c3TextOk=${String(c3Row?.complaint_text || '').includes(`SECRET_CITIZEN_DETAIL_${RUN_TAG}`)}, c3DescOk=${String(c3Meta?.description || '').includes(`SECRET_PHRASE_${RUN_TAG}`)}, c4TextOk=${String(c4Row?.complaint_text || '').includes(`WHISTLE_TEXT_${RUN_TAG}`)}, c4EmailOk=${c4Meta?.citizen_email === cit2Email}, c4EvOk=${Boolean(c4Ev)}, unlinkedRows=${unlinkedOut.length}, unlinkedVisible=${unlinkedVisible}`
+        unlinkedMaskedOk,
+      '0 auth secrets, 0 forbidden plaintext, 0 citizen PII fields, c3/c4/unlinked strictly masked',
+      `authLeaks=${JSON.stringify(leakedAuthSecrets)}, plaintextLeaks=${JSON.stringify(forbiddenPlaintext)}, allCitizenFieldsEmpty=${allCitizenFieldsEmpty}, unlinkedMaskedOk=${unlinkedMaskedOk}, c3Tok=${c3Tok}`
     );
 
     // Check Officers & Departments sheets exclude emails, phones & tokens

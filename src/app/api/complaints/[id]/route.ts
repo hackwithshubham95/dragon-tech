@@ -123,23 +123,16 @@ export async function GET(
     }
 
     if (!sessionUser) {
-      const pii = complaint.citizen
-        ? SecurityGuard.maskPii({
-            name: complaint.citizen.name,
-            phone: complaint.citizen.phone,
-            email: complaint.citizen.email,
-          })
-        : null;
       const masked = {
         ...complaint,
-        citizen: complaint.citizen && pii
-          ? {
-              ...complaint.citizen,
-              name: pii.maskedName,
-              phone: pii.maskedPhone,
-              email: pii.maskedEmail,
-            }
+        citizen_id: '',
+        original_text: SecurityGuard.redactPiiText(String(complaint.original_text || '')),
+        description: SecurityGuard.redactPiiText(String(complaint.description || '')),
+        location: SecurityGuard.redactPiiText(String(complaint.location || '')),
+        citizen: complaint.citizen
+          ? { id: '', name: 'Protected identity', phone: '', email: '' }
           : null,
+        identity_masked: true,
       };
       return NextResponse.json({ complaint: masked });
     }
@@ -147,6 +140,19 @@ export async function GET(
     if (isSensitive && !isOwner) {
       return NextResponse.json({
         complaint: SecurityGuard.maskSensitivePrismaForAuthorizedScreen(complaint),
+      });
+    }
+
+    if (!isOwner) {
+      return NextResponse.json({
+        complaint: {
+          ...complaint,
+          citizen_id: '',
+          citizen: complaint.citizen
+            ? { id: '', name: 'Protected identity', phone: '', email: '' }
+            : null,
+          identity_masked: true,
+        },
       });
     }
 

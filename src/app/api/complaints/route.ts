@@ -44,6 +44,7 @@ export async function GET(req: NextRequest) {
     const sessionUser = getAuthenticatedUser(req);
 
     // Citizens can strictly only see their own complaints; unauthenticated public callers cannot read sensitive cases
+    const andClauses: any[] = [];
     if (sessionUser?.role === 'CITIZEN') {
       if (citizen_id && citizen_id !== sessionUser.id) {
         return NextResponse.json(
@@ -53,7 +54,7 @@ export async function GET(req: NextRequest) {
       }
       where.citizen_id = sessionUser.id;
     } else if (!sessionUser) {
-      where.sensitive_flag = false;
+      andClauses.push({ sensitive_flag: false, identity_protection_flag: false });
       if (citizen_id) {
         return NextResponse.json(
           { error: 'Authentication required to filter by citizen_id.' },
@@ -69,22 +70,32 @@ export async function GET(req: NextRequest) {
     }
 
     if (escalatedOnly) {
-      where.OR = [
-        { status: 'ESCALATED' },
-        { urgency: 'EMERGENCY' },
-        { priority: 'CRITICAL' },
-        { sensitive_flag: true },
-      ];
+      andClauses.push({
+        OR: sessionUser
+          ? [
+              { status: 'ESCALATED' },
+              { urgency: 'EMERGENCY' },
+              { priority: 'CRITICAL' },
+              { sensitive_flag: true },
+            ]
+          : [{ status: 'ESCALATED' }, { urgency: 'EMERGENCY' }, { priority: 'CRITICAL' }],
+      });
     }
 
     if (search) {
-      where.OR = [
-        { complaint_id: containsInsensitive(search) },
-        { original_text: containsInsensitive(search) },
-        { description: containsInsensitive(search) },
-        { location: containsInsensitive(search) },
-        { category: containsInsensitive(search) },
-      ];
+      andClauses.push({
+        OR: [
+          { complaint_id: containsInsensitive(search) },
+          ...(sessionUser ? [{ original_text: containsInsensitive(search) }] : []),
+          { description: containsInsensitive(search) },
+          { location: containsInsensitive(search) },
+          { category: containsInsensitive(search) },
+        ],
+      });
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
 
     const complaints = await prisma.complaint.findMany({
@@ -111,23 +122,15 @@ export async function GET(req: NextRequest) {
     });
 
     const sanitizedComplaints = !sessionUser
-      ? complaints.map((c) => {
-          if (!c.citizen) return c;
-          const pii = SecurityGuard.maskPii({
-            name: c.citizen.name,
-            phone: c.citizen.phone,
-            email: c.citizen.email,
-          });
-          return {
-            ...c,
-            citizen: {
-              ...c.citizen,
-              name: pii.maskedName,
-              phone: pii.maskedPhone,
-              email: pii.maskedEmail,
-            },
-          };
-        })
+      ? complaints.map((c) => ({
+          ...c,
+          citizen_id: '',
+          original_text: SecurityGuard.redactPiiText(String(c.original_text || '')),
+          description: SecurityGuard.redactPiiText(String(c.description || '')),
+          location: SecurityGuard.redactPiiText(String(c.location || '')),
+          citizen: c.citizen ? { id: '', name: 'Protected identity', phone: '', email: '' } : c.citizen,
+          identity_masked: true,
+        }))
       : complaints.map((c) => {
           const isOwner = Boolean(sessionUser && c.citizen_id === sessionUser.id);
           if (!isOwner && SecurityGuard.isSensitiveComplaintRecord(c)) {
@@ -135,6 +138,14 @@ export async function GET(req: NextRequest) {
               return SecurityGuard.redactSensitivePrismaComplaint(c);
             }
             return SecurityGuard.maskSensitivePrismaForAuthorizedScreen(c);
+          }
+          if (!isOwner) {
+            return {
+              ...c,
+              citizen_id: '',
+              citizen: c.citizen ? { id: '', name: 'Protected identity', phone: '', email: '' } : c.citizen,
+              identity_masked: true,
+            };
           }
           return c;
         });
