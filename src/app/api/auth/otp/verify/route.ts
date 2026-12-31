@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
     const resolvedRole =
       portal === 'admin'
         ? resolveEffectiveStaffRole(user.role as UserRole, staffPosition)
-        : ({ ok: true as const, role: user.role as UserRole, scopedFromAdmin: false });
+        : ({ ok: true as const, role: 'CITIZEN' as UserRole, scopedFromAdmin: false });
     if (!resolvedRole.ok) {
       return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
     }
@@ -97,8 +97,8 @@ export async function POST(req: NextRequest) {
       email: user.email,
       role: resolvedRole.role,
       phone: user.phone || null,
-      department_id: user.department_id || null,
-      officer_id: user.officer?.id || null,
+      department_id: resolvedRole.role === 'CITIZEN' ? null : user.department_id || null,
+      officer_id: resolvedRole.role === 'CITIZEN' ? null : user.officer?.id || null,
     };
 
     const redirectUrl = getDefaultDashboardPath(resolvedRole.role);

@@ -129,7 +129,7 @@ export default function LoginView() {
       // Synthetic @jansahayak.gov.in demo accounts sign in cleanly right after password verification
       if (data.otpRequired === false && data.user) {
         await refreshProfile();
-        if (data.user.role !== 'CITIZEN') {
+        if (portal === 'admin' && data.user.role !== 'CITIZEN') {
           router.push(data.redirectUrl || '/admin');
         } else {
           router.push('/');
@@ -279,7 +279,7 @@ export default function LoginView() {
         return;
       }
       await refreshProfile();
-      if (data.user.role !== 'CITIZEN') {
+      if (portal === 'admin' && data.user.role !== 'CITIZEN') {
         router.push(data.redirectUrl || '/admin');
       } else {
         router.push('/');
