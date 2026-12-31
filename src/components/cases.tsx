@@ -46,10 +46,12 @@ export function SlaBar({ g, compact }: { g: Grievance; compact?: boolean }) {
   );
 }
 
-export function StageTrack({ stage }: { stage: string }) {
+export function StageTrack({ stage, priority }: { stage: string; priority?: string | null }) {
   const { tStage } = useI18n();
   const idx = stageIndex(stage);
-  const steps = STAGE_ORDER.filter((s) => s !== 'triaged');
+  const p = String(priority || '').trim().toLowerCase();
+  const skipInspection = p === 'low' || p === 'medium';
+  const steps = STAGE_ORDER.filter((s) => s !== 'triaged' && (!skipInspection || s !== 'inspection'));
   return (
     <div className="flex items-start gap-0 overflow-x-auto pb-2">
       {steps.map((s, i) => {

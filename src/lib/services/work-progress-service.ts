@@ -16,6 +16,18 @@ export const WORK_PROGRESS_STAGES = [
   { number: 8, key: 'CLOSED_WITH_FEEDBACK', label: 'Closed with Feedback' },
 ] as const;
 
+/**
+ * Dynamic Site Inspection rule:
+ * - HIGH / CRITICAL priority (or EMERGENCY urgency) => Stage 3 (Site Inspection) REQUIRED (8 stages)
+ * - LOW / MEDIUM priority => Stage 3 (Site Inspection) SKIPPED from working process (7 stages)
+ * Stage 3 DB row is preserved so changing priority automatically hides/restores it.
+ */
+export function isSiteInspectionRequired(priority?: string | null, urgency?: string | null): boolean {
+  const p = String(priority || '').trim().toUpperCase();
+  const u = String(urgency || '').trim().toUpperCase();
+  return p === 'HIGH' || p === 'CRITICAL' || u === 'HIGH' || u === 'EMERGENCY' || u === 'CRITICAL';
+}
+
 export type StageStatus =
   | 'PENDING'
   | 'IN_PROGRESS'
@@ -247,13 +259,19 @@ export class WorkProgressService {
       }),
     ]);
 
+    const siteInspectionRequired = isSiteInspectionRequired(complaint.priority, complaint.urgency);
+    const filterStagesForPriority = <T extends { stage_number: number }>(rows: T[]) =>
+      siteInspectionRequired ? rows : rows.filter((s) => s.stage_number !== 3);
+
     const activeCycle = cycles.find((c) => c.is_active) || cycles[0];
     const activeCycleNum = activeCycle?.cycle_number || 1;
-    const activeStages = allStages.filter((s) => s.cycle_number === activeCycleNum);
+    const activeStages = filterStagesForPriority(
+      allStages.filter((s) => s.cycle_number === activeCycleNum)
+    );
 
     const applicableStages = activeStages.filter((s) => s.status !== 'NOT_REQUIRED');
     const completedCount = applicableStages.filter((s) => s.status === 'COMPLETED').length;
-    const totalApplicable = applicableStages.length || 8;
+    const totalApplicable = applicableStages.length || (siteInspectionRequired ? 8 : 7);
     const currentStageRow =
       activeStages.find((s) => s.status !== 'COMPLETED' && s.status !== 'NOT_REQUIRED') ||
       activeStages[activeStages.length - 1];
@@ -352,6 +370,9 @@ export class WorkProgressService {
           title: complaint.description?.slice(0, 100) || complaint.category,
           category: complaint.category,
           status: complaint.status,
+          priority: complaint.priority,
+          urgency: complaint.urgency,
+          site_inspection_required: siteInspectionRequired,
           department: complaint.department
             ? {
                 id: complaint.department.id,
@@ -398,9 +419,9 @@ export class WorkProgressService {
           started_at: c.started_at.toISOString(),
           closed_at: c.closed_at ? c.closed_at.toISOString() : null,
           reopen_reason: c.reopen_reason,
-          stages: allStages
-            .filter((s) => s.cycle_number === c.cycle_number)
-            .map(formatStage),
+          stages: filterStagesForPriority(
+            allStages.filter((s) => s.cycle_number === c.cycle_number)
+          ).map(formatStage),
         })),
       },
     };
@@ -438,6 +459,14 @@ export class WorkProgressService {
     }
 
     const { stageNumber, newStatus, actor } = params;
+    const siteInspectionRequired = isSiteInspectionRequired(complaint.priority, complaint.urgency);
+    if (stageNumber === 3 && !siteInspectionRequired) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Site Inspection is not part of the workflow for LOW or MEDIUM priority complaints.',
+      };
+    }
     if (stageNumber < 3 || stageNumber > 8) {
       return {
         ok: false as const,
@@ -511,10 +540,12 @@ export class WorkProgressService {
           orderBy: { stage_number: 'asc' },
         });
 
-        // Prerequisite check: all prior stages 1..(stageNumber-1) must be COMPLETED or NOT_REQUIRED
+        // Prerequisite check: all prior applicable stages 1..(stageNumber-1) must be COMPLETED or NOT_REQUIRED
+        // (Skips Stage 3 Site Inspection when priority is LOW/MEDIUM.)
         const blockingPrior = stages.find(
           (s) =>
             s.stage_number < stageNumber &&
+            (siteInspectionRequired || s.stage_number !== 3) &&
             s.status !== 'COMPLETED' &&
             s.status !== 'NOT_REQUIRED'
         );

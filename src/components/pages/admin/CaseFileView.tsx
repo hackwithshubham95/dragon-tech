@@ -310,7 +310,7 @@ export default function CaseFileView({ id }: { id: string }) {
           )}
 
           <div className="mt-6 pt-5 border-t border-line">
-            <StageTrack stage={g.stage} />
+            <StageTrack stage={g.stage} priority={g.priority} />
           </div>
         </Card>
 

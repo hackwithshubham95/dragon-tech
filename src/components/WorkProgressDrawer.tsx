@@ -56,6 +56,9 @@ interface WorkProgressPayload {
     title: string;
     category: string;
     status: string;
+    priority?: string;
+    urgency?: string;
+    site_inspection_required?: boolean;
     department: { id: string; code: string; name: string } | null;
     ward: { id: string; zone_code: string; name: string } | null;
     location: string;
@@ -320,6 +323,18 @@ export default function WorkProgressDrawer({
                   {data.summary.completed_count} of {data.summary.total_applicable} completed
                 </span>
               )}
+              {data?.complaint.priority && (
+                <span
+                  className={`text-[10.5px] font-bold px-2 py-0.5 rounded border uppercase ${
+                    data.complaint.site_inspection_required
+                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {data.complaint.priority}
+                  {data.complaint.site_inspection_required === false ? ' · Inspection skipped' : ''}
+                </span>
+              )}
             </div>
             <h2 className="text-base font-bold text-slate-900 mt-1.5 truncate">
               {data?.complaint.title || 'Work Progress Timeline'}
@@ -358,7 +373,7 @@ export default function WorkProgressDrawer({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {loading && (
             <div className="py-12 text-center text-sm text-slate-500">
-              Loading 8-stage work progress...
+              Loading work progress...
             </div>
           )}
 
@@ -407,7 +422,8 @@ export default function WorkProgressDrawer({
               )}
 
               <div className="relative space-y-3">
-                {stagesToShow.map((stage) => {
+                {stagesToShow.map((stage, stageIdx) => {
+                  const displayNumber = stageIdx + 1;
                   const vis = getStageVisual(
                     stage,
                     data.summary.current_stage_number,
@@ -441,7 +457,7 @@ export default function WorkProgressDrawer({
                           </span>
                           <div>
                             <p className="text-xs font-bold text-slate-900">
-                              {stage.stage_number}. {stage.name}
+                              {displayNumber}. {stage.name}
                             </p>
                             <p className="text-[11px] text-slate-500">
                               {stage.completed_at
