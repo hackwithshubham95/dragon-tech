@@ -457,6 +457,7 @@ async function main() {
       'Assignments', 'Status_History', 'Approvals', 'Inspections',
       'Human_Reviews', 'Departments', 'Officers', 'Feedback', 'Upvotes', 'Evidence',
       'Category_Policy_Master',
+      'Policy_State', 'Intake_Answers', 'Escalations', 'Work_Orders', 'Policy_Version_Log',
     ];
     const sheetNames1 = wb1.worksheets.map((w) => w.name);
     const mc1 = sheetToObjects(wb1.getWorksheet('Master_Complaints'));
@@ -467,7 +468,7 @@ async function main() {
     const c3Meta = cm1.rows.find((r) => r.grievance_id === c3.token);
 
     assert(
-      '2. Appears in Master_Complaints with template formatting, 15 sheets, 0 formulas, compact validations',
+      '2. Appears in Master_Complaints with template formatting, 20 sheets, 0 formulas, compact validations',
       JSON.stringify(sheetNames1) === JSON.stringify(expectedSheets) &&
         mc1.headers.length === 33 &&
         zip1.formulaTagCount === 0 &&
@@ -480,7 +481,7 @@ async function main() {
         c1Row.data_origin === 'NEON_LIVE_EXPORT' &&
         String(c1Row.complaint_text).startsWith("'") &&
         wb1.getWorksheet('Master_Complaints').autoFilter === 'A1:AG1',
-      '15 sheets, 33 cols, 0 formulas, 10 compact validations, C004, WTR->D002, taluka=Nanded, formula neutralized',
+      '20 sheets, 33 cols, 0 formulas, 10 compact validations, C004, WTR->D002, taluka=Nanded, formula neutralized',
       `sheets=${sheetNames1.length}, cols=${mc1.headers.length}, formulas=${zip1.formulaTagCount}, dvs=${zip1.sheet1DvCount}, c1Cat=${c1Row?.category_id}, c1Dept=${c1Row?.department_id}, c1Taluka=${c1Row?.broad_location_taluka}, c1Origin=${c1Row?.data_origin}, c1SafeFormula=${String(c1Row?.complaint_text || '').startsWith("'")}`
     );
 
@@ -647,8 +648,14 @@ async function main() {
       upRows1.every((r) => !r.user_name && !r.user_email);
 
     const c3Tok = c3Row?.identity_hiding === 'TRUE' ? '[REDACTED - IDENTITY PROTECTED]' : '[REDACTED - SENSITIVE]';
+    const ps1 = sheetToObjects(wb1.getWorksheet('Policy_State'));
+    const ia1 = sheetToObjects(wb1.getWorksheet('Intake_Answers'));
+    const c1Ps = ps1.rows.find((r) => r.grievance_id === c1.token);
+    const c3Ps = ps1.rows.find((r) => r.grievance_id === c3.token);
+    const c4Ps = ps1.rows.find((r) => r.grievance_id === c4.complaint_id);
+    const c4Ia = ia1.rows.find((r) => r.grievance_id === c4.complaint_id);
     assert(
-      'Step 1 Privacy: ALL sensitive/identity-protected rows masked & ZERO citizen names/phones/emails across 15 sheets (incl. ADMIN)',
+      'Step 1 Privacy: ALL sensitive/identity-protected rows masked & ZERO citizen names/phones/emails across 20 sheets (incl. ADMIN)',
       leakedAuthSecrets.length === 0 &&
         forbiddenPlaintext.length === 0 &&
         allCitizenFieldsEmpty &&
@@ -656,12 +663,16 @@ async function main() {
         c3Row?.complaint_text === c3Tok &&
         c3Meta?.description === c3Tok &&
         c3Row?.broad_location_locality === c3Tok &&
+        c3Ps?.category_master_id === c3Tok &&
         c3Ap.every((r) => !r.comments || r.comments === c3Tok) &&
         c3Ins.every((r) => r.findings === c3Tok && r.estimated_cost === null) &&
         c3Hr.every((r) => r.review_reason === c3Tok) &&
         c4Row?.complaint_text === '[REDACTED - IDENTITY PROTECTED]' &&
         c4Row?.broad_location_locality === '[REDACTED - IDENTITY PROTECTED]' &&
         c4Meta?.citizen_id === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Ps?.category_master_id === '[REDACTED - IDENTITY PROTECTED]' &&
+        c4Ia?.category_master_id === '[REDACTED - IDENTITY PROTECTED]' &&
+        c1Ps?.exact_sla_hours === 120 &&
         c4Sh.every((r) => r.changed_by_name === '[REDACTED - IDENTITY PROTECTED]' && (!r.remarks || r.remarks === '[REDACTED - IDENTITY PROTECTED]')) &&
         c4Ap.every((r) => !r.comments || r.comments === '[REDACTED - IDENTITY PROTECTED]') &&
         c4Ins.every((r) => r.findings === '[REDACTED - IDENTITY PROTECTED]') &&
@@ -672,8 +683,8 @@ async function main() {
         c4Ev?.file_url === '[REDACTED - IDENTITY PROTECTED]' &&
         (!unlinkedFbSample || unlinkedOut.length > 0) &&
         unlinkedMaskedOk,
-      '0 auth secrets, 0 forbidden plaintext, 0 citizen PII fields, c3/c4/unlinked strictly masked',
-      `authLeaks=${JSON.stringify(leakedAuthSecrets)}, plaintextLeaks=${JSON.stringify(forbiddenPlaintext)}, allCitizenFieldsEmpty=${allCitizenFieldsEmpty}, unlinkedMaskedOk=${unlinkedMaskedOk}, c3Tok=${c3Tok}`
+      '0 auth secrets, 0 forbidden plaintext, 0 citizen PII fields, c3/c4/unlinked strictly masked across 20 sheets + exact_sla_hours in Policy_State',
+      `authLeaks=${JSON.stringify(leakedAuthSecrets)}, plaintextLeaks=${JSON.stringify(forbiddenPlaintext)}, allCitizenFieldsEmpty=${allCitizenFieldsEmpty}, unlinkedMaskedOk=${unlinkedMaskedOk}, c3Tok=${c3Tok}, c1PsHrs=${c1Ps?.exact_sla_hours}`
     );
 
     // Check Officers & Departments sheets exclude emails, phones & tokens

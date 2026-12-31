@@ -547,20 +547,7 @@ export function validatePolicyBundle(bundle: PolicyCsvBundle) {
  */
 function findMatchingMaster(
   complaint: { category_master_id: string | null; category: string; subcategory: string | null },
-  masterRows: Array<{
-    category_id: string;
-    category: string;
-    subcategory: string;
-    responsible_department_id: string;
-    responsible_department: string;
-    sla_days: number;
-    sensitive: boolean;
-    identity_hiding: boolean;
-    auto_resolution_allowed: boolean;
-    required_fields: string | null;
-    evidence_mode: string | null;
-    escalation_hours: string | null;
-  }>
+  masterRows: PolicyCaseMasterRow[]
 ) {
   if (complaint.category_master_id) {
     const exact = masterRows.find((m) => m.category_id === complaint.category_master_id);
@@ -799,6 +786,206 @@ export function computeCanonicalBundleHash(validated: {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
+export interface PolicyCaseMasterRow {
+  category_id: string;
+  category: string;
+  subcategory: string;
+  responsible_department_id: string;
+  responsible_department: string;
+  default_assignee?: string | null;
+  sla_days: number;
+  sensitive: boolean;
+  identity_hiding: boolean;
+  default_priority?: string;
+  auto_resolution_allowed: boolean;
+  policy_note?: string | null;
+  required_fields: string | null;
+  evidence_mode: string | null;
+  escalation_hours: string | null;
+}
+
+export interface PolicyCaseEvaluation {
+  ok: boolean;
+  failureReason: 'MISSING_CATEGORY' | 'MISSING_TALUKA' | null;
+  master: PolicyCaseMasterRow | null;
+  localRule: {
+    category_id: string;
+    taluka: string;
+    department_id: string;
+    sla_days: number;
+    require_review: boolean;
+  } | null;
+  effDeptId: string | null;
+  effDeptName: string | null;
+  effSlaDays: number;
+  masterRequiresReview: boolean;
+  effRequireReview: boolean;
+  reviewReasons: string[];
+  reviewReasonText: string | null;
+  newDeadline: Date | null;
+  isOverdueStrict: boolean;
+  isOverdueInclusive: boolean;
+  fieldValidation: FieldValidationResult;
+  missingList: string[];
+  followupRequired: boolean;
+  evidenceMode: string | null;
+  escalationHours: { supervisorHours: number; seniorHours: number; raw: string };
+}
+
+/**
+ * Pure shared evaluator for policy rules (local rule > master default, original submission date + SLA days,
+ * mandatory review protections, dynamic field validation, evidence mode, escalation hours, and overdue status).
+ * Reused identically by both activatePolicyBundle() and read-only batch checks on policy_cases.csv.
+ */
+export function evaluateCaseUnderPolicyBundle(params: {
+  complaint: {
+    category_master_id?: string | null;
+    category?: string;
+    subcategory?: string | null;
+    taluka?: string | null;
+    created_at: Date;
+    sensitive_flag?: boolean;
+    identity_protection_flag?: boolean;
+    answers_json?: string | Record<string, unknown> | null;
+  };
+  deptById: Map<string, { department_id: string; department_name: string }>;
+  masterById: Map<string, PolicyCaseMasterRow>;
+  masterRows: PolicyCaseMasterRow[];
+  localByKey: Map<string, { category_id: string; taluka: string; department_id: string; sla_days: number; require_review: boolean }>;
+  fieldMap: Map<string, { field_id: string; prompt: string; field_type: string; constraint: string | null }>;
+  versionLabel: string;
+  referenceDate?: Date;
+}): PolicyCaseEvaluation {
+  const { complaint, deptById, masterById, masterRows, localByKey, fieldMap, versionLabel, referenceDate } = params;
+  const master = complaint.category_master_id
+    ? masterById.get(complaint.category_master_id) || null
+    : findMatchingMaster(
+        {
+          category_master_id: complaint.category_master_id || null,
+          category: complaint.category || '',
+          subcategory: complaint.subcategory || null,
+        },
+        masterRows
+      );
+
+  if (!master) {
+    return {
+      ok: false,
+      failureReason: 'MISSING_CATEGORY',
+      master: null,
+      localRule: null,
+      effDeptId: null,
+      effDeptName: null,
+      effSlaDays: 0,
+      masterRequiresReview: true,
+      effRequireReview: true,
+      reviewReasons: ['missing_or_unmatched_category'],
+      reviewReasonText: `Policy ${versionLabel}: category missing or unmatched (no guessing) — flagged for manual review.`,
+      newDeadline: null,
+      isOverdueStrict: false,
+      isOverdueInclusive: false,
+      fieldValidation: { missing: [], invalid: [], valid: [] },
+      missingList: [],
+      followupRequired: false,
+      evidenceMode: null,
+      escalationHours: parseEscalationHours(null),
+    };
+  }
+
+  const escalationHours = parseEscalationHours(master.escalation_hours);
+  const talukaKey = (complaint.taluka || '').trim();
+  if (!talukaKey) {
+    const masterRequiresReview = Boolean(
+      master.sensitive ||
+        master.identity_hiding ||
+        !master.auto_resolution_allowed ||
+        complaint.sensitive_flag ||
+        complaint.identity_protection_flag
+    );
+    return {
+      ok: false,
+      failureReason: 'MISSING_TALUKA',
+      master,
+      localRule: null,
+      effDeptId: null,
+      effDeptName: null,
+      effSlaDays: 0,
+      masterRequiresReview,
+      effRequireReview: true,
+      reviewReasons: ['missing_taluka'],
+      reviewReasonText: `Policy ${versionLabel}: taluka missing on '${master.category_id}' (no guessing) — flagged for manual review.`,
+      newDeadline: null,
+      isOverdueStrict: false,
+      isOverdueInclusive: false,
+      fieldValidation: { missing: [], invalid: [], valid: [] },
+      missingList: [],
+      followupRequired: false,
+      evidenceMode: master.evidence_mode,
+      escalationHours,
+    };
+  }
+
+  // Local rule first, otherwise category default (exact category_id + taluka match!)
+  const localRule = localByKey.get(`${master.category_id}::${talukaKey.toLowerCase()}`) || null;
+  const effDeptId = localRule ? localRule.department_id : master.responsible_department_id;
+  const effDeptName = deptById.get(effDeptId)?.department_name || master.responsible_department;
+  const effSlaDays = localRule ? localRule.sla_days : master.sla_days;
+
+  // Sensitive, identity-hidden, or auto_resolution_allowed=False ALWAYS need human review.
+  // localRule.require_review=False can NEVER remove master protections!
+  const masterRequiresReview = Boolean(
+    master.sensitive ||
+      master.identity_hiding ||
+      !master.auto_resolution_allowed ||
+      complaint.sensitive_flag ||
+      complaint.identity_protection_flag
+  );
+  const effRequireReview = Boolean(masterRequiresReview || localRule?.require_review);
+
+  const reviewReasons: string[] = [];
+  if (master.sensitive || complaint.sensitive_flag) reviewReasons.push('sensitive');
+  if (master.identity_hiding || complaint.identity_protection_flag) reviewReasons.push('identity_hiding');
+  if (!master.auto_resolution_allowed) reviewReasons.push('auto_resolution_allowed=False');
+  if (localRule?.require_review) reviewReasons.push(`local_rule(${master.category_id},${talukaKey}).require_review=True`);
+  const reviewReasonText = effRequireReview
+    ? `Policy ${versionLabel}: human review required (${reviewReasons.join(', ')}).`
+    : null;
+
+  // Always compute deadline from ORIGINAL submission date!
+  const newDeadline = new Date(complaint.created_at.getTime() + effSlaDays * 24 * 60 * 60 * 1000);
+  const isOverdueStrict = Boolean(referenceDate && newDeadline.getTime() < referenceDate.getTime());
+  const isOverdueInclusive = Boolean(referenceDate && newDeadline.getTime() <= referenceDate.getTime());
+
+  const reqFieldIds = (master.required_fields || '').split('|').map((x) => x.trim()).filter(Boolean);
+  const fieldValidation = validateDynamicAnswers(reqFieldIds, fieldMap, complaint.answers_json);
+  const missingList = [
+    ...fieldValidation.missing.map((x) => x.field_id),
+    ...fieldValidation.invalid.map((x) => `${x.field_id} (invalid: ${x.reason})`),
+  ];
+
+  return {
+    ok: true,
+    failureReason: null,
+    master,
+    localRule,
+    effDeptId,
+    effDeptName,
+    effSlaDays,
+    masterRequiresReview,
+    effRequireReview,
+    reviewReasons,
+    reviewReasonText,
+    newDeadline,
+    isOverdueStrict,
+    isOverdueInclusive,
+    fieldValidation,
+    missingList,
+    followupRequired: missingList.length > 0,
+    evidenceMode: master.evidence_mode,
+    escalationHours,
+  };
+}
+
 /**
  * Atomically validates and activates a full policy snapshot (V1/V2/V3/V4 or uploaded CSV bundle).
  * Stores every version separately in policy_*_versions tables without overwriting other versions.
@@ -941,6 +1128,7 @@ export async function activatePolicyBundle(
   }
 
   const deptById = new Map(validated.deptRows.map((d) => [d.department_id, d]));
+  const masterById = new Map(validated.masterRows.map((m) => [m.category_id, m]));
   const localByKey = new Map(
     validated.localRows.map((lr) => [`${lr.category_id}::${lr.taluka.toLowerCase()}`, lr])
   );
@@ -1159,50 +1347,55 @@ export async function activatePolicyBundle(
       for (const c of openComplaints) {
         const prevDeptLabel = c.master_department_name || c.department?.name || c.department_id;
         const prevDeadlineIso = c.sla_deadline.toISOString();
-        const master = c.category_master_id
-          ? validated.masterRows.find((m) => m.category_id === c.category_master_id) || null
-          : findMatchingMaster(c, validated.masterRows);
+        const evCase = evaluateCaseUnderPolicyBundle({
+          complaint: c,
+          deptById,
+          masterById,
+          masterRows: validated.masterRows,
+          localByKey,
+          fieldMap: validated.fieldMap,
+          versionLabel: bundle.versionLabel,
+        });
 
-        // Missing/unmatched category: NEVER guess — flag for human review, keep existing route/deadline!
-        if (!master) {
-          const reason = `Policy ${bundle.versionLabel}: category missing or unmatched (no guessing) — flagged for manual review.`;
-          if (c.review_reason !== reason || c.status !== 'HUMAN_REVIEW_REQUIRED') {
-            await tx.complaint.update({
-              where: { id: c.id },
-              data: {
-                status: 'HUMAN_REVIEW_REQUIRED',
-                review_reason: reason,
-                policy_version: bundle.versionLabel,
-              },
+        // Missing/unmatched category or missing taluka: NEVER guess — flag for human review, keep existing route/deadline!
+        if (!evCase.ok || !evCase.master) {
+          const reason = evCase.reviewReasonText!;
+          if (evCase.failureReason === 'MISSING_CATEGORY') {
+            if (c.review_reason !== reason || c.status !== 'HUMAN_REVIEW_REQUIRED') {
+              await tx.complaint.update({
+                where: { id: c.id },
+                data: {
+                  status: 'HUMAN_REVIEW_REQUIRED',
+                  review_reason: reason,
+                  policy_version: bundle.versionLabel,
+                },
+              });
+              changedOpenCases++;
+            }
+            await ensurePendingReview(c.id, reason);
+            openCaseUpdates.push({
+              complaint_id: c.complaint_id,
+              previous_department: prevDeptLabel,
+              new_department_id: c.master_department_id || 'UNMAPPED',
+              new_department_name: prevDeptLabel,
+              previous_deadline: prevDeadlineIso,
+              new_deadline: prevDeadlineIso,
+              effective_sla_days: c.effective_sla_days || 0,
+              require_review: true,
+              missing_fields: [],
+              evidence_mode: c.evidence_mode,
+              escalation_hours: null,
+              work_order_status: 'FLAGGED_MISSING_INPUT',
             });
-            changedOpenCases++;
+            continue;
           }
-          await ensurePendingReview(c.id, reason);
-          openCaseUpdates.push({
-            complaint_id: c.complaint_id,
-            previous_department: prevDeptLabel,
-            new_department_id: c.master_department_id || 'UNMAPPED',
-            new_department_name: prevDeptLabel,
-            previous_deadline: prevDeadlineIso,
-            new_deadline: prevDeadlineIso,
-            effective_sla_days: c.effective_sla_days || 0,
-            require_review: true,
-            missing_fields: [],
-            evidence_mode: c.evidence_mode,
-            escalation_hours: null,
-            work_order_status: 'FLAGGED_MISSING_INPUT',
-          });
-          continue;
-        }
 
-        // Missing taluka: NEVER guess 'Nanded' from location substring — flag for human review!
-        const talukaKey = (c.taluka || '').trim();
-        if (!talukaKey) {
-          const reason = `Policy ${bundle.versionLabel}: taluka missing on '${master.category_id}' (no guessing) — flagged for manual review.`;
-          const masterProt = Boolean(
-            master.sensitive || master.identity_hiding || !master.auto_resolution_allowed || c.sensitive_flag || c.identity_protection_flag
-          );
-          if (c.review_reason !== reason || c.status !== 'HUMAN_REVIEW_REQUIRED' || c.sensitive_flag !== (c.sensitive_flag || master.sensitive)) {
+          const master = evCase.master!;
+          if (
+            c.review_reason !== reason ||
+            c.status !== 'HUMAN_REVIEW_REQUIRED' ||
+            c.sensitive_flag !== (c.sensitive_flag || master.sensitive)
+          ) {
             await tx.complaint.update({
               where: { id: c.id },
               data: {
@@ -1215,7 +1408,10 @@ export async function activatePolicyBundle(
             });
             changedOpenCases++;
           }
-          await ensurePendingReview(c.id, masterProt ? `${reason} Protected case requires senior review.` : reason);
+          await ensurePendingReview(
+            c.id,
+            evCase.masterRequiresReview ? `${reason} Protected case requires senior review.` : reason
+          );
           openCaseUpdates.push({
             complaint_id: c.complaint_id,
             previous_department: prevDeptLabel,
@@ -1227,47 +1423,23 @@ export async function activatePolicyBundle(
             require_review: true,
             missing_fields: [],
             evidence_mode: master.evidence_mode,
-            escalation_hours: master.escalation_hours || '24|12',
+            escalation_hours: evCase.escalationHours.raw,
             work_order_status: 'FLAGGED_MISSING_INPUT',
           });
           continue;
         }
 
-        // Local rule first, otherwise category default (exact category_id + taluka match!)
-        const localRule = localByKey.get(`${master.category_id}::${talukaKey.toLowerCase()}`) || null;
-        const effDeptId = localRule ? localRule.department_id : master.responsible_department_id;
-        const effDeptName = deptById.get(effDeptId)?.department_name || master.responsible_department;
-        const effSlaDays = localRule ? localRule.sla_days : master.sla_days;
-
-        // Sensitive, identity-hidden, or auto_resolution_allowed=False ALWAYS need human review.
-        // localRule.require_review=False can NEVER remove master protections!
-        const masterRequiresReview = Boolean(
-          master.sensitive ||
-            master.identity_hiding ||
-            !master.auto_resolution_allowed ||
-            c.sensitive_flag ||
-            c.identity_protection_flag
-        );
-        const effRequireReview = Boolean(masterRequiresReview || localRule?.require_review);
-
-        const reviewReasons: string[] = [];
-        if (master.sensitive || c.sensitive_flag) reviewReasons.push('sensitive');
-        if (master.identity_hiding || c.identity_protection_flag) reviewReasons.push('identity_hiding');
-        if (!master.auto_resolution_allowed) reviewReasons.push('auto_resolution_allowed=False');
-        if (localRule?.require_review) reviewReasons.push(`local_rule(${master.category_id},${talukaKey}).require_review=True`);
-        const reviewReasonText = effRequireReview
-          ? `Policy ${bundle.versionLabel}: human review required (${reviewReasons.join(', ')}).`
-          : null;
-
-        // Always compute deadline from ORIGINAL submission date (c.created_at)!
-        const newDeadline = new Date(c.created_at.getTime() + effSlaDays * 24 * 60 * 60 * 1000);
+        const talukaKey = (c.taluka || '').trim();
+        const master = evCase.master;
+        const localRule = evCase.localRule;
+        const effDeptId = evCase.effDeptId!;
+        const effDeptName = evCase.effDeptName!;
+        const effSlaDays = evCase.effSlaDays;
+        const effRequireReview = evCase.effRequireReview;
+        const reviewReasonText = evCase.reviewReasonText;
+        const newDeadline = evCase.newDeadline!;
         const deadlineChanged = Math.abs(newDeadline.getTime() - c.sla_deadline.getTime()) > 1000;
-        const reqFieldIds = (master.required_fields || '').split('|').map((x) => x.trim()).filter(Boolean);
-        const fv = validateDynamicAnswers(reqFieldIds, validated.fieldMap, c.answers_json);
-        const missingList = [
-          ...fv.missing.map((x) => x.field_id),
-          ...fv.invalid.map((x) => `${x.field_id} (invalid: ${x.reason})`),
-        ];
+        const missingList = evCase.missingList;
 
         // Direct routing to D001..D028 department + its duty officer (NO collapsing into legacy short codes!)
         const directDept = appDeptByCode.get(effDeptId.toUpperCase()) || null;

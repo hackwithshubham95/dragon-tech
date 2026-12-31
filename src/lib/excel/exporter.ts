@@ -411,6 +411,11 @@ export async function generateLiveExcelSnapshot(
         feedbacks,
         upvotes,
         evidenceRows,
+        escalationEvents,
+        workOrders,
+        policyActivationLogs,
+        activePolicySnapshot,
+        intakeFollowupEvents,
       ] = await Promise.all([
         tx.department.findMany({
           select: {
@@ -486,6 +491,21 @@ export async function generateLiveExcelSnapshot(
             ai_extracted_json: true,
             auto_resolve_verdict_json: true,
             sla_deadline: true,
+            taluka: true,
+            category_master_id: true,
+            master_department_id: true,
+            master_department_name: true,
+            policy_version: true,
+            effective_sla_days: true,
+            previous_deadline: true,
+            review_reason: true,
+            answers_json: true,
+            missing_fields_json: true,
+            evidence_mode: true,
+            escalation_level: true,
+            escalation_deadline: true,
+            human_intervention_required: true,
+            awaiting_citizen_reply_since: true,
             created_at: true,
             updated_at: true,
           },
@@ -610,6 +630,72 @@ export async function generateLiveExcelSnapshot(
           },
           orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
         }),
+        fetchAllBatched(tx.complaintEscalationEvent, {
+          select: {
+            id: true,
+            complaint_id: true,
+            trigger_key: true,
+            trigger_type: true,
+            from_level: true,
+            to_level: true,
+            new_owner_role: true,
+            new_owner_name: true,
+            previous_deadline: true,
+            new_deadline: true,
+            escalation_hours_used: true,
+            reason: true,
+            simulated_now: true,
+            created_at: true,
+          },
+          orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+        }),
+        fetchAllBatched(tx.workOrder, {
+          select: {
+            id: true,
+            complaint_id: true,
+            order_code: true,
+            contractor_or_crew: true,
+            description: true,
+            scheduled_start: true,
+            scheduled_end: true,
+            status: true,
+            idempotency_key: true,
+            action_key: true,
+            policy_version_tag: true,
+            is_active: true,
+            superseded_by_id: true,
+            superseded_at: true,
+            superseded_reason: true,
+            created_at: true,
+            updated_at: true,
+          },
+          orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+        }),
+        fetchAllBatched(tx.policyActivationLog, {
+          select: {
+            id: true,
+            attempted_version: true,
+            source_label: true,
+            status: true,
+            errors_json: true,
+            affected_open_cases: true,
+            created_work_orders: true,
+            skipped_work_orders: true,
+            actor_name: true,
+            summary: true,
+            created_at: true,
+          },
+          orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+        }),
+        tx.policySnapshot.findFirst({
+          where: { is_active: true },
+          orderBy: { activated_at: 'desc' },
+          select: { version_label: true },
+        }),
+        tx.complaintEvent.findMany({
+          where: { event_type: 'INTAKE_FOLLOWUP_REQUESTED' },
+          select: { complaint_id: true },
+        }),
       ]);
 
       return {
@@ -629,6 +715,11 @@ export async function generateLiveExcelSnapshot(
         feedbacks,
         upvotes,
         evidenceRows,
+        escalationEvents,
+        workOrders,
+        policyActivationLogs,
+        activePolicySnapshot,
+        intakeFollowupEvents,
       };
     },
     txOpts
@@ -688,6 +779,12 @@ export async function generateLiveExcelSnapshot(
     if (f.complaint_id) latestFbByComplaintId.set(f.complaint_id, f);
   }
 
+  // Follow-up events count per complaint
+  const followupCountByComplaintId = new Map<string, number>();
+  for (const ev of (snapshot.intakeFollowupEvents || []) as any[]) {
+    followupCountByComplaintId.set(ev.complaint_id, (followupCountByComplaintId.get(ev.complaint_id) || 0) + 1);
+  }
+
   // Strict approved privacy policy (Step 1):
   // - Mask ALL sensitive and identity-protected rows (whole free-text, names, categories, locations, child rows)
   //   on EVERY Excel sheet, including for ADMIN.
@@ -698,6 +795,8 @@ export async function generateLiveExcelSnapshot(
     Boolean(val && /\.invalid\s*$/i.test(String(val).trim()));
 
   const resolveCategoryIdForComplaint = (c: any, meta: Record<string, any> | null): string => {
+    const firstClassCatId = String(c.category_master_id || '').trim().toUpperCase();
+    if (firstClassCatId && catMasterById.has(firstClassCatId)) return firstClassCatId;
     const storedCatId = String(meta?.original_category_id || '').trim().toUpperCase();
     if (storedCatId && catMasterById.has(storedCatId)) return storedCatId;
     if (c.subcategory) {
@@ -721,6 +820,45 @@ export async function generateLiveExcelSnapshot(
     if (!userId) return null;
     if (userRoleById.get(userId) === 'CITIZEN') return '[REDACTED]';
     return userId;
+  };
+
+  const complaintById = new Map<string, any>((snapshot.complaints as any[]).map((c: any) => [c.id, c]));
+  const scrubForComplaint = (complaintId: string | null | undefined, raw: string | null | undefined): string | null => {
+    if (!raw) return null;
+    let s = SecurityGuard.redactPiiText(String(raw));
+    const comp = complaintId ? complaintById.get(complaintId) : null;
+    const citizen = comp ? userById.get(comp.citizen_id) : null;
+    if (citizen?.name && citizen.name.trim().length >= 3) {
+      s = s.split(citizen.name.trim()).join('[REDACTED]');
+    }
+    return s;
+  };
+
+  const sanitizeAnswersForNormalExport = (
+    complaintId: string,
+    rawAnswers: string | null | undefined
+  ): string | null => {
+    if (!rawAnswers || !String(rawAnswers).trim()) return null;
+    try {
+      const parsed = JSON.parse(String(rawAnswers));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return scrubForComplaint(complaintId, String(rawAnswers));
+      }
+      const cleanVal = (v: unknown, key: string): unknown => {
+        if (/citizen|name|phone|email|mobile|contact/i.test(key)) return '[REDACTED]';
+        if (typeof v === 'string') return scrubForComplaint(complaintId, v) ?? '';
+        if (Array.isArray(v)) return v.map((x) => cleanVal(x, key));
+        if (v && typeof v === 'object') {
+          return Object.fromEntries(
+            Object.entries(v as Record<string, unknown>).map(([k, val]) => [k, cleanVal(val, k)])
+          );
+        }
+        return v;
+      };
+      return JSON.stringify(cleanVal(parsed, ''));
+    } catch {
+      return '[REDACTED - INVALID_JSON]';
+    }
   };
 
   const complaintInfoById = new Map<
@@ -769,6 +907,8 @@ export async function generateLiveExcelSnapshot(
   const colSpecByKey = new Map(EXCEL_COLUMNS.map((c) => [c.key, c]));
 
   const complaintMetaRows: Array<Record<string, unknown>> = [];
+  const policyStateRows: Array<Record<string, unknown>> = [];
+  const intakeAnswerRows: Array<Record<string, unknown>> = [];
 
   (snapshot.complaints as any[]).forEach((c: any, idx: number) => {
     const citizen = userById.get(c.citizen_id) || null;
@@ -783,10 +923,10 @@ export async function generateLiveExcelSnapshot(
     const redactToken = maskInfo.redactToken;
 
     // Reliably resolve category_id from GrievanceCategoryMaster:
-    // 1) stored original_category_id, 2) unique exact subcategory match,
+    // 1) stored category_master_id or original_category_id, 2) unique exact subcategory match,
     // 3) exact deterministic UI/seed category label match (never fuzzy-guesses 'other'/bribery).
     const resolvedCatId = resolveCategoryIdForComplaint(c, meta);
-    const storedCatId = String(meta?.original_category_id || '').trim().toUpperCase();
+    const storedCatId = String(c.category_master_id || meta?.original_category_id || '').trim().toUpperCase();
     const catRef = resolvedCatId ? catMasterById.get(resolvedCatId) || null : null;
 
     // Statutory 4 policy master columns: sensitive, identity_hiding, default_priority, auto_resolution_allowed
@@ -811,13 +951,20 @@ export async function generateLiveExcelSnapshot(
           : 'FALSE'
         : null;
 
-    // Reliably resolve department_id (D001..D020):
-    // Use stored original code where present; else ONLY map strictly 1:1 codes (WTR->D002, ELE->D005).
-    // Ambiguous codes (PWD, SWM, SAN, GENERAL) stay BLANK along with dependent directory columns Y..AF.
+    // Reliably resolve department_id (D001..D028):
+    // Use stored master_department_id or original_department_id or direct D001..D028 code where present;
+    // else ONLY map strictly 1:1 legacy codes (WTR->D002, ELE->D005).
+    // Ambiguous legacy codes (PWD, SWM, SAN, GENERAL) stay BLANK unless stored explicitly.
     let resolvedDeptId = '';
+    const firstClassDeptId = String(c.master_department_id || '').trim().toUpperCase();
     const storedDeptId = String(meta?.original_department_id || '').trim().toUpperCase();
-    if (storedDeptId && deptDirById.has(storedDeptId)) {
+    const directCode = String(dept?.code || '').trim().toUpperCase();
+    if (firstClassDeptId && deptDirById.has(firstClassDeptId)) {
+      resolvedDeptId = firstClassDeptId;
+    } else if (storedDeptId && deptDirById.has(storedDeptId)) {
       resolvedDeptId = storedDeptId;
+    } else if (/^D\d{3}$/.test(directCode) && deptDirById.has(directCode)) {
+      resolvedDeptId = directCode;
     } else if (storedCatId === 'C008' && deptDirById.has('D003')) {
       resolvedDeptId = 'D003';
     } else if (dept && UNAMBIGUOUS_DEPT_CODE_TO_D[dept.code]) {
@@ -826,15 +973,20 @@ export async function generateLiveExcelSnapshot(
     }
     const dirRef = resolvedDeptId ? deptDirById.get(resolvedDeptId) || null : null;
 
-    // Reliably split taluka / locality (only assign taluka if it matches a known DB taluka; else blank)
-    let taluka = '';
+    // Use stored Complaint.taluka when present; otherwise ONLY assign taluka if suffix matches known DB taluka.
+    let taluka = String(c.taluka || '').trim();
+    if (taluka && knownTalukas.has(taluka.toLowerCase())) {
+      taluka = knownTalukas.get(taluka.toLowerCase()) || taluka;
+    }
     let locality = String(c.location || '').trim();
     if (locality.includes(',')) {
       const parts = locality.split(',').map((s) => s.trim()).filter(Boolean);
       const last = parts[parts.length - 1];
       const matchedTaluka = last ? knownTalukas.get(last.toLowerCase()) : undefined;
-      if (matchedTaluka) {
+      if (!taluka && matchedTaluka) {
         taluka = matchedTaluka;
+        locality = parts.slice(0, -1).join(', ');
+      } else if (taluka && matchedTaluka && matchedTaluka.toLowerCase() === taluka.toLowerCase()) {
         locality = parts.slice(0, -1).join(', ');
       }
     }
@@ -985,6 +1137,91 @@ export async function generateLiveExcelSnapshot(
       identity_protection_flag: effectiveIdentityHiding ? 'TRUE' : 'FALSE',
       created_at_ist: formatIstTimestamp(c.created_at),
       updated_at_ist: formatIstTimestamp(c.updated_at),
+    });
+
+    let missingFieldsList: string[] = [];
+    if (c.missing_fields_json) {
+      try {
+        const mf = JSON.parse(String(c.missing_fields_json));
+        if (Array.isArray(mf)) missingFieldsList = mf.map((x) => String(x));
+      } catch {}
+    }
+
+    const parsedAnswersObj = safeJsonParse(c.answers_json);
+    const answeredFieldCount = parsedAnswersObj
+      ? Object.values(parsedAnswersObj).filter((v) => v !== null && v !== undefined && v !== '').length
+      : 0;
+    const hasAnswersRaw = Boolean(c.answers_json && String(c.answers_json).trim() && String(c.answers_json).trim() !== '{}');
+
+    const effectiveReviewRequired = Boolean(
+      c.status === 'HUMAN_REVIEW_REQUIRED' ||
+        c.review_reason ||
+        effectiveSensitive ||
+        effectiveIdentityHiding ||
+        effectiveAutoResolutionAllowed === 'FALSE'
+    );
+
+    policyStateRows.push({
+      id: c.id,
+      grievance_id: c.complaint_id,
+      policy_version: c.policy_version || snapshot.activePolicySnapshot?.version_label || 'V1',
+      raw_status: c.status,
+      category_master_id: isMasked ? redactToken : c.category_master_id || resolvedCatId || null,
+      taluka: isMasked ? redactToken : taluka || null,
+      master_department_id: isMasked ? redactToken : c.master_department_id || resolvedDeptId || null,
+      master_department_name: isMasked ? redactToken : c.master_department_name || dirRef?.department_name || dept?.name || null,
+      effective_sla_days: c.effective_sla_days ?? slaDays,
+      exact_sla_hours: exactSlaHours,
+      submission_at_ist: formatIstTimestamp(c.created_at),
+      sla_deadline_ist: formatIstTimestamp(c.sla_deadline),
+      previous_deadline_ist: formatIstTimestamp(c.previous_deadline),
+      review_required: effectiveReviewRequired ? 'TRUE' : 'FALSE',
+      review_reason: isMasked
+        ? c.review_reason
+          ? redactToken
+          : null
+        : c.review_reason
+        ? scrubCitizenNameInText(String(c.review_reason))
+        : null,
+      evidence_mode: isMasked ? redactToken : c.evidence_mode || catRef?.evidence_mode || null,
+      escalation_level: c.escalation_level ?? 0,
+      escalation_deadline_ist: formatIstTimestamp(c.escalation_deadline),
+      human_intervention_required: c.human_intervention_required ? 'TRUE' : 'FALSE',
+      sensitive: effectiveSensitive ? 'TRUE' : 'FALSE',
+      identity_hiding: effectiveIdentityHiding ? 'TRUE' : 'FALSE',
+      missing_fields_count: missingFieldsList.length,
+      missing_fields: isMasked
+        ? missingFieldsList.length > 0
+          ? redactToken
+          : null
+        : missingFieldsList.length > 0
+        ? missingFieldsList.join(', ')
+        : null,
+    });
+
+    intakeAnswerRows.push({
+      id: c.id,
+      grievance_id: c.complaint_id,
+      policy_version: c.policy_version || snapshot.activePolicySnapshot?.version_label || 'V1',
+      category_master_id: isMasked ? redactToken : c.category_master_id || resolvedCatId || null,
+      required_fields: isMasked ? redactToken : catRef?.required_fields || null,
+      has_answers: hasAnswersRaw ? 'TRUE' : 'FALSE',
+      answered_field_count: answeredFieldCount,
+      missing_field_count: missingFieldsList.length,
+      answers_json: isMasked
+        ? hasAnswersRaw
+          ? redactToken
+          : null
+        : sanitizeAnswersForNormalExport(c.id, c.answers_json),
+      missing_fields: isMasked
+        ? missingFieldsList.length > 0
+          ? redactToken
+          : null
+        : missingFieldsList.length > 0
+        ? missingFieldsList.join(', ')
+        : null,
+      followup_events_count: followupCountByComplaintId.get(c.id) || 0,
+      awaiting_citizen_reply_since_ist: formatIstTimestamp(c.awaiting_citizen_reply_since),
     });
   });
 
@@ -1222,6 +1459,79 @@ export async function generateLiveExcelSnapshot(
     };
   });
 
+  const escalationSheetRows = ((snapshot.escalationEvents || []) as any[]).map((ev: any) => {
+    const info = complaintInfoById.get(ev.complaint_id);
+    const masked = info ? info.isMasked : true;
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
+    return {
+      id: ev.id,
+      complaint_id: ev.complaint_id,
+      grievance_id: info?.grievance_id || null,
+      trigger_key: masked ? tok : ev.trigger_key,
+      trigger_type: ev.trigger_type,
+      from_level: ev.from_level,
+      to_level: ev.to_level,
+      new_owner_role: masked ? tok : ev.new_owner_role,
+      new_owner_name: masked ? tok : ev.new_owner_name,
+      escalation_hours_used: ev.escalation_hours_used ?? null,
+      previous_deadline_ist: formatIstTimestamp(ev.previous_deadline),
+      new_deadline_ist: formatIstTimestamp(ev.new_deadline),
+      reason: masked ? tok : scrubForComplaint(ev.complaint_id, String(ev.reason || '')),
+      simulated_now_ist: formatIstTimestamp(ev.simulated_now),
+      created_at_ist: formatIstTimestamp(ev.created_at),
+    };
+  });
+
+  const workOrderSheetRows = ((snapshot.workOrders || []) as any[]).map((wo: any) => {
+    const info = complaintInfoById.get(wo.complaint_id);
+    const masked = info ? info.isMasked : true;
+    const tok = info?.redactToken || REDACTED_SENSITIVE;
+    return {
+      id: wo.id,
+      complaint_id: wo.complaint_id,
+      grievance_id: info?.grievance_id || null,
+      order_code: wo.order_code,
+      policy_version_tag: wo.policy_version_tag || null,
+      is_active: wo.is_active ? 'TRUE' : 'FALSE',
+      status: wo.status,
+      contractor_or_crew: masked ? tok : scrubForComplaint(wo.complaint_id, wo.contractor_or_crew),
+      description: masked ? tok : scrubForComplaint(wo.complaint_id, wo.description),
+      action_key: masked ? (wo.action_key ? tok : null) : wo.action_key || null,
+      superseded_by_id: wo.superseded_by_id || null,
+      superseded_at_ist: formatIstTimestamp(wo.superseded_at),
+      superseded_reason: masked
+        ? wo.superseded_reason
+          ? tok
+          : null
+        : scrubForComplaint(wo.complaint_id, wo.superseded_reason),
+      scheduled_start_ist: formatIstTimestamp(wo.scheduled_start),
+      scheduled_end_ist: formatIstTimestamp(wo.scheduled_end),
+      created_at_ist: formatIstTimestamp(wo.created_at),
+      updated_at_ist: formatIstTimestamp(wo.updated_at),
+    };
+  });
+
+  const policyVersionLogRows = ((snapshot.policyActivationLogs || []) as any[]).map((pl: any) => {
+    const rawErrs = pl.errors_json ? SecurityGuard.redactPiiText(String(pl.errors_json)) : null;
+    const safeErrs =
+      rawErrs && rawErrs.length > EXCEL_MAX_CELL_TEXT
+        ? `${rawErrs.slice(0, EXCEL_MAX_CELL_TEXT)}...[TRUNCATED:${rawErrs.length}_chars]`
+        : rawErrs;
+    return {
+      id: pl.id,
+      attempted_version: pl.attempted_version,
+      source_label: pl.source_label ? SecurityGuard.redactPiiText(String(pl.source_label)) : null,
+      status: pl.status,
+      affected_open_cases: pl.affected_open_cases,
+      created_work_orders: pl.created_work_orders,
+      skipped_work_orders: pl.skipped_work_orders,
+      actor_name: pl.actor_name ? SecurityGuard.redactPiiText(String(pl.actor_name)) : null,
+      summary: pl.summary ? SecurityGuard.redactPiiText(String(pl.summary)) : null,
+      errors_json: safeErrs,
+      created_at_ist: formatIstTimestamp(pl.created_at),
+    };
+  });
+
   const rowCounts: Record<string, number> = {
     Master_Complaints: snapshot.complaints.length,
     Complaint_Meta: complaintMetaRows.length,
@@ -1236,6 +1546,11 @@ export async function generateLiveExcelSnapshot(
     Upvotes: upvoteRows.length,
     Evidence: evidenceSheetRows.length,
     Category_Policy_Master: categoryPolicyMasterRows.length,
+    Policy_State: policyStateRows.length,
+    Intake_Answers: intakeAnswerRows.length,
+    Escalations: escalationSheetRows.length,
+    Work_Orders: workOrderSheetRows.length,
+    Policy_Version_Log: policyVersionLogRows.length,
   };
 
   const exportedAtIst = formatIstTimestamp(exportNow);
@@ -1244,6 +1559,7 @@ export async function generateLiveExcelSnapshot(
     { key: 'label', value: 'READ-ONLY SNAPSHOT (NOT LIVE-SYNCED)' },
     { key: 'exported_at_ist', value: exportedAtIst },
     { key: 'timezone', value: EXPORT_TIMEZONE },
+    { key: 'active_policy_version', value: snapshot.activePolicySnapshot?.version_label || 'V1' },
     { key: 'source', value: 'Neon PostgreSQL (Prisma RepeatableRead READ ONLY snapshot)' },
     { key: 'exported_by_user_id', value: adminUser.id },
     { key: 'exported_by_role', value: adminUser.role },
@@ -1515,6 +1831,124 @@ export async function generateLiveExcelSnapshot(
       { header: 'data_origin', key: 'data_origin', width: 18 },
     ],
     categoryPolicyMasterRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Policy_State',
+    [
+      { header: 'id', key: 'id', width: 38 },
+      { header: 'grievance_id', key: 'grievance_id', width: 20 },
+      { header: 'policy_version', key: 'policy_version', width: 16 },
+      { header: 'raw_status', key: 'raw_status', width: 26 },
+      { header: 'category_master_id', key: 'category_master_id', width: 22 },
+      { header: 'taluka', key: 'taluka', width: 22 },
+      { header: 'master_department_id', key: 'master_department_id', width: 22 },
+      { header: 'master_department_name', key: 'master_department_name', width: 34 },
+      { header: 'effective_sla_days', key: 'effective_sla_days', width: 18 },
+      { header: 'exact_sla_hours', key: 'exact_sla_hours', width: 16 },
+      { header: 'submission_at_ist', key: 'submission_at_ist', width: 24 },
+      { header: 'sla_deadline_ist', key: 'sla_deadline_ist', width: 24 },
+      { header: 'previous_deadline_ist', key: 'previous_deadline_ist', width: 24 },
+      { header: 'review_required', key: 'review_required', width: 16 },
+      { header: 'review_reason', key: 'review_reason', width: 46, wrap: true },
+      { header: 'evidence_mode', key: 'evidence_mode', width: 18 },
+      { header: 'escalation_level', key: 'escalation_level', width: 16 },
+      { header: 'escalation_deadline_ist', key: 'escalation_deadline_ist', width: 24 },
+      { header: 'human_intervention_required', key: 'human_intervention_required', width: 26 },
+      { header: 'sensitive', key: 'sensitive', width: 12 },
+      { header: 'identity_hiding', key: 'identity_hiding', width: 16 },
+      { header: 'missing_fields_count', key: 'missing_fields_count', width: 20 },
+      { header: 'missing_fields', key: 'missing_fields', width: 40, wrap: true },
+    ],
+    policyStateRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Intake_Answers',
+    [
+      { header: 'id', key: 'id', width: 38 },
+      { header: 'grievance_id', key: 'grievance_id', width: 20 },
+      { header: 'policy_version', key: 'policy_version', width: 16 },
+      { header: 'category_master_id', key: 'category_master_id', width: 22 },
+      { header: 'required_fields', key: 'required_fields', width: 36 },
+      { header: 'has_answers', key: 'has_answers', width: 14 },
+      { header: 'answered_field_count', key: 'answered_field_count', width: 20 },
+      { header: 'missing_field_count', key: 'missing_field_count', width: 20 },
+      { header: 'answers_json', key: 'answers_json', width: 52, wrap: true },
+      { header: 'missing_fields', key: 'missing_fields', width: 40, wrap: true },
+      { header: 'followup_events_count', key: 'followup_events_count', width: 20 },
+      { header: 'awaiting_citizen_reply_since_ist', key: 'awaiting_citizen_reply_since_ist', width: 28 },
+    ],
+    intakeAnswerRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Escalations',
+    [
+      { header: 'id', key: 'id', width: 38 },
+      { header: 'complaint_id', key: 'complaint_id', width: 38 },
+      { header: 'grievance_id', key: 'grievance_id', width: 20 },
+      { header: 'trigger_key', key: 'trigger_key', width: 42 },
+      { header: 'trigger_type', key: 'trigger_type', width: 16 },
+      { header: 'from_level', key: 'from_level', width: 12 },
+      { header: 'to_level', key: 'to_level', width: 12 },
+      { header: 'new_owner_role', key: 'new_owner_role', width: 24 },
+      { header: 'new_owner_name', key: 'new_owner_name', width: 34 },
+      { header: 'escalation_hours_used', key: 'escalation_hours_used', width: 20 },
+      { header: 'previous_deadline_ist', key: 'previous_deadline_ist', width: 24 },
+      { header: 'new_deadline_ist', key: 'new_deadline_ist', width: 24 },
+      { header: 'reason', key: 'reason', width: 52, wrap: true },
+      { header: 'simulated_now_ist', key: 'simulated_now_ist', width: 24 },
+      { header: 'created_at_ist', key: 'created_at_ist', width: 24 },
+    ],
+    escalationSheetRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Work_Orders',
+    [
+      { header: 'id', key: 'id', width: 38 },
+      { header: 'complaint_id', key: 'complaint_id', width: 38 },
+      { header: 'grievance_id', key: 'grievance_id', width: 20 },
+      { header: 'order_code', key: 'order_code', width: 26 },
+      { header: 'policy_version_tag', key: 'policy_version_tag', width: 18 },
+      { header: 'is_active', key: 'is_active', width: 12 },
+      { header: 'status', key: 'status', width: 16 },
+      { header: 'contractor_or_crew', key: 'contractor_or_crew', width: 38 },
+      { header: 'description', key: 'description', width: 52, wrap: true },
+      { header: 'action_key', key: 'action_key', width: 46 },
+      { header: 'superseded_by_id', key: 'superseded_by_id', width: 38 },
+      { header: 'superseded_at_ist', key: 'superseded_at_ist', width: 24 },
+      { header: 'superseded_reason', key: 'superseded_reason', width: 42, wrap: true },
+      { header: 'scheduled_start_ist', key: 'scheduled_start_ist', width: 24 },
+      { header: 'scheduled_end_ist', key: 'scheduled_end_ist', width: 24 },
+      { header: 'created_at_ist', key: 'created_at_ist', width: 24 },
+      { header: 'updated_at_ist', key: 'updated_at_ist', width: 24 },
+    ],
+    workOrderSheetRows
+  );
+
+  addStyledSheet(
+    wb,
+    'Policy_Version_Log',
+    [
+      { header: 'id', key: 'id', width: 38 },
+      { header: 'attempted_version', key: 'attempted_version', width: 26 },
+      { header: 'source_label', key: 'source_label', width: 34 },
+      { header: 'status', key: 'status', width: 16 },
+      { header: 'affected_open_cases', key: 'affected_open_cases', width: 20 },
+      { header: 'created_work_orders', key: 'created_work_orders', width: 20 },
+      { header: 'skipped_work_orders', key: 'skipped_work_orders', width: 20 },
+      { header: 'actor_name', key: 'actor_name', width: 26 },
+      { header: 'summary', key: 'summary', width: 56, wrap: true },
+      { header: 'errors_json', key: 'errors_json', width: 56, wrap: true },
+      { header: 'created_at_ist', key: 'created_at_ist', width: 24 },
+    ],
+    policyVersionLogRows
   );
 
   const rawBuf = await wb.xlsx.writeBuffer();
