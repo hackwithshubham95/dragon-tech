@@ -13,6 +13,7 @@ export async function GET() {
       getActivePolicyVersion(),
       prisma.policyFieldDef.findMany({ orderBy: { field_id: 'asc' } }),
       prisma.grievanceCategoryMaster.findMany({
+        where: { is_active_in_version: true },
         select: {
           category_id: true,
           responsible_department_id: true,
@@ -21,7 +22,18 @@ export async function GET() {
           required_fields: true,
           evidence_mode: true,
         },
-      }),
+      }).catch(() =>
+        prisma.grievanceCategoryMaster.findMany({
+          select: {
+            category_id: true,
+            responsible_department_id: true,
+            responsible_department: true,
+            sla_days: true,
+            required_fields: true,
+            evidence_mode: true,
+          },
+        })
+      ),
     ]);
 
     return NextResponse.json({

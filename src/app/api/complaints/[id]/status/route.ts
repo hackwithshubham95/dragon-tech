@@ -4,6 +4,7 @@ import { validateStateTransition, getAvailableNextStates, STATE_METADATA, Compla
 import { getAuthenticatedUser } from '@/lib/server-auth';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
+import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
@@ -63,6 +64,16 @@ export async function POST(
         { error: `Role '${sessionUser.role}' is not permitted to transition from '${complaint.status}' to '${to_status}'.` },
         { status: 403 }
       );
+    }
+
+    if (['RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED', 'CLOSED'].includes(to_status)) {
+      const evCheck = await checkResolutionEvidenceRequirement(prisma, complaint.id, { note: remarks });
+      if (!evCheck.ok) {
+        return NextResponse.json(
+          { error: evCheck.error, evidence_mode: evCheck.mode, missing: evCheck.missing },
+          { status: evCheck.status }
+        );
+      }
     }
 
     const changed_by_id = sessionUser.id;

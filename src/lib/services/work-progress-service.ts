@@ -3,6 +3,7 @@
 // ComplaintWorkCycle, and Complaint.status inside a single Prisma transaction.
 
 import { prisma } from '@/lib/prisma';
+import { checkResolutionEvidenceRequirement } from './evidence-policy';
 import { ServerSessionUser, isReadOnlyStaffRole } from '@/lib/server-auth';
 
 export const WORK_PROGRESS_STAGES = [
@@ -545,6 +546,15 @@ export class WorkProgressService {
             status: 409,
             message: 'Stale update: another user modified this stage. Please refresh and try again.',
           };
+        }
+
+        if (stageNumber === 7 && newStatus === 'COMPLETED') {
+          const evCheck = await checkResolutionEvidenceRequirement(tx, complaint.id, {
+            note: params.remark || target.remarks || null,
+          });
+          if (!evCheck.ok) {
+            throw { status: evCheck.status, message: evCheck.error };
+          }
         }
 
         const now = new Date();

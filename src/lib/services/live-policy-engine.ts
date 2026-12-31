@@ -1403,6 +1403,8 @@ export async function activatePolicyBundle(
         }
 
         // Preserve full history trail under the same Complaint ID (non-PII!)
+        const nextMissingJson = JSON.stringify(missingList);
+        const missingChanged = (c.missing_fields_json || '[]') !== nextMissingJson;
         if (rowChanged) {
           await tx.complaintEvent.create({
             data: {
@@ -1410,6 +1412,16 @@ export async function activatePolicyBundle(
               event_type: 'POLICY_REEVALUATED',
               actor_role: 'ADMIN',
               description: `Policy ${bundle.versionLabel} (${localRule ? `local ${talukaKey}` : 'master default'}): ${prevDeptLabel} → ${effDeptName} (${effDeptId}), SLA ${effSlaDays}d from original submission (${newDeadline.toISOString().slice(0, 10)})${deadlineChanged ? ` [prev: ${prevDeadlineIso.slice(0, 10)}]` : ''}${missingList.length ? `, missing: ${missingList.join(', ')}` : ''}${effRequireReview ? ', human review required' : ''}.`,
+            },
+          });
+        }
+        if (missingList.length > 0 && (rowChanged || missingChanged)) {
+          await tx.complaintEvent.create({
+            data: {
+              complaint_id: c.id,
+              event_type: 'INTAKE_FOLLOWUP_REQUESTED',
+              actor_role: 'SYSTEM',
+              description: `Follow-up requested under policy ${bundle.versionLabel} for missing/invalid field(s): ${missingList.join(', ')}. Report preserved and urgent/sensitive review not delayed.`,
             },
           });
         }

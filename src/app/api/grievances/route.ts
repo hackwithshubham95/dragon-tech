@@ -17,6 +17,7 @@ import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { EmailService } from '@/lib/services/email-service';
 import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { getActivePolicyVersion, validateDynamicAnswers } from '@/lib/services/live-policy-engine';
+import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
@@ -319,7 +320,10 @@ export async function POST(req: NextRequest) {
     const masterCategoryId = uiMapping?.masterCategoryId || null;
     const [masterCategory, localRule] = await Promise.all([
       masterCategoryId
-        ? prisma.grievanceCategoryMaster.findUnique({ where: { category_id: masterCategoryId } }).catch(() => null)
+        ? prisma.grievanceCategoryMaster
+            .findFirst({ where: { category_id: masterCategoryId, is_active_in_version: true } })
+            .catch(() => prisma.grievanceCategoryMaster.findUnique({ where: { category_id: masterCategoryId } }))
+            .catch(() => null)
         : Promise.resolve(null),
       masterCategoryId
         ? prisma.policyLocalRule
@@ -552,6 +556,30 @@ export async function POST(req: NextRequest) {
           uploaded_by_id: createdByUserId || citizenId,
         },
       });
+    }
+
+    if (missingFieldIds.length > 0 && created?.id) {
+      await prisma.complaintEvent
+        .create({
+          data: {
+            complaint_id: created.id,
+            event_type: 'INTAKE_FOLLOWUP_REQUESTED',
+            actor_role: 'SYSTEM',
+            description: `Follow-up requested for missing/invalid intake field(s) under policy ${activePolicyVersion}: ${missingFieldIds.join(', ')}. Report preserved and urgent/sensitive review not delayed.`,
+          },
+        })
+        .catch(() => {});
+      await prisma.notification
+        .create({
+          data: {
+            user_id: created.citizen_id,
+            complaint_id: created.id,
+            channel: 'IN_APP',
+            title: `Additional details requested for #${created.complaint_id}`,
+            message: `Your complaint is registered safely. Please share: ${missingFieldIds.join(', ')}.`,
+          },
+        })
+        .catch(() => {});
     }
 
     await prisma.complaintEvent.create({
@@ -887,7 +915,61 @@ export async function PUT(req: NextRequest) {
       (data.assigned_officer_id && ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(existing.status)
         ? 'ASSIGNED'
         : undefined);
-    if (nextStatus) data.status = nextStatus;
+    if (nextStatus) {
+      if (['RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED', 'CLOSED'].includes(nextStatus)) {
+        const beforeUrl = b.before_photo_url || b.before_evidence_url || null;
+        const afterUrl = b.after_photo_url || b.after_evidence_url || b.evidence_url || null;
+        for (const [label, u] of [
+          ['BEFORE photo', beforeUrl],
+          ['AFTER photo', afterUrl],
+        ] as const) {
+          if (u) {
+            const val = SecurityGuard.validateEvidenceFile({ url: String(u) });
+            if (!val.isValid) {
+              return NextResponse.json({ error: `${label}: ${val.error}` }, { status: 400 });
+            }
+          }
+        }
+        const evCheck = await checkResolutionEvidenceRequirement(prisma, existing.id, {
+          note: b.event?.remarks || b.resolution_note || null,
+          incomingBeforeUrl: beforeUrl ? String(beforeUrl) : null,
+          incomingAfterUrl: afterUrl ? String(afterUrl) : null,
+        });
+        if (!evCheck.ok) {
+          return NextResponse.json(
+            { error: evCheck.error, evidence_mode: evCheck.mode, missing: evCheck.missing },
+            { status: evCheck.status }
+          );
+        }
+        if (beforeUrl) {
+          await prisma.complaintEvidence.create({
+            data: {
+              complaint_id: existing.id,
+              file_url: String(beforeUrl),
+              file_type: 'image/jpeg',
+              role: 'BEFORE',
+              caption: 'Pre-work condition photo',
+              uploaded_by_id: auth.user.id,
+              is_internal: false,
+            },
+          });
+        }
+        if (afterUrl) {
+          await prisma.complaintEvidence.create({
+            data: {
+              complaint_id: existing.id,
+              file_url: String(afterUrl),
+              file_type: 'image/jpeg',
+              role: 'AFTER',
+              caption: 'Post-resolution ground proof photo',
+              uploaded_by_id: auth.user.id,
+              is_internal: false,
+            },
+          });
+        }
+      }
+      data.status = nextStatus;
+    }
 
     const deptChanged = Boolean(data.department_id && data.department_id !== existing.department_id);
     const officerChanged = Boolean(

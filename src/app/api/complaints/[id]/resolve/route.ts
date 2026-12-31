@@ -6,6 +6,7 @@ import { hasPermission } from '@/lib/permissions';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 import { verifyAndSaveEvidence } from '@/lib/services/evidence-verifier';
+import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
 
 export async function POST(
@@ -27,19 +28,24 @@ export async function POST(
       actions_taken,
       materials_used,
       evidence_url,
+      after_evidence_url,
+      before_evidence_url,
       is_verified = true,
       verification_notes,
       next_status,
       auto_notify_citizen = true,
     } = body;
+    const afterUrl = after_evidence_url || evidence_url || null;
+    const beforeUrl = before_evidence_url || null;
 
-    if (!actions_taken) {
-      return NextResponse.json({ error: 'Actions taken description is required' }, { status: 400 });
+    if (beforeUrl) {
+      const val = SecurityGuard.validateEvidenceFile({ url: beforeUrl });
+      if (!val.isValid) {
+        return NextResponse.json({ error: val.error }, { status: 400 });
+      }
     }
-
-    // Validate photo evidence URL if provided
-    if (evidence_url) {
-      const val = SecurityGuard.validateEvidenceFile({ url: evidence_url });
+    if (afterUrl) {
+      const val = SecurityGuard.validateEvidenceFile({ url: afterUrl });
       if (!val.isValid) {
         return NextResponse.json({ error: val.error }, { status: 400 });
       }
@@ -54,7 +60,49 @@ export async function POST(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
+    const trimmedNote = String(actions_taken || verification_notes || '').trim();
+    const evidenceCheck = await checkResolutionEvidenceRequirement(prisma, complaint.id, {
+      note: trimmedNote,
+      incomingBeforeUrl: beforeUrl,
+      incomingAfterUrl: afterUrl,
+    });
+    if (!evidenceCheck.ok) {
+      return NextResponse.json(
+        { error: evidenceCheck.error, evidence_mode: evidenceCheck.mode, missing: evidenceCheck.missing },
+        { status: evidenceCheck.status }
+      );
+    }
+
+    if (!trimmedNote) {
+      return NextResponse.json({ error: 'Actions taken description is required' }, { status: 400 });
+    }
+
     const actualResolverId = sessionUser.id;
+
+    // Persist any inline BEFORE photo first so AFTER verification can pair against it
+    if (beforeUrl) {
+      try {
+        await verifyAndSaveEvidence({
+          complaintId: complaint.id,
+          role: 'BEFORE',
+          dataBase64OrUrl: String(beforeUrl),
+          note: 'Pre-work condition photo',
+          uploadedById: actualResolverId,
+        });
+      } catch {
+        await prisma.complaintEvidence.create({
+          data: {
+            complaint_id: complaint.id,
+            file_url: beforeUrl,
+            file_type: 'image/jpeg',
+            role: 'BEFORE',
+            caption: 'Pre-work condition photo',
+            uploaded_by_id: actualResolverId,
+            is_internal: false,
+          },
+        });
+      }
+    }
 
     // Create Resolution Report
     const resolutionReport = await prisma.resolutionReport.create({
@@ -139,12 +187,12 @@ export async function POST(
 
     // Attach & automatically verify officer AFTER photo evidence (EXIF metadata + hash + Gemini Vision)
     let evidenceVerification: any = null;
-    if (evidence_url) {
+    if (afterUrl) {
       try {
         const verified = await verifyAndSaveEvidence({
           complaintId: complaint.id,
           role: 'AFTER',
-          dataBase64OrUrl: String(evidence_url),
+          dataBase64OrUrl: String(afterUrl),
           note: 'Post-resolution ground proof photo',
           uploadedById: actualResolverId,
         });
@@ -154,7 +202,7 @@ export async function POST(
         await prisma.complaintEvidence.create({
           data: {
             complaint_id: complaint.id,
-            file_url: evidence_url,
+            file_url: afterUrl,
             file_type: 'image/jpeg',
             role: 'AFTER',
             caption: 'Post-resolution ground proof photo',

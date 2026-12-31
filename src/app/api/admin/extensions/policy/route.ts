@@ -68,7 +68,7 @@ export async function GET(req: NextRequest) {
         effective_sla_days: c.effective_sla_days,
         missing_fields: c.missing_fields_json ? JSON.parse(c.missing_fields_json) : [],
         evidence_mode: c.evidence_mode,
-        answers: c.answers_json ? JSON.parse(c.answers_json) : {},
+        answers: c.sensitive_flag || c.identity_protection_flag ? {} : c.answers_json ? JSON.parse(c.answers_json) : {},
         work_order_count: c.work_orders.length,
         work_orders: c.work_orders,
       })),

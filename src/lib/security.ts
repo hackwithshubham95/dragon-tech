@@ -410,12 +410,24 @@ export class SecurityGuard {
     }
 
     if (fileMetadata.url) {
+      const trimmedUrl = String(fileMetadata.url).trim();
+      const dataUriMatch = trimmedUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (dataUriMatch) {
+        const approxBytes = (dataUriMatch[2].replace(/\s+/g, '').length * 3) / 4;
+        if (approxBytes > MAX_BYTES) {
+          return {
+            isValid: false,
+            error: 'File size exceeds 5MB limit. Please upload a compressed ground inspection photo.',
+          };
+        }
+        return { isValid: true };
+      }
       try {
-        const parsed = new URL(fileMetadata.url);
+        const parsed = new URL(trimmedUrl);
         if (!['http:', 'https:'].includes(parsed.protocol)) {
           return {
             isValid: false,
-            error: `Invalid URL protocol. Only secure HTTPS URLs are permitted.`,
+            error: `Invalid URL protocol. Only secure HTTPS URLs or JPEG/PNG/WebP uploads are permitted.`,
           };
         }
       } catch (e) {
