@@ -4,6 +4,9 @@ import { SecurityGuard } from '@/lib/security';
 import { getAuthenticatedUser, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { EmailService } from '@/lib/services/email-service';
 import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
+import { classifyComplaintSeverity, verifyComplaintImage } from '@/lib/services/smart-severity';
+import { storeEvidenceImage } from '@/lib/services/image-storage';
+import { publishRealtimeEvent } from '@/lib/realtime-bus';
 import {
   resolveValidCitizenId,
   resolveValidDepartment,
@@ -188,6 +191,8 @@ export async function POST(req: NextRequest) {
       identity_protection_flag = false,
       is_draft = false,
       evidence_url,
+      manual_verification_bypass = false,
+      manual_verification_reason = '',
     } = body;
 
     if (auth.user.role === 'CITIZEN' && citizen_id && citizen_id !== auth.user.id) {
@@ -209,14 +214,6 @@ export async function POST(req: NextRequest) {
     const sanitizedDesc = SecurityGuard.sanitizeCivicText(description);
     const sanitizedLocation = SecurityGuard.sanitizeCivicText(location);
 
-    // Validate Evidence URL if provided
-    if (evidence_url) {
-      const val = SecurityGuard.validateEvidenceFile({ url: evidence_url });
-      if (!val.isValid) {
-        return NextResponse.json({ error: val.error }, { status: 400 });
-      }
-    }
-
     // Validate all foreign keys against existing DB records
     const citizenResolved = await resolveValidCitizenId(
       isStaffRole(auth.user.role) ? citizen_id : auth.user.id,
@@ -233,6 +230,84 @@ export async function POST(req: NextRequest) {
     }
     const validDepartmentId = deptResolved.id;
     const validZoneId = await resolveValidZoneId(zone_id, sanitizedLocation);
+
+    // NEVER trust frontend severity/urgency/evidenceRequired — classify server-side FIRST
+    const smartSeverity = await classifyComplaintSeverity({
+      text: `${sanitizedDesc}\n${sanitizedText}`.trim(),
+      description: sanitizedDesc,
+      location: sanitizedLocation,
+      category,
+      language,
+    });
+
+    // Validate & securely store image (outside PostgreSQL) BEFORE creating complaint or generating token
+    let resolvedEvidenceUrl: string | null =
+      typeof evidence_url === 'string' && evidence_url.trim() ? evidence_url.trim() : null;
+    if (resolvedEvidenceUrl) {
+      if (resolvedEvidenceUrl.startsWith('data:')) {
+        try {
+          const stored = await storeEvidenceImage(resolvedEvidenceUrl);
+          resolvedEvidenceUrl = stored.url;
+        } catch (imgErr: any) {
+          return NextResponse.json({ error: imgErr?.message || 'Invalid image upload.' }, { status: 400 });
+        }
+      } else {
+        const val = SecurityGuard.validateEvidenceFile({ url: resolvedEvidenceUrl });
+        if (!val.isValid) {
+          return NextResponse.json({ error: val.error }, { status: 400 });
+        }
+      }
+    }
+
+    const manualBypass = Boolean(manual_verification_bypass);
+    const manualBypassReason = String(manual_verification_reason || '').trim().slice(0, 300);
+
+    // Enforce mandatory image for CRITICAL complaints BEFORE generating any tracking token
+    if (!is_draft && smartSeverity.severity === 'CRITICAL' && !resolvedEvidenceUrl && !manualBypass) {
+      return NextResponse.json(
+        {
+          error:
+            'Photo evidence is mandatory for CRITICAL safety complaints. Upload a valid photo (JPG, JPEG, PNG, or WEBP) or use the Emergency Manual Verification alternative.',
+          code: 'EVIDENCE_REQUIRED',
+          severity: 'CRITICAL',
+          evidenceRequired: true,
+          analysis: smartSeverity,
+        },
+        { status: 400 }
+      );
+    }
+
+    // Run vision AI + duplicate check when image is attached
+    let evidenceVerification: any = null;
+    if (resolvedEvidenceUrl && !is_draft) {
+      try {
+        evidenceVerification = await verifyComplaintImage({
+          fileUrl: resolvedEvidenceUrl,
+          complaintText: `${sanitizedDesc}\n${sanitizedText}`.trim(),
+          category,
+          severity: smartSeverity.severity,
+        });
+      } catch (verErr: any) {
+        evidenceVerification = {
+          status: 'MANUAL_REVIEW',
+          reason: verErr?.message || 'Image could not be verified automatically; queued for human review.',
+          aiFailed: true,
+        };
+      }
+    }
+
+    const requiresManualReview =
+      smartSeverity.aiFailed ||
+      (smartSeverity.severity === 'CRITICAL' && manualBypass) ||
+      Boolean(evidenceVerification && evidenceVerification.status !== 'VERIFIED');
+
+    const authoritativePriority = smartSeverity.severity;
+    const authoritativeUrgency =
+      smartSeverity.severity === 'CRITICAL'
+        ? 'EMERGENCY'
+        : smartSeverity.severity === 'MEDIUM'
+          ? 'MEDIUM'
+          : 'LOW';
 
     // Generate unique complaint ID: MH-MC-2026-XXXXX
     const count = await prisma.complaint.count();
@@ -253,7 +328,11 @@ export async function POST(req: NextRequest) {
     const slaHours = categoryRecord?.default_sla_hours || 48;
     const sla_deadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
 
-    const initialStatus = is_draft ? 'DRAFT' : 'REGISTERED';
+    const initialStatus = is_draft
+      ? 'DRAFT'
+      : requiresManualReview
+        ? 'HUMAN_REVIEW_REQUIRED'
+        : 'REGISTERED';
 
     let complaint: any = null;
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -270,14 +349,46 @@ export async function POST(req: NextRequest) {
             location: sanitizedLocation,
             latitude: latitude ? parseFloat(latitude) : null,
             longitude: longitude ? parseFloat(longitude) : null,
-            urgency,
-            priority: categoryRecord?.default_priority || priority,
+            urgency: authoritativeUrgency,
+            priority: authoritativePriority,
             status: initialStatus,
             department_id: validDepartmentId,
             zone_id: validZoneId,
             sensitive_flag: Boolean(sensitive_flag),
             identity_protection_flag: Boolean(identity_protection_flag),
-            confidence_score: 0.95, // AI Confidence placeholder ready for Part 2
+            human_intervention_required: requiresManualReview,
+            evidence_mode:
+              smartSeverity.severity === 'CRITICAL'
+                ? 'required'
+                : smartSeverity.severity === 'MEDIUM'
+                  ? 'optional'
+                  : 'not_required',
+            confidence_score: smartSeverity.confidence,
+            ai_extracted_json: JSON.stringify({
+              provider_mode: smartSeverity.aiFailed ? 'MOCK_FALLBACK' : 'GEMINI_LIVE',
+              is_mock: smartSeverity.aiFailed,
+              smart_severity: {
+                ...smartSeverity,
+                manualVerificationBypass: manualBypass,
+                manualBypassReason: manualBypassReason || null,
+                frontendSubmittedPriority: priority || null,
+                frontendSubmittedUrgency: urgency || null,
+                evidenceVerification: evidenceVerification
+                  ? {
+                      status: evidenceVerification.status,
+                      reason: evidenceVerification.reason,
+                      matchesComplaint: evidenceVerification.matchesComplaint ?? null,
+                      issueVisible: evidenceVerification.issueVisible ?? null,
+                      isBlurry: evidenceVerification.isBlurry ?? null,
+                      isIrrelevant: evidenceVerification.isIrrelevant ?? null,
+                      isDuplicate: Boolean(evidenceVerification.isDuplicate),
+                      confidence: evidenceVerification.confidence ?? null,
+                      provider: evidenceVerification.provider || null,
+                      modelUsed: evidenceVerification.modelUsed || null,
+                    }
+                  : null,
+              },
+            }),
             sla_deadline,
             created_by: citizenUserId,
           },
@@ -319,15 +430,30 @@ export async function POST(req: NextRequest) {
     });
 
     // Attach Evidence if provided
-    if (evidence_url) {
+    if (resolvedEvidenceUrl) {
+      const extMime = resolvedEvidenceUrl.toLowerCase().endsWith('.png')
+        ? 'image/png'
+        : resolvedEvidenceUrl.toLowerCase().endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg';
       await prisma.complaintEvidence.create({
         data: {
           complaint_id: complaint.id,
-          file_url: evidence_url,
-          file_type: 'image/jpeg',
+          role: 'INTAKE',
+          file_url: resolvedEvidenceUrl,
+          file_type: extMime,
           caption: 'Evidence uploaded by citizen',
           uploaded_by_id: citizenUserId,
           is_internal: false,
+          sha256_hash: evidenceVerification?.sha256 || null,
+          perceptual_hash: evidenceVerification?.perceptualHash || null,
+          width: evidenceVerification?.width ?? null,
+          height: evidenceVerification?.height ?? null,
+          captured_at: evidenceVerification?.capturedAt ? new Date(evidenceVerification.capturedAt) : null,
+          exif_lat: evidenceVerification?.exifLat ?? null,
+          exif_lng: evidenceVerification?.exifLng ?? null,
+          verification_status: evidenceVerification?.status || 'MANUAL_REVIEW',
+          verification_json: evidenceVerification ? JSON.stringify(evidenceVerification) : null,
         },
       });
     }
@@ -351,9 +477,30 @@ export async function POST(req: NextRequest) {
         action: 'SUBMIT_COMPLAINT',
         entity_type: 'Complaint',
         entity_id: complaint.id,
-        new_values: JSON.stringify({ complaint_id, category, status: initialStatus }),
+        complaint_id: complaint.id,
+        new_values: JSON.stringify({ complaint_id, category, status: initialStatus, severity: smartSeverity.severity }),
       },
     });
+    await prisma.auditLog.create({
+      data: {
+        user_id: citizenUserId,
+        actor_type: smartSeverity.aiFailed ? 'SYSTEM' : 'AI_SYSTEM',
+        action: 'AI_SEVERITY_CLASSIFIED',
+        entity_type: 'Complaint',
+        entity_id: complaint.id,
+        complaint_id: complaint.id,
+        new_values: JSON.stringify({
+          severity: smartSeverity.severity,
+          suggestedPriority: smartSeverity.suggestedPriority,
+          confidence: smartSeverity.confidence,
+          evidenceRequired: smartSeverity.evidenceRequired,
+          provider: smartSeverity.provider,
+          modelUsed: smartSeverity.modelUsed,
+          aiFailed: smartSeverity.aiFailed,
+          manualVerificationBypass: manualBypass,
+        }),
+      },
+    }).catch(() => {});
 
     if (!is_draft) {
       const dispatchEmails = () =>
@@ -369,7 +516,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ success: true, complaint }, { status: 201 });
+    // Notify admins in real time
+    publishRealtimeEvent({
+      type: 'COMPLAINT_CREATED',
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      targetDepartmentId: complaint.department_id,
+      citizenId: complaint.citizen_id,
+      summary: `New ${authoritativePriority} complaint ${complaint.complaint_id} (${category})`,
+    });
+
+    return NextResponse.json(
+      { success: true, complaint, smartSeverity, evidenceVerification },
+      { status: 201 }
+    );
   } catch (error: any) {
     console.error('Error creating complaint:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });

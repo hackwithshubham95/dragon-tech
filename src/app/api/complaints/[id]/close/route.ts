@@ -5,6 +5,7 @@ import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
 import { canCloseComplaint } from '@/lib/services/task-dependency-service';
+import { publishRealtimeEvent } from '@/lib/realtime-bus';
 
 export async function POST(
   req: NextRequest,
@@ -163,6 +164,16 @@ export async function POST(
       idempotencyKey: `WH:${complaint.id}:COMPLAINT_CLOSED:mock`,
       customPayload: { closed_by: user?.id || null, citizen_rating: citizen_feedback_rating ?? null },
     }).catch((e) => console.warn('[POST close] webhook notice:', e));
+
+    publishRealtimeEvent({
+      type: 'COMPLAINT_RESOLVED',
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      targetDepartmentId: complaint.department_id,
+      targetUserId: complaint.citizen_id,
+      citizenId: complaint.citizen_id,
+      summary: `Grievance ${complaint.complaint_id} closed`,
+    });
 
     return NextResponse.json({
       success: true,

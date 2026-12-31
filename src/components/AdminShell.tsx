@@ -9,6 +9,7 @@ import {
   BrainCircuit,
   ClipboardPen,
   EyeOff,
+  GitBranch,
   HardHat,
   Inbox,
   Landmark,
@@ -35,11 +36,13 @@ import { allowedModules, canonicalRole, canRoleAction, isReadOnly, MODULES } fro
 import { Mark } from './Brand';
 import LanguageSwitcher from './LanguageSwitcher';
 import AdminAccountForm from './AdminAccountForm';
+import NotificationBell from './NotificationBell';
 import { Toggle, cx } from './gov-ui';
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
   Layers,
+  GitBranch,
   Table2,
   ScrollText,
   BrainCircuit,
@@ -246,6 +249,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
               <span className="hidden md:inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded-md">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Live
               </span>
+              <NotificationBell dark isAdmin />
               <span className="text-[11.5px] text-slate-400 font-medium hidden sm:block">
                 {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
               </span>

@@ -99,6 +99,11 @@ export default function MasterGridView() {
   const [toast, setToast] = useState('');
   const [excelOpen, setExcelOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [viewMode, setViewMode] = useState<'groups' | 'table'>('groups');
+  const [overrideTarget, setOverrideTarget] = useState<Grievance | null>(null);
+  const [overrideSeverity, setOverrideSeverity] = useState<'CRITICAL' | 'MEDIUM' | 'LOW'>('MEDIUM');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [loopOnly, setLoopOnly] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) {
@@ -140,13 +145,21 @@ export default function MasterGridView() {
         if (sla === 'risk' && !(!s.done && !s.breached && s.hoursLeft < 24)) return false;
         if (sla === 'ok' && (s.breached || s.hoursLeft < 24) && !s.done) return false;
       }
+      if (loopOnly && !(g.task_summary && (g.task_summary.loop_frozen > 0 || g.task_summary.warning_issued > 0))) {
+        return false;
+      }
       if (term) {
         const hay = `${g.token} ${g.title} ${g.location_text} ${g.assigned_to || ''} ${g.citizen_name}`.toLowerCase();
         if (!hay.includes(term)) return false;
       }
       return true;
     });
-  }, [rows, q, states, dept, ward, urgency, sla]);
+  }, [rows, q, states, dept, ward, urgency, sla, loopOnly]);
+
+  const loopAlertCount = useMemo(
+    () => rows.filter((g) => g.task_summary && (g.task_summary.loop_frozen > 0 || g.task_summary.warning_issued > 0)).length,
+    [rows]
+  );
 
   const stateCounts = useMemo(() => {
     const m: Record<string, number> = {};
@@ -159,17 +172,69 @@ export default function MasterGridView() {
 
   const engineers = meta.staff.filter((s) => ['field_engineer', 'field_je', 'supervisor'].includes(s.designation));
   const selectedRows = rows.filter((r) => sel.includes(r.id));
-  const activeFilters = [states.length > 0, !!dept, !!ward, !!urgency, sla !== 'all', !!q].filter(Boolean).length;
+  const activeFilters = [states.length > 0, !!dept, !!ward, !!urgency, sla !== 'all', loopOnly, !!q].filter(Boolean).length;
 
   const flash = (m: string) => {
     setToast(m);
     setTimeout(() => setToast(''), 2600);
   };
 
+  const resolveSeverityBucket = (g: Grievance): 'CRITICAL' | 'MEDIUM' | 'LOW' => {
+    const raw = String(g.smart_severity?.severity || g.priority || 'MEDIUM').toUpperCase();
+    if (raw === 'CRITICAL' || raw === 'EMERGENCY' || raw === 'HIGH') return 'CRITICAL';
+    if (raw === 'LOW') return 'LOW';
+    return 'MEDIUM';
+  };
+
+  const canOverrideSeverity = ['admin', 'senior_officer', 'supervisor'].includes(designation);
+
+  const groupedBySeverity = useMemo(() => {
+    const critical: Grievance[] = [];
+    const medium: Grievance[] = [];
+    const low: Grievance[] = [];
+    for (const g of filtered) {
+      const bucket = resolveSeverityBucket(g);
+      if (bucket === 'CRITICAL') critical.push(g);
+      else if (bucket === 'LOW') low.push(g);
+      else medium.push(g);
+    }
+    return { CRITICAL: critical, MEDIUM: medium, LOW: low };
+  }, [filtered]);
+
+  const openOverride = (g: Grievance) => {
+    setOverrideTarget(g);
+    setOverrideSeverity(resolveSeverityBucket(g));
+    setOverrideReason('');
+  };
+
+  const submitSeverityOverride = async () => {
+    if (!overrideTarget || overrideReason.trim().length < 4) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await apiSend('grievances', 'PUT', {
+        id: overrideTarget.id,
+        severity_override: {
+          severity: overrideSeverity,
+          reason: overrideReason.trim(),
+        },
+      });
+      flash(`Severity overridden to ${overrideSeverity} for ${overrideTarget.token} (audit logged)`);
+      setOverrideTarget(null);
+      setOverrideReason('');
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to override severity');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const clearFilters = () => {
     setQ('');
     setStates([]);
     setDept('');
+    setLoopOnly(false);
     setWard('');
     setUrgency('');
     setSla('all');
@@ -482,6 +547,28 @@ export default function MasterGridView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('groups')}
+                  className={cx(
+                    'px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer',
+                    viewMode === 'groups' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  )}
+                >
+                  Priority Groups (C / M / L)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={cx(
+                    'px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer',
+                    viewMode === 'table' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  )}
+                >
+                  Master Table
+                </button>
+              </div>
               <button
                 onClick={() => setShowStates((s) => !s)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-[11.5px] font-bold text-slate-700 hover:border-slate-400"
@@ -489,6 +576,30 @@ export default function MasterGridView() {
                 <Filter className="w-3.5 h-3.5" /> Redressal states
                 {states.length > 0 && <span className="px-1.5 rounded bg-orange-600 text-white">{states.length}</span>}
                 <ChevronDown className={cx('w-3.5 h-3.5 transition-transform', showStates && 'rotate-180')} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoopOnly((v) => !v)}
+                className={cx(
+                  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11.5px] font-bold transition cursor-pointer',
+                  loopOnly
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : loopAlertCount > 0
+                      ? 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
+                      : 'bg-white text-slate-600 border-slate-300 hover:border-slate-400'
+                )}
+              >
+                Loop / Warning
+                {loopAlertCount > 0 && (
+                  <span
+                    className={cx(
+                      'px-1.5 rounded-full text-[10px]',
+                      loopOnly ? 'bg-white/25 text-white' : 'bg-rose-600 text-white'
+                    )}
+                  >
+                    {loopAlertCount}
+                  </span>
+                )}
               </button>
               <span className="text-[11.5px] text-slate-500 font-medium">
                 {filtered.length} of {rows.length} grievances
@@ -575,6 +686,165 @@ export default function MasterGridView() {
               action={<GButton variant="outline" onClick={clearFilters}>Clear filters</GButton>}
             />
           </Panel>
+        ) : viewMode === 'groups' ? (
+          <div className="space-y-4">
+            {(['CRITICAL', 'MEDIUM', 'LOW'] as const).map((bucket) => {
+              const items = groupedBySeverity[bucket];
+              const headerCls =
+                bucket === 'CRITICAL'
+                  ? 'bg-red-50 border-red-300 text-red-900'
+                  : bucket === 'MEDIUM'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900';
+              const badgeCls =
+                bucket === 'CRITICAL'
+                  ? 'bg-red-600 text-white'
+                  : bucket === 'MEDIUM'
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-emerald-600 text-white';
+              const label =
+                bucket === 'CRITICAL'
+                  ? '1. CRITICAL — Immediate Safety / Infrastructure Failure'
+                  : bucket === 'MEDIUM'
+                    ? '2. MEDIUM — Service Disruptions & Moderate Damage'
+                    : '3. LOW — Minor Cleanliness & Routine Maintenance';
+              return (
+                <Panel key={bucket} className="overflow-hidden">
+                  <div className={cx('px-4 py-2.5 border-b flex items-center justify-between gap-2', headerCls)}>
+                    <span className="text-[12.5px] font-bold tracking-tight">{label}</span>
+                    <span className={cx('px-2 py-0.5 rounded-full text-[11px] font-bold', badgeCls)}>
+                      {items.length}
+                    </span>
+                  </div>
+                  {items.length === 0 ? (
+                    <p className="p-4 text-[12px] text-slate-500">No complaints in {bucket} group matching current filters.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {items.map((g) => {
+                        const sev = g.smart_severity;
+                        const ev = g.evidence_verification;
+                        const st = redressalState(g);
+                        const deptName =
+                          sev?.recommendedDepartmentName ||
+                          meta.departments.find((d) => String(d.id) === String(g.department_id))?.name_en ||
+                          '—';
+                        return (
+                          <div key={g.id} className="p-3.5 hover:bg-slate-50/80 transition flex flex-col md:flex-row gap-3">
+                            {/* Evidence thumbnail */}
+                            <div className="shrink-0">
+                              {g.photo_url ? (
+                                <img
+                                  src={g.photo_url}
+                                  alt={`Evidence for ${g.token}`}
+                                  className="w-24 h-20 rounded-lg border border-slate-200 object-cover"
+                                />
+                              ) : (
+                                <div className="w-24 h-20 rounded-lg border border-dashed border-slate-300 bg-slate-50 grid place-items-center text-[10px] text-slate-400 font-semibold text-center px-1">
+                                  No Image
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Details & AI reasoning */}
+                            <div className="flex-1 min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[11px] font-bold text-slate-600">{g.token}</span>
+                                <span className={cx('px-2 py-0.5 rounded-full text-[10px] font-bold', badgeCls)}>
+                                  {bucket}
+                                </span>
+                                <StateBadge tone={st.tone} dot={false}>
+                                  {st.label}
+                                </StateBadge>
+                                {ev?.status ? (
+                                  <span
+                                    className={cx(
+                                      'px-2 py-0.5 rounded-full border text-[10px] font-bold',
+                                      ev.status === 'VERIFIED'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : ev.status === 'FAILED'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    )}
+                                  >
+                                    Image: {ev.status}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full border bg-slate-50 text-slate-500 border-slate-200 text-[10px] font-semibold">
+                                    {sev?.manualVerificationBypass ? 'Manual Emergency Verification' : 'No Verification'}
+                                  </span>
+                                )}
+                                {sev?.adminOverride && (
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                                    Overridden by {sev.adminOverride.by}
+                                  </span>
+                                )}
+                                {g.task_summary && g.task_summary.loop_frozen > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold uppercase">
+                                    LOOP FROZEN ({g.task_summary.loop_frozen})
+                                  </span>
+                                )}
+                                {g.task_summary && g.task_summary.warning_issued > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 border border-orange-300 text-[10px] font-bold">
+                                    WARN #1 ({g.task_summary.warning_issued})
+                                  </span>
+                                )}
+                                {g.task_summary && g.task_summary.total > 0 && (
+                                  <span
+                                    className={cx(
+                                      'px-2 py-0.5 rounded-full border text-[10px] font-bold',
+                                      g.task_summary.can_close
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : 'bg-amber-50 text-amber-900 border-amber-200'
+                                    )}
+                                  >
+                                    Tasks {g.task_summary.completed}/{g.task_summary.total}
+                                  </span>
+                                )}
+                              </div>
+                              <Link
+                                href={`/admin/case/${g.id}`}
+                                className="block text-[13.5px] font-bold text-slate-900 hover:text-orange-600 truncate"
+                              >
+                                {g.title}
+                              </Link>
+                              <p className="text-[11.5px] text-slate-600 line-clamp-2">
+                                <strong>AI Reason:</strong>{' '}
+                                {sev?.reason || g.policy_gate_reason || 'Legacy case — no AI severity analysis recorded.'}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                <strong>Dept:</strong> {deptName}
+                                {typeof sev?.confidence === 'number' && ` · Confidence: ${Math.round(sev.confidence * 100)}%`}
+                                {ev?.reason && ` · Verification: ${ev.reason}`}
+                              </p>
+                            </div>
+
+                            {/* Actions */}
+                            <div className="flex md:flex-col items-end justify-between gap-1.5 shrink-0">
+                              <Link
+                                href={`/admin/case/${g.id}`}
+                                className="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-800 whitespace-nowrap"
+                              >
+                                Open Case File
+                              </Link>
+                              {canOverrideSeverity && (
+                                <button
+                                  type="button"
+                                  onClick={() => openOverride(g)}
+                                  className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                                >
+                                  Override Severity
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Panel>
+              );
+            })}
+          </div>
         ) : (
           <Panel className="overflow-hidden">
             <div className="overflow-x-auto">
@@ -632,6 +902,28 @@ export default function MasterGridView() {
                             {Array.isArray(g.sla_alerts) && g.sla_alerts.length > 0 && (
                               <span className="text-[9.5px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-1.5 rounded">
                                 SLA:{g.sla_alerts[0].risk_level}
+                              </span>
+                            )}
+                            {g.task_summary && g.task_summary.loop_frozen > 0 && (
+                              <span className="text-[9.5px] font-bold uppercase bg-rose-600 text-white px-1.5 rounded">
+                                LOOP FROZEN
+                              </span>
+                            )}
+                            {g.task_summary && g.task_summary.warning_issued > 0 && (
+                              <span className="text-[9.5px] font-bold uppercase bg-orange-100 text-orange-900 border border-orange-300 px-1.5 rounded">
+                                WARN #1
+                              </span>
+                            )}
+                            {g.task_summary && g.task_summary.total > 0 && (
+                              <span
+                                className={cx(
+                                  'text-[9.5px] font-bold border px-1.5 rounded',
+                                  g.task_summary.can_close
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-900 border-amber-200'
+                                )}
+                              >
+                                Tasks {g.task_summary.completed}/{g.task_summary.total}
                               </span>
                             )}
                             {isEmergency(g) && (
@@ -990,6 +1282,49 @@ export default function MasterGridView() {
             </>
           )}
         </Drawer>
+
+        <GModal
+          open={Boolean(overrideTarget)}
+          onClose={() => setOverrideTarget(null)}
+          title={`Override AI Severity · ${overrideTarget?.token || ''}`}
+          sub="Creates an immutable ADMIN_SEVERITY_OVERRIDE audit record in PostgreSQL."
+          width="max-w-md"
+          footer={
+            <>
+              <GButton variant="outline" onClick={() => setOverrideTarget(null)}>
+                Cancel
+              </GButton>
+              <GButton
+                variant="accent"
+                loading={busy}
+                disabled={overrideReason.trim().length < 4}
+                onClick={submitSeverityOverride}
+              >
+                Save Override
+              </GButton>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <GField label="New Severity Level" required>
+              <GSelect
+                value={overrideSeverity}
+                onChange={(e) => setOverrideSeverity(e.target.value as 'CRITICAL' | 'MEDIUM' | 'LOW')}
+              >
+                <option value="CRITICAL">CRITICAL (Immediate safety risk / photo required)</option>
+                <option value="MEDIUM">MEDIUM (Service disruption / photo optional)</option>
+                <option value="LOW">LOW (Minor / routine maintenance)</option>
+              </GSelect>
+            </GField>
+            <GField label="Audit Reason" required>
+              <GTextarea
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                placeholder="Explain why AI severity classification is being overridden..."
+              />
+            </GField>
+          </div>
+        </GModal>
 
         <SanctionDrawer
           grievance={sanction}

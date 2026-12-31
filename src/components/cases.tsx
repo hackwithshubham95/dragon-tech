@@ -88,6 +88,53 @@ export function StageTrack({ stage, priority }: { stage: string; priority?: stri
   );
 }
 
+export function CitizenFiveStageBar({ g }: { g: Grievance }) {
+  const { lang } = useI18n();
+  const labels = {
+    en: ['Submitted', 'Assigned', 'In Progress', 'Handoff', 'Resolved'],
+    mr: ['नोंदवले', 'नियुक्त', 'सुरू', 'हस्तांतरण', 'निकाली'],
+    hi: ['दर्ज', 'नियुक्त', 'जारी', 'हैंडऑफ', 'हल हुआ'],
+  }[lang];
+
+  const st = (g.status || '').toLowerCase();
+  const sg = (g.stage || '').toLowerCase();
+  let activeIdx = 0; // 0 Submitted, 1 Assigned, 2 In Progress, 3 Handoff, 4 Resolved
+  if (st === 'resolved' || st === 'closed') activeIdx = 4;
+  else if (g.has_handoff && !['open', 'registered'].includes(st)) activeIdx = 3;
+  else if (['in_progress', 'escalated'].includes(st) || ['inspection', 'estimation', 'approval', 'in_progress'].includes(sg)) activeIdx = 2;
+  else if (g.assigned_to || sg === 'assigned') activeIdx = 1;
+  else activeIdx = 0;
+
+  return (
+    <div className="flex items-center gap-1 overflow-x-auto pt-2">
+      {labels.map((lbl, idx) => {
+        const done = idx < activeIdx || (activeIdx === 4 && idx === 4);
+        const current = idx === activeIdx && activeIdx < 4;
+        return (
+          <div key={lbl} className="flex items-center gap-1 shrink-0">
+            <span
+              className={cx(
+                'px-2 py-0.5 rounded-full text-[10px] font-bold border inline-flex items-center gap-1',
+                done
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : current
+                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                    : 'bg-paper text-muted border-line'
+              )}
+            >
+              {done && <CheckCircle2 className="w-2.5 h-2.5" />}
+              {lbl}
+            </span>
+            {idx < labels.length - 1 && (
+              <span className={cx('w-2.5 h-[2px] rounded', idx < activeIdx ? 'bg-emerald-400' : 'bg-[#E4DDCE]')} />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function CaseRow({
   g,
   to,
@@ -104,12 +151,21 @@ export function CaseRow({
   const title = (lang === 'mr' && g.title_mr) || (lang === 'hi' && g.title_hi) || g.title;
   const s = slaInfo(g);
   const displayQueueSignals = showQueueSignals ?? to.startsWith('/admin');
+  const deptLabel = g.department_name || meta.deptName(g.department_id, pick);
+  const thumbUrl = g.photo_url || g.before_photo_url || null;
 
   return (
     <motion.div data-index={index}>
       <Link href={to} className="block group">
         <Card className="p-4 transition-all duration-200 group-hover:border-brand-400 group-hover:shadow-[0_18px_30px_-24px_rgba(13,92,86,.8)]">
           <div className="flex items-start justify-between gap-3">
+            {!displayQueueSignals && thumbUrl && (
+              <img
+                src={thumbUrl}
+                alt={title}
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl border border-line object-cover shrink-0 bg-paper"
+              />
+            )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap mb-1.5">
                 <span className="font-mono text-[11px] font-bold text-brand bg-brand-50 px-2 py-0.5 rounded-md">{g.token}</span>
@@ -131,15 +187,20 @@ export function CaseRow({
                 <span className="inline-flex items-center gap-1">
                   <FileText className="w-3.5 h-3.5" /> {tCategory(g.category)}
                 </span>
+                {deptLabel && (
+                  <span className="inline-flex items-center gap-1 font-medium text-ink/80">
+                    {deptLabel}
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5" /> {meta.wardName(g.ward_id, pick)}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5" /> {timeAgo(g.created_at, lang)}
                 </span>
-                {g.photo_url && (
+                {(g.photo_urls?.length || (g.photo_url ? 1 : 0)) > 0 && (
                   <span className="inline-flex items-center gap-1">
-                    <Paperclip className="w-3.5 h-3.5" /> 1
+                    <Paperclip className="w-3.5 h-3.5" /> {g.photo_urls?.length || 1}
                   </span>
                 )}
                 {g.upvotes > 0 && (
@@ -148,6 +209,7 @@ export function CaseRow({
                   </span>
                 )}
               </div>
+              {!displayQueueSignals && <CitizenFiveStageBar g={g} />}
               {displayQueueSignals && (
                 <div className="mt-2.5 pt-2.5 border-t border-line/70 space-y-1.5 text-[11px]">
                   <div className="flex flex-wrap items-center gap-1.5">

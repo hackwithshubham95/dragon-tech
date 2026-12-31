@@ -6,6 +6,11 @@ import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
 import { uploadEvidence, type Lang } from '@/lib/ui-api';
+import SmartEvidenceUpload, {
+  SeverityPill,
+  type ClientImageVerification,
+  type SmartSeverityAnalysis,
+} from '@/components/SmartEvidenceUpload';
 import {
   broadcastChatHistorySync,
   clearAccountChatHistory,
@@ -78,6 +83,8 @@ interface StructuredDraft {
   ai_failed?: boolean;
   model_invalid?: boolean;
   fallback_reason?: string;
+  smart_severity?: SmartSeverityAnalysis;
+  evidence_required?: boolean;
 }
 
 interface Message {
@@ -558,6 +565,10 @@ export default function AiChatbot({
   const [editedPhoto, setEditedPhoto] = useState('');
   const [editedIsPublic, setEditedIsPublic] = useState(true);
   const [draftPhotos, setDraftPhotos] = useState<Record<string, string>>({});
+  const [draftVerifications, setDraftVerifications] = useState<Record<string, ClientImageVerification | null>>({});
+  const [draftManualBypass, setDraftManualBypass] = useState<Record<string, boolean>>({});
+  const [draftManualBypassReason, setDraftManualBypassReason] = useState<Record<string, string>>({});
+  const [draftSeverityOverrides, setDraftSeverityOverrides] = useState<Record<string, SmartSeverityAnalysis>>({});
   const [draftPublicMap, setDraftPublicMap] = useState<Record<string, boolean>>({});
   const [uploadingDraftId, setUploadingDraftId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState('');
@@ -1524,10 +1535,22 @@ export default function AiChatbot({
   };
 
   const handleConfirmRegistration = async (messageId: string, draft: StructuredDraft) => {
+    const activeSeverity = draftSeverityOverrides[messageId] || draft.smart_severity || null;
+    const photoUrl = draft.photo_url || draftPhotos[messageId] || undefined;
+    const manualBypass = Boolean(draftManualBypass[messageId]);
+    const manualBypassReason = (draftManualBypassReason[messageId] || '').trim();
+
+    if (activeSeverity?.severity === 'CRITICAL' && !photoUrl && !manualBypass) {
+      setUploadError(
+        'Photo evidence is mandatory for CRITICAL safety complaints. Upload a valid photo (JPG/JPEG/PNG/WEBP) or tick Emergency Manual Verification.'
+      );
+      return;
+    }
+
+    setUploadError('');
     setIsSubmittingTicket(true);
     try {
       const citizenId = user?.id || 'citizen-demo-1';
-      const photoUrl = draft.photo_url || draftPhotos[messageId] || undefined;
       const isPublic = draft.is_public ?? draftPublicMap[messageId] ?? true;
       const enrichedDraft: StructuredDraft = {
         ...draft,
@@ -1549,6 +1572,8 @@ export default function AiChatbot({
           originalText: enrichedDraft.raw_text,
           language: lang,
           evidenceUrl: photoUrl,
+          manualVerificationBypass: manualBypass,
+          manualVerificationReason: manualBypass ? manualBypassReason : undefined,
           affectedPopulation: copy.defaultAffectedPopulation,
           aiExtractedJson: enrichedDraft,
         }),
@@ -1556,6 +1581,11 @@ export default function AiChatbot({
 
       const data = await res.json();
       if (!res.ok) {
+        if (data?.code === 'EVIDENCE_REQUIRED' && data?.analysis) {
+          setDraftSeverityOverrides((prev) => ({ ...prev, [messageId]: data.analysis }));
+          setUploadError(data.error || 'Photo evidence is mandatory for CRITICAL complaints.');
+          return;
+        }
         throw new Error(data.error || copy.sendErrorText);
       }
 
@@ -1881,60 +1911,46 @@ export default function AiChatbot({
                         </span>
                       </div>
 
-                      {/* Optional Photo Evidence & Public Toggle (hidden for irrelevant / non-civic questions) */}
-                      {canSubmitDraft && (
+                      {/* Conditional AI Severity & Mandatory/Optional Photo Evidence */}
+                      {canSubmitDraft && (() => {
+                        const activeSev = draftSeverityOverrides[msg.id] || msg.structuredDraft.smart_severity || null;
+                        return (
                         <>
-                      <div className="p-2 rounded-lg bg-surface border border-line space-y-1.5">
-                        <span className="text-[10px] text-muted block">
-                          {t('photoLabel')} ({t('optional')})
-                        </span>
-                        {draftPhotos[msg.id] ? (
-                          <div className="relative inline-block">
-                            <img
-                              src={draftPhotos[msg.id]}
-                              alt="evidence"
-                              className="h-24 rounded-lg border border-line object-cover"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDraftPhotos((prev) => {
+                          <SmartEvidenceUpload
+                            compact
+                            severityAnalysis={activeSev}
+                            analyzingSeverity={false}
+                            photoUrl={draftPhotos[msg.id] || ''}
+                            onPhotoChange={(url) =>
+                              setDraftPhotos((prev) => {
+                                if (!url) {
                                   const next = { ...prev };
                                   delete next[msg.id];
                                   return next;
-                                })
-                              }
-                              className="absolute top-1 right-1 w-6 h-6 rounded bg-white/90 grid place-items-center text-danger hover:bg-white cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <label className="flex items-center justify-center gap-2 border border-dashed border-line rounded-lg py-2 px-3 cursor-pointer hover:border-brand-400 hover:bg-brand-50/40 transition">
-                            {uploadingDraftId === msg.id ? (
-                              <>
-                                <Camera className="w-4 h-4 text-brand animate-pulse" />
-                                <span className="text-[11px] font-semibold text-brand">{t('uploading')}</span>
-                              </>
-                            ) : (
-                              <>
-                                <ImagePlus className="w-4 h-4 text-muted" />
-                                <span className="text-[11px] font-semibold text-muted">{t('uploadPhoto')}</span>
-                              </>
-                            )}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                if (f) handleDraftPhotoUpload(msg.id, f, false);
-                              }}
-                            />
-                          </label>
-                        )}
-                        {uploadError && <p className="text-[10px] text-danger">{uploadError}</p>}
-                      </div>
+                                }
+                                return { ...prev, [msg.id]: url };
+                              })
+                            }
+                            verification={draftVerifications[msg.id] || null}
+                            onVerificationChange={(v) =>
+                              setDraftVerifications((prev) => ({ ...prev, [msg.id]: v }))
+                            }
+                            complaintText={`${msg.structuredDraft.raw_text || ''} ${msg.structuredDraft.description || ''}`.trim()}
+                            category={msg.structuredDraft.category}
+                            manualBypass={Boolean(draftManualBypass[msg.id])}
+                            onManualBypassChange={(checked) =>
+                              setDraftManualBypass((prev) => ({ ...prev, [msg.id]: checked }))
+                            }
+                            manualBypassReason={draftManualBypassReason[msg.id] || ''}
+                            onManualBypassReasonChange={(reason) =>
+                              setDraftManualBypassReason((prev) => ({ ...prev, [msg.id]: reason }))
+                            }
+                          />
+                          {uploadError && (
+                            <p role="alert" className="text-[10.5px] font-semibold text-danger bg-danger-50 border border-danger/30 rounded-lg px-2.5 py-1.5">
+                              {uploadError}
+                            </p>
+                          )}
 
                       {/* Public Visibility Toggle (same as 5-step form) */}
                       <label className="flex items-start gap-2 rounded-lg border border-line bg-surface p-2 cursor-pointer hover:border-brand-400 transition">
@@ -1953,7 +1969,8 @@ export default function AiChatbot({
                         </span>
                       </label>
                         </>
-                      )}
+                        );
+                      })()}
 
                       <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
                         <div>
@@ -2034,7 +2051,10 @@ export default function AiChatbot({
                               !isDraftReadyForSubmit(
                                 msg.structuredDraft.location_text,
                                 msg.structuredDraft.description
-                              )
+                              ) ||
+                              ((draftSeverityOverrides[msg.id] || msg.structuredDraft.smart_severity)?.severity === 'CRITICAL' &&
+                                !draftPhotos[msg.id] &&
+                                !draftManualBypass[msg.id])
                             }
                             className="flex-1 py-2 px-4 rounded-xl bg-ok hover:bg-brand text-white font-semibold text-[11px] shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >

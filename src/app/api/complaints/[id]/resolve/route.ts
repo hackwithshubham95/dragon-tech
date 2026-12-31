@@ -8,6 +8,7 @@ import { EmailService } from '@/lib/services/email-service';
 import { verifyAndSaveEvidence } from '@/lib/services/evidence-verifier';
 import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
+import { publishRealtimeEvent } from '@/lib/realtime-bus';
 
 export async function POST(
   req: NextRequest,
@@ -248,6 +249,16 @@ export async function POST(
       idempotencyKey: `WH:${complaint.id}:COMPLAINT_RESOLVED:${resolutionReport.id}:mock`,
       customPayload: { is_verified: Boolean(is_verified), target_status: targetStatus },
     }).catch((e) => console.warn('[POST resolve] webhook notice:', e));
+
+    publishRealtimeEvent({
+      type: 'COMPLAINT_RESOLVED',
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      targetDepartmentId: complaint.department_id,
+      targetUserId: complaint.citizen_id,
+      citizenId: complaint.citizen_id,
+      summary: `Resolution reported for ${complaint.complaint_id}`,
+    });
 
     return NextResponse.json({
       success: true,

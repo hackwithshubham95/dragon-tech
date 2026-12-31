@@ -55,21 +55,52 @@ if not exist node_modules (
 )
 
 echo.
-echo [3/4] Checking SQLite database and seed data...
-if exist prisma\dev.db (
-    echo [OK] Database prisma\dev.db is ready.
-) else (
-    echo Database not found. Initializing schema and importing seed data...
-    call npx prisma db push --accept-data-loss
+echo [3/4] Checking database connection and Prisma client...
+if not exist node_modules\.prisma\client\index.js (
+    echo Prisma Client not found. Generating Prisma Client...
+    call npx prisma generate
     if errorlevel 1 (
         color 0C
-        echo [ERROR] Prisma db push failed.
+        echo.
+        echo [ERROR] Prisma generate failed.
         pause
         exit /b 1
     )
-    call npx prisma generate
-    call node prisma/seed.js
-    echo [OK] Database initialized and synthetic demo data seeded.
+)
+
+findstr /R /I "^DATABASE_URL=.*postgres" .env >nul 2>&1
+if not errorlevel 1 (
+    echo Detected PostgreSQL database in .env. Running safe read-only check...
+    call node scripts/check-db.js
+    if errorlevel 2 (
+        echo.
+        echo [WARN] Database schema missing. Push schema manually with:
+        echo        npx prisma db push ^&^& node prisma/seed.js
+        pause
+        exit /b 1
+    )
+    if errorlevel 1 (
+        echo.
+        echo [WARN] Continuing to start dev server, but database features will fail
+        echo        until connectivity is restored ^(Neon wake-up / internet check^).
+        echo.
+    )
+) else (
+    if exist prisma\dev.db (
+        echo [OK] Database prisma\dev.db is ready.
+    ) else (
+        echo SQLite database not found. Initializing schema and importing seed data...
+        call npx prisma db push --accept-data-loss
+        if errorlevel 1 (
+            color 0C
+            echo [ERROR] Prisma db push failed.
+            pause
+            exit /b 1
+        )
+        call npx prisma generate
+        call node prisma/seed.js
+        echo [OK] Database initialized and synthetic demo data seeded.
+    )
 )
 
 echo.

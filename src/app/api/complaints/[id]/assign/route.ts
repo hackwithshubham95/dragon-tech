@@ -5,6 +5,7 @@ import { hasPermission } from '@/lib/permissions';
 import { AgentToolExecutor } from '@/lib/services/agent-tool-executor';
 import { EmailService } from '@/lib/services/email-service';
 import { WorkProgressService } from '@/lib/services/work-progress-service';
+import { publishRealtimeEvent } from '@/lib/realtime-bus';
 
 const SAFE_DEPARTMENT_SELECT = {
   id: true,
@@ -431,6 +432,17 @@ export async function POST(
         targetDepartmentName: officer.department.name,
       }).catch(() => {}),
     ]);
+
+    publishRealtimeEvent({
+      type: departmentChanged ? 'DEPT_ASSIGNED' : 'OFFICER_ASSIGNED',
+      complaintId: complaint.id,
+      complaintToken: complaint.complaint_id,
+      departmentCode: officer.department.code,
+      targetDepartmentId: officer.department_id,
+      targetUserId: complaint.citizen_id,
+      citizenId: complaint.citizen_id,
+      summary: `Assigned ${complaint.complaint_id} to ${officer.user.name} (${officer.department.code})`,
+    });
 
     return NextResponse.json({
       success: true,
