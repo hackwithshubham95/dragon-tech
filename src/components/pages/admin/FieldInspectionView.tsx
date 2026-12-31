@@ -5,6 +5,7 @@ import { Camera, ClipboardCheck, HardHat, ImagePlus, Trash2 } from 'lucide-react
 import { apiSend, uploadEvidence, type Grievance } from '@/lib/ui-api';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
+import { useMeta } from '@/context/MetaContext';
 import { Button, Card, ErrorNote, Field, Input, Modal, Select, Tabs, Textarea } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
 import AdminShell from '@/components/AdminShell';
@@ -16,10 +17,18 @@ import { AccessGate, PageHead, QueueState, useCases } from './shared';
 type Tab = 'queue' | 'revision' | 'sanctioned';
 
 export default function FieldInspectionView() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { profile, designation } = useAuth();
+  const meta = useMeta();
   const { rows, loading, err, reload } = useCases({ limit: 300 });
   const canUpdateWork = canRoleAction(designation, 'update_progress');
+  const myStaffDept = useMemo(() => {
+    const staffRec = meta.staff.find(
+      (s) => (profile?.email && s.email?.toLowerCase() === profile.email.toLowerCase()) || s.id === profile?.user_id
+    );
+    if (!staffRec?.department_id) return null;
+    return meta.departments.find((d) => String(d.id) === String(staffRec.department_id)) || null;
+  }, [meta.staff, meta.departments, profile]);
 
   const [tab, setTab] = useState<Tab>('queue');
   const [active, setActive] = useState<Grievance | null>(null);
@@ -111,6 +120,16 @@ export default function FieldInspectionView() {
     <AdminShell>
       <AccessGate module="field">
         <PageHead title={t('fieldTitle')} subtitle={t('fieldSub')} icon={<HardHat className="w-5 h-5" />} onRefresh={reload} loading={loading} />
+
+        {myStaffDept && (designation === 'field_je' || designation === 'supervisor') && (
+          <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-[12.5px] text-sky-900">
+            Showing complaints assigned to your department:{' '}
+            <strong>
+              {myStaffDept.code} · {lang === 'mr' ? myStaffDept.name_mr : myStaffDept.name_en}
+            </strong>
+            . Complaints for other departments are routed to their respective officers (or visible in Admin login).
+          </div>
+        )}
 
         {updateToast && (
           <div className="mb-4 rounded-xl border border-green-300 bg-green-50 text-green-800 px-4 py-2.5 text-[13px] font-semibold">

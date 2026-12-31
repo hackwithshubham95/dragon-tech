@@ -118,6 +118,7 @@ export async function GET(req: NextRequest) {
     } else if (
       sessionUser &&
       !publicTransparencyBoard &&
+      !(citizenUserId && citizenUserId === sessionUser.id) &&
       (sessionUser.role === 'FIELD_OFFICER' || sessionUser.role === 'DEPARTMENT_SUPERVISOR') &&
       sessionUser.department_id
     ) {
