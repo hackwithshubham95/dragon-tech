@@ -1003,8 +1003,11 @@ export default function MasterGridView() {
           grievance={workUpdateTarget}
           open={Boolean(workUpdateTarget)}
           onClose={() => setWorkUpdateTarget(null)}
-          onUpdated={(u) => {
-            flash(`Work update saved for ${u.complaint_token} — visible on citizen home page`);
+          onUpdated={(u, mail) => {
+            const mailNote = mail
+              ? ` · Emails — User: ${mail.citizen || '—'}, Admin: ${mail.admin || '—'}`
+              : '';
+            flash(`Work update saved for ${u.complaint_token} — shown in citizen's Scheme box${mailNote}`);
             load(true);
           }}
         />

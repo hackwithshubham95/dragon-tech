@@ -25,6 +25,7 @@ import {
   renderNewComplaintOfficerEmail,
   renderOfficerVerificationEmail,
   renderVerifiedOfficerBacklogEmail,
+  renderWorkUpdateReportEmail,
   stripHeaderNewlines,
   stripHtmlToText,
 } from './email-templates';
@@ -2251,6 +2252,175 @@ export class EmailService {
         provider: providerStatus.provider,
         error: sanitizeEmailError(err),
       };
+    }
+  }
+
+  /**
+   * Sends 1 Extension 01 work-update report email to the complaint's citizen (user)
+   * AND 1 copy to Administration (ADMIN_NOTIFICATION_EMAIL, falling back to first
+   * routable ADMIN account email in DB). Never throws; idempotent per eventId.
+   */
+  static async notifyWorkUpdateReport(params: {
+    eventId: string;
+    complaintId: string;
+    complaintToken: string;
+    complaintTitle: string;
+    originalCreatedAt: string;
+    oldDueAt?: string | null;
+    newDueAt?: string | null;
+    dateChanged: boolean;
+    oldDepartmentName?: string | null;
+    newDepartmentName?: string | null;
+    departmentChanged: boolean;
+    clearanceStatus: string;
+    officerReviewReport: string;
+    actorName: string;
+    actorRole: string;
+  }): Promise<{ citizen: EmailSendResult; admin: EmailSendResult }> {
+    const providerStatus = getEmailProviderStatus();
+    const fallbackFail = (err: unknown): EmailSendResult => ({
+      success: false,
+      status: 'FAILED',
+      provider: providerStatus.provider,
+      error: sanitizeEmailError(err),
+    });
+
+    try {
+      const c = await prisma.complaint.findUnique({
+        where: { id: params.complaintId },
+        select: {
+          id: true,
+          complaint_id: true,
+          language: true,
+          sensitive_flag: true,
+          identity_protection_flag: true,
+          citizen: { select: { id: true, name: true, email: true } },
+        },
+      });
+
+      if (!c) {
+        const miss = fallbackFail('Complaint not found');
+        return { citizen: miss, admin: miss };
+      }
+
+      const isSensitive = Boolean(c.sensitive_flag || c.identity_protection_flag);
+      const baseUrl = getAppBaseUrl();
+      const citizenUrl = `${baseUrl}/g/${encodeURIComponent(c.id)}`;
+      const adminUrl = `${baseUrl}/admin/case/${encodeURIComponent(c.id)}`;
+
+      // Resolve citizen email (1 report to user)
+      const citizenEmail = String(c.citizen?.email || '').trim().toLowerCase();
+      const sendCitizen = async (): Promise<EmailSendResult> => {
+        if (!isValidEmailAddress(citizenEmail) || isSyntheticNonRoutableEmail(citizenEmail)) {
+          return {
+            success: true,
+            status: 'SKIPPED_NO_RECIPIENT',
+            provider: providerStatus.provider,
+          };
+        }
+        const tpl = renderWorkUpdateReportEmail({
+          audience: 'CITIZEN',
+          recipientName: c.citizen?.name || 'Citizen',
+          complaintToken: params.complaintToken,
+          complaintTitle: params.complaintTitle,
+          originalCreatedAt: params.originalCreatedAt,
+          oldDueAt: params.oldDueAt,
+          newDueAt: params.newDueAt,
+          dateChanged: params.dateChanged,
+          oldDepartmentName: params.oldDepartmentName,
+          newDepartmentName: params.newDepartmentName,
+          departmentChanged: params.departmentChanged,
+          clearanceStatus: params.clearanceStatus,
+          officerReviewReport: params.officerReviewReport,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          actionUrl: citizenUrl,
+          sensitive: isSensitive,
+          simulated: providerStatus.mode !== 'real',
+          language: c.language || 'en',
+        });
+        return this.sendTransactionalEmail({
+          complaintId: c.id,
+          complaintToken: c.complaint_id,
+          recipientEmail: citizenEmail,
+          recipientUserId: c.citizen?.id || null,
+          recipientRole: 'CITIZEN',
+          notificationType: 'WORK_UPDATE_REPORT_CITIZEN',
+          subject: tpl.subject,
+          html: tpl.html,
+          idempotencyKey: `WORK_UPDATE_CITIZEN:${c.id}:${params.eventId}`,
+        });
+      };
+
+      // Resolve admin email (1 report to administration)
+      const sendAdmin = async (): Promise<EmailSendResult> => {
+        let adminEmail = getAdminNotificationEmail().toLowerCase();
+        let adminUserId: string | null = null;
+        if (!isValidEmailAddress(adminEmail) || isSyntheticNonRoutableEmail(adminEmail)) {
+          const admins = await prisma.user.findMany({
+            where: { role: 'ADMIN' },
+            select: { id: true, email: true },
+            orderBy: { created_at: 'asc' },
+            take: 10,
+          });
+          const routable = admins.find(
+            (a) => isValidEmailAddress(a.email) && !isSyntheticNonRoutableEmail(a.email)
+          );
+          if (routable) {
+            adminEmail = routable.email.trim().toLowerCase();
+            adminUserId = routable.id;
+          } else {
+            adminEmail = '';
+          }
+        }
+        if (!adminEmail) {
+          return {
+            success: true,
+            status: 'SKIPPED_NO_RECIPIENT',
+            provider: providerStatus.provider,
+          };
+        }
+        const tpl = renderWorkUpdateReportEmail({
+          audience: 'ADMIN',
+          complaintToken: params.complaintToken,
+          complaintTitle: params.complaintTitle,
+          originalCreatedAt: params.originalCreatedAt,
+          oldDueAt: params.oldDueAt,
+          newDueAt: params.newDueAt,
+          dateChanged: params.dateChanged,
+          oldDepartmentName: params.oldDepartmentName,
+          newDepartmentName: params.newDepartmentName,
+          departmentChanged: params.departmentChanged,
+          clearanceStatus: params.clearanceStatus,
+          officerReviewReport: params.officerReviewReport,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          actionUrl: adminUrl,
+          sensitive: isSensitive,
+          simulated: providerStatus.mode !== 'real',
+          language: 'en',
+        });
+        return this.sendTransactionalEmail({
+          complaintId: c.id,
+          complaintToken: c.complaint_id,
+          recipientEmail: adminEmail,
+          recipientUserId: adminUserId,
+          recipientRole: 'ADMIN',
+          notificationType: 'WORK_UPDATE_REPORT_ADMIN',
+          subject: tpl.subject,
+          html: tpl.html,
+          idempotencyKey: `WORK_UPDATE_ADMIN:${c.id}:${params.eventId}`,
+        });
+      };
+
+      const [citRes, admRes] = await Promise.allSettled([sendCitizen(), sendAdmin()]);
+      return {
+        citizen: citRes.status === 'fulfilled' ? citRes.value : fallbackFail(citRes.reason),
+        admin: admRes.status === 'fulfilled' ? admRes.value : fallbackFail(admRes.reason),
+      };
+    } catch (err) {
+      const f = fallbackFail(err);
+      return { citizen: f, admin: f };
     }
   }
 }

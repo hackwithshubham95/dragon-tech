@@ -15,7 +15,9 @@ export type EmailNotificationType =
   | 'OFFICER_VERIFY'
   | 'OFFICER_BACKLOG_SUMMARY'
   | 'LOGIN_OTP'
-  | 'FEEDBACK_REQUEST_CITIZEN';
+  | 'FEEDBACK_REQUEST_CITIZEN'
+  | 'WORK_UPDATE_REPORT_CITIZEN'
+  | 'WORK_UPDATE_REPORT_ADMIN';
 
 export function stripHeaderNewlines(raw?: string | null): string {
   return String(raw ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -1028,6 +1030,126 @@ export function renderCitizenFeedbackRequestEmail(input: {
       language: lang,
       footerNote:
         'Sent automatically when your grievance enters the final feedback stage on JanSahayak AI.',
+    }),
+  };
+}
+
+export function renderWorkUpdateReportEmail(input: {
+  audience: 'CITIZEN' | 'ADMIN';
+  recipientName?: string | null;
+  complaintToken: string;
+  complaintTitle: string;
+  originalCreatedAt: string;
+  oldDueAt?: string | null;
+  newDueAt?: string | null;
+  dateChanged: boolean;
+  oldDepartmentName?: string | null;
+  newDepartmentName?: string | null;
+  departmentChanged: boolean;
+  clearanceStatus: string;
+  officerReviewReport: string;
+  actorName: string;
+  actorRole: string;
+  actionUrl: string;
+  sensitive?: boolean;
+  simulated?: boolean;
+  language?: string | null;
+}): { subject: string; html: string } {
+  const safeToken = escapeHtml(input.complaintToken);
+  const safeTitle =
+    input.sensitive && input.audience === 'ADMIN'
+      ? 'Confidential Sensitive Grievance'
+      : escapeHtml(input.complaintTitle || 'Municipal Grievance');
+  const safeName =
+    input.audience === 'ADMIN'
+      ? 'Administration Team'
+      : input.sensitive
+        ? 'Citizen'
+        : escapeHtml(input.recipientName || 'Citizen');
+
+  const fmt = (iso?: string | null) => {
+    if (!iso) return 'Not set';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Not set';
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+
+  const clearanceLabel =
+    input.clearanceStatus === 'CLEARED'
+      ? 'Cleared'
+      : input.clearanceStatus === 'PENDING_INFO'
+        ? 'More Info Needed'
+        : 'Under Officer Review';
+
+  const badgeColor =
+    input.clearanceStatus === 'CLEARED'
+      ? '#15803D'
+      : input.clearanceStatus === 'PENDING_INFO'
+        ? '#D97706'
+        : '#0369A1';
+
+  const safeReport =
+    input.sensitive && input.audience === 'ADMIN'
+      ? escapeHtml(SecurityGuard.redactPiiText(input.officerReviewReport))
+      : escapeHtml(input.officerReviewReport);
+
+  const dateValue = input.dateChanged
+    ? `<span style="color:#6B7280;text-decoration:line-through;">${escapeHtml(fmt(input.oldDueAt))}</span> &rarr; <strong style="color:#15803D;">${escapeHtml(fmt(input.newDueAt))}</strong>`
+    : `${escapeHtml(fmt(input.newDueAt || input.oldDueAt))} <span style="color:#6B7280;">(unchanged)</span>`;
+
+  const deptValue = input.departmentChanged
+    ? `<span style="color:#6B7280;text-decoration:line-through;">${escapeHtml(input.oldDepartmentName || 'Previous')}</span> &rarr; <strong style="color:#15803D;">${escapeHtml(input.newDepartmentName || 'Updated')}</strong>`
+    : `${escapeHtml(input.newDepartmentName || input.oldDepartmentName || '—')} <span style="color:#6B7280;">(unchanged)</span>`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;">Hello <strong>${safeName}</strong>,</p>
+    <p style="margin:0 0 14px 0;">
+      An official <strong>Extension 01 Work Update &amp; Clearance Report</strong> has been recorded for complaint <strong>#${safeToken}</strong>.
+    </p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;font-size:13px;margin-bottom:14px;">
+      <tr><td style="color:#166534;width:36%;"><strong>Complaint ID</strong></td><td style="font-family:monospace;font-weight:700;color:#14532D;">${safeToken}</td></tr>
+      <tr><td style="color:#166534;"><strong>Issue</strong></td><td>${safeTitle}</td></tr>
+      <tr><td style="color:#166534;"><strong>Original Date</strong></td><td>${escapeHtml(fmt(input.originalCreatedAt))} <span style="color:#6B7280;">(preserved)</span></td></tr>
+      <tr><td style="color:#166534;"><strong>Work Target Date</strong></td><td>${dateValue}</td></tr>
+      <tr><td style="color:#166534;"><strong>Department</strong></td><td>${deptValue}</td></tr>
+      <tr><td style="color:#166534;"><strong>Clearance Status</strong></td><td><strong style="color:${badgeColor};">${escapeHtml(clearanceLabel)}</strong></td></tr>
+    </table>
+    <div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:12px 14px;margin-bottom:12px;">
+      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#475569;margin-bottom:6px;">
+        Officer Review Report for Clearance
+      </div>
+      <div style="font-size:13px;color:#0F172A;line-height:1.5;white-space:pre-line;">${safeReport}</div>
+      <div style="font-size:11.5px;color:#64748B;margin-top:8px;">
+        Updated by: <strong>${escapeHtml(input.actorName)}</strong> (${escapeHtml(input.actorRole.replace(/_/g, ' '))})
+      </div>
+    </div>
+  `;
+
+  const subjectPrefix = input.audience === 'ADMIN' ? 'Admin Report' : 'Work Update Report';
+
+  return {
+    subject: stripHeaderNewlines(
+      `[JanSahayak AI] ${subjectPrefix} #${input.complaintToken} — ${clearanceLabel}`
+    ),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(
+        `Work update (${clearanceLabel}) recorded for #${input.complaintToken}`
+      ),
+      heading:
+        input.audience === 'ADMIN'
+          ? 'Officer Work Update & Clearance Report'
+          : 'Work Update on Your Complaint',
+      badgeText: `${clearanceLabel.toUpperCase()} · #${safeToken}`,
+      badgeColor,
+      bodyHtml,
+      ctaUrl: input.actionUrl,
+      ctaLabel: input.audience === 'ADMIN' ? 'Open Case File' : 'View Complaint Update',
+      simulated: input.simulated,
+      language: input.audience === 'CITIZEN' ? input.language : 'en',
+      footerNote:
+        input.audience === 'ADMIN'
+          ? 'Copy sent to Administration upon Extension 01 officer work update.'
+          : 'This same update report is also visible inside the Updates & Schemes box on your JanSahayak AI Home Page.',
     }),
   };
 }

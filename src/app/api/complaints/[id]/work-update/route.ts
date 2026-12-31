@@ -7,6 +7,7 @@ import {
   requireMutableStaff,
 } from '@/lib/server-auth';
 import { mapEventToWorkUpdate } from '@/lib/work-update-mapper';
+import { EmailService } from '@/lib/services/email-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -387,10 +388,38 @@ export async function POST(
       return { updatedComplaint, event };
     });
 
+    const mappedUpdate = mapEventToWorkUpdate(result.event);
+
+    // Send 1 report email to the citizen (user) AND 1 copy to Administration
+    const emailDelivery = await EmailService.notifyWorkUpdateReport({
+      eventId: result.event.id,
+      complaintId: complaint.id,
+      complaintToken: mappedUpdate.complaint_token,
+      complaintTitle: mappedUpdate.complaint_title,
+      originalCreatedAt: mappedUpdate.original_created_at,
+      oldDueAt: mappedUpdate.old_due_at,
+      newDueAt: mappedUpdate.new_due_at,
+      dateChanged: mappedUpdate.date_changed,
+      oldDepartmentName: mappedUpdate.old_department_name,
+      newDepartmentName: mappedUpdate.new_department_name,
+      departmentChanged: mappedUpdate.department_changed,
+      clearanceStatus: mappedUpdate.clearance_status,
+      officerReviewReport: mappedUpdate.officer_review_report,
+      actorName: mappedUpdate.actor_name,
+      actorRole: mappedUpdate.actor_role,
+    }).catch(() => ({
+      citizen: { success: false, status: 'FAILED', provider: 'unknown' },
+      admin: { success: false, status: 'FAILED', provider: 'unknown' },
+    }));
+
     return NextResponse.json({
       ok: true,
-      update: mapEventToWorkUpdate(result.event),
+      update: mappedUpdate,
       complaint: result.updatedComplaint,
+      email_delivery: {
+        citizen: emailDelivery.citizen.status,
+        admin: emailDelivery.admin.status,
+      },
     });
   } catch (error: any) {
     console.error('[POST work-update]', error);

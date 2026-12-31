@@ -27,7 +27,7 @@ interface WorkUpdateModalProps {
   grievance: Grievance | null;
   open: boolean;
   onClose: () => void;
-  onUpdated: (update: WorkUpdateRecord) => void;
+  onUpdated: (update: WorkUpdateRecord, emailDelivery?: { citizen?: string; admin?: string }) => void;
 }
 
 export default function WorkUpdateModal({
@@ -102,7 +102,7 @@ export default function WorkUpdateModal({
         return;
       }
       emitGrievanceLiveUpdate({ path: '/api/complaints/my-updates' });
-      onUpdated(data.update);
+      onUpdated(data.update, data.email_delivery);
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Network error while saving update.');
@@ -284,8 +284,8 @@ export default function WorkUpdateModal({
       <p className="text-[11.5px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-start gap-2">
         <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
         <span>
-          This update is recorded in the audit ledger and displayed clearly on the particular citizen&apos;s
-          <strong> Home Page</strong> as a verified work update.
+          This update is recorded in the audit ledger, shown inside the citizen&apos;s
+          <strong> Home Page Scheme Updates box</strong>, and 1 report email is sent to both the citizen and Administration.
         </span>
       </p>
 

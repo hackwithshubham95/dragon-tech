@@ -262,9 +262,12 @@ export default function FieldInspectionView() {
           grievance={workUpdateTarget}
           open={Boolean(workUpdateTarget)}
           onClose={() => setWorkUpdateTarget(null)}
-          onUpdated={(u) => {
-            setUpdateToast(`Work update saved for ${u.complaint_token} — now visible on the citizen's Home Page.`);
-            setTimeout(() => setUpdateToast(''), 4000);
+          onUpdated={(u, mail) => {
+            const mailNote = mail
+              ? ` · Emails — User: ${mail.citizen || '—'}, Admin: ${mail.admin || '—'}`
+              : '';
+            setUpdateToast(`Work update saved for ${u.complaint_token} — shown in citizen's Scheme box${mailNote}.`);
+            setTimeout(() => setUpdateToast(''), 5500);
             reload();
           }}
         />

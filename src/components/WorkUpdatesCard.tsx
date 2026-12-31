@@ -45,6 +45,7 @@ interface WorkUpdatesCardProps {
   subtitle?: string;
   showComplaintLink?: boolean;
   compact?: boolean;
+  embedded?: boolean;
 }
 
 export default function WorkUpdatesCard({
@@ -53,6 +54,7 @@ export default function WorkUpdatesCard({
   subtitle = 'Live date updates, department changes, and officer clearance reports posted specifically for your complaints.',
   showComplaintLink = false,
   compact = false,
+  embedded = false,
 }: WorkUpdatesCardProps) {
   const { lang } = useI18n();
 
@@ -61,8 +63,12 @@ export default function WorkUpdatesCard({
   return (
     <section
       className={cx(
-        'rounded-2xl border-2 border-green-300 bg-gradient-to-br from-green-50/90 via-white to-emerald-50/50 shadow-sm',
-        compact ? 'p-4' : 'p-5 sm:p-6'
+        embedded
+          ? 'rounded-xl border border-green-300 bg-green-50/60 p-4'
+          : cx(
+              'rounded-2xl border-2 border-green-300 bg-gradient-to-br from-green-50/90 via-white to-emerald-50/50 shadow-sm',
+              compact ? 'p-4' : 'p-5 sm:p-6'
+            )
       )}
     >
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">

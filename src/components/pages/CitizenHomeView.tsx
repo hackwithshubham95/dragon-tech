@@ -150,20 +150,23 @@ export default function CitizenHomeView() {
           )}
         </Card>
 
-        {user?.id && workUpdates.length > 0 && (
-          <WorkUpdatesCard updates={workUpdates} showComplaintLink />
-        )}
-
-        <Card className="p-5 sm:p-6 border border-[#C6E0D9] bg-gradient-to-br from-brand-50/70 via-white to-accent-50/40">
-          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+        <Card className="p-5 sm:p-6 border border-[#C6E0D9] bg-gradient-to-br from-brand-50/70 via-white to-accent-50/40 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
               <span className="w-10 h-10 rounded-xl bg-brand text-white grid place-items-center shrink-0">
                 <ClipboardList className="w-5 h-5" />
               </span>
               <div>
-                <h2 className="font-display text-xl leading-tight text-slate-900">
-                  {t('schemeUpdatesTitle')}
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-xl leading-tight text-slate-900">
+                    {t('schemeUpdatesTitle')}
+                  </h2>
+                  {user?.id && workUpdates.length > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-green-600 text-white">
+                      {workUpdates.length} Complaint Update{workUpdates.length === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[13px] text-muted mt-0.5">{t('schemeUpdatesSub')}</p>
               </div>
             </div>
@@ -174,6 +177,16 @@ export default function CitizenHomeView() {
               {t('viewAll')} <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
+
+          {user?.id && workUpdates.length > 0 && (
+            <WorkUpdatesCard
+              updates={workUpdates}
+              title="Your Complaint Work Update Reports"
+              subtitle="Official date updates, department changes, and officer clearance reports sent for your complaints."
+              showComplaintLink
+              embedded
+            />
+          )}
 
           {schemeNotes.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#C6E0D9] bg-white/80 px-4 py-4 text-[13px] text-muted">

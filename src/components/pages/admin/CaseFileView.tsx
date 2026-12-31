@@ -770,9 +770,12 @@ export default function CaseFileView({ id }: { id: string }) {
         grievance={g}
         open={workUpdateOpen}
         onClose={() => setWorkUpdateOpen(false)}
-        onUpdated={(u) => {
-          setUpdateToast(`Work update saved for ${u.complaint_token} — now visible on citizen home page.`);
-          setTimeout(() => setUpdateToast(''), 4000);
+        onUpdated={(u, mail) => {
+          const mailNote = mail
+            ? ` · Emails — User: ${mail.citizen || '—'}, Admin: ${mail.admin || '—'}`
+            : '';
+          setUpdateToast(`Work update saved for ${u.complaint_token} — shown in citizen's Scheme box${mailNote}.`);
+          setTimeout(() => setUpdateToast(''), 5500);
           load(true);
         }}
       />
