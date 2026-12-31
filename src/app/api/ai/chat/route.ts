@@ -8,6 +8,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getAppBaseUrl } from '@/lib/services/email-service';
 import { CaseOrchestrator } from '@/lib/services/case-orchestrator';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import {
@@ -379,7 +380,7 @@ function getWebsiteKnowledgeResponse(
         `• **नागरी आपत्ती व्यवस्थापन कक्ष:** ` +
         '`1077`' +
         `\n` +
-        `• **वेब पोर्टल:** [http://localhost:3000](http://localhost:3000)\n` +
+        `• **वेब पोर्टल:** [${getAppBaseUrl()}](${getAppBaseUrl()})\n` +
         `• **पत्ता:** छत्रपती संभाजीनगर / पुणे विभाग (नांदेड प्रभाग क्षेत्र)`,
       quickReplies: ['नवीन तक्रार नोंदवा', 'माझी तक्रार तपासा', 'मुख्य पोर्टल'],
     };
