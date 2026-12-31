@@ -170,6 +170,8 @@ export default function AdminCopilot({
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const cloudVoiceAvailableRef = useRef<boolean | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -349,15 +351,86 @@ export default function AdminCopilot({
     }
   };
 
+  const startBrowserSpeechAdmin = () => {
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (!SpeechRec) {
+      setVoiceErr('Browser voice recognition is not supported here. Use Chrome or Edge.');
+      return;
+    }
+    const baseText = inputText.trimEnd();
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = micLang === 'mr' ? 'mr-IN' : micLang === 'hi' ? 'hi-IN' : 'en-IN';
+      rec.onstart = () => {
+        setVoiceErr('');
+        setIsRecording(true);
+      };
+      rec.onresult = (event: any) => {
+        let finals = '';
+        let interim = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const r = event.results[i];
+          const txt = String(r?.[0]?.transcript || '').trim();
+          if (!txt) continue;
+          if (r.isFinal) finals = finals ? `${finals} ${txt}` : txt;
+          else interim = interim ? `${interim} ${txt}` : txt;
+        }
+        const spoken = [finals, interim].filter(Boolean).join(' ').trim();
+        setInputText(baseText ? `${baseText} ${spoken}` : spoken);
+      };
+      rec.onerror = () => {
+        recognitionRef.current = null;
+        setIsRecording(false);
+        setVoiceErr('Microphone error or permission denied.');
+      };
+      rec.onend = () => {
+        recognitionRef.current = null;
+        setIsRecording(false);
+      };
+      recognitionRef.current = rec;
+      rec.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsRecording(false);
+      setVoiceErr('Could not start browser voice recognition.');
+    }
+  };
+
   const toggleRecording = async () => {
     setVoiceErr('');
     if (isTranscribing) return;
+    if (isRecording && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+      setIsRecording(false);
+      return;
+    }
     if (isRecording && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       return;
     }
+    if (cloudVoiceAvailableRef.current === null) {
+      try {
+        const probe = await fetch('/api/ai/transcribe', { cache: 'no-store' });
+        const info = await probe.json().catch(() => ({}));
+        cloudVoiceAvailableRef.current = Boolean(info?.cloudAvailable);
+      } catch {
+        cloudVoiceAvailableRef.current = false;
+      }
+    }
+    if (cloudVoiceAvailableRef.current === false) {
+      startBrowserSpeechAdmin();
+      return;
+    }
     if (typeof MediaRecorder === 'undefined' || !navigator?.mediaDevices?.getUserMedia) {
-      setVoiceErr('Voice recording is not supported in this browser.');
+      startBrowserSpeechAdmin();
       return;
     }
     try {
@@ -420,6 +493,9 @@ export default function AdminCopilot({
           if (res.ok && data?.ok && data?.transcript) {
             const cleaned = String(data.transcript).trim();
             setInputText(baseText ? `${baseText} ${cleaned}` : cleaned);
+          } else if (data?.fallback) {
+            cloudVoiceAvailableRef.current = false;
+            setVoiceErr('Switched to live browser mic — tap Mic again and speak.');
           } else {
             setVoiceErr(data?.error || 'Could not transcribe voice.');
           }
