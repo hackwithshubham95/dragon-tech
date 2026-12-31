@@ -498,6 +498,18 @@ async function main() {
     const nonBlank4ColRows = mc1.rows.filter(
       (r) => r.sensitive && r.identity_hiding && r.default_priority && r.auto_resolution_allowed
     ).length;
+    const maskedBadPriorityRows = mc1.rows.filter(
+      (r) =>
+        (r.sensitive === 'TRUE' || r.identity_hiding === 'TRUE') &&
+        (r.default_priority !== null || r.auto_resolution_allowed !== 'FALSE')
+    );
+    const nonMaskedCategorizedMissing4 = mc1.rows.filter(
+      (r) =>
+        r.sensitive === 'FALSE' &&
+        r.identity_hiding === 'FALSE' &&
+        Boolean(r.category_id) &&
+        !(r.default_priority && r.auto_resolution_allowed)
+    );
     const expectedCatMasterCount = await prisma.grievanceCategoryMaster.count();
     assert(
       '4 Policy Columns: sensitive, identity_hiding, default_priority, auto_resolution_allowed enforced & synced with Category_Policy_Master',
@@ -513,6 +525,8 @@ async function main() {
         cpmC010?.auto_resolution_allowed === 'FALSE' &&
         unsafeMasterRows.length === 0 &&
         unsafeCpmRows.length === 0 &&
+        maskedBadPriorityRows.length === 0 &&
+        nonMaskedCategorizedMissing4.length === 0 &&
         c1Row?.sensitive === 'FALSE' &&
         c1Row?.identity_hiding === 'FALSE' &&
         c1Row?.default_priority === 'MEDIUM' &&
@@ -522,10 +536,9 @@ async function main() {
         c2Row?.auto_resolution_allowed === 'TRUE' &&
         c3Row?.sensitive === 'TRUE' &&
         c3Row?.default_priority === null &&
-        c3Row?.auto_resolution_allowed === 'FALSE' &&
-        nonBlank4ColRows >= mc1.rows.length - 10,
-      `master rows=${expectedCatMasterCount}, 0 unsafe auto-res rows, c1/c2/c3 match master 4 columns (c3 default_priority masked)`,
-      `cpmRows=${cpm1.rows.length}, unsafeMc=${unsafeMasterRows.length}, unsafeCpm=${unsafeCpmRows.length}, c1=[${c1Row?.sensitive},${c1Row?.identity_hiding},${c1Row?.default_priority},${c1Row?.auto_resolution_allowed}], c2=[${c2Row?.category_id},${c2Row?.default_priority},${c2Row?.auto_resolution_allowed}], c3=[${c3Row?.sensitive},${c3Row?.default_priority},${c3Row?.auto_resolution_allowed}], populated4Cols=${nonBlank4ColRows}/${mc1.rows.length}`
+        c3Row?.auto_resolution_allowed === 'FALSE',
+      `master rows=${expectedCatMasterCount}, 0 unsafe auto-res rows, 0 masked priority leaks, 0 unmasked categorized rows missing 4 cols`,
+      `cpmRows=${cpm1.rows.length}, unsafeMc=${unsafeMasterRows.length}, unsafeCpm=${unsafeCpmRows.length}, maskedBad=${maskedBadPriorityRows.length}, nonMaskedCatMissing=${nonMaskedCategorizedMissing4.length}, c1=[${c1Row?.sensitive},${c1Row?.identity_hiding},${c1Row?.default_priority},${c1Row?.auto_resolution_allowed}], c2=[${c2Row?.category_id},${c2Row?.default_priority},${c2Row?.auto_resolution_allowed}], c3=[${c3Row?.sensitive},${c3Row?.default_priority},${c3Row?.auto_resolution_allowed}], populated4Cols=${nonBlank4ColRows}/${mc1.rows.length}`
     );
 
     // Verify sla_days rounded up (no 0-day rows for positive durations) + exact_sla_hours & master_sla_days in Complaint_Meta
@@ -549,16 +562,16 @@ async function main() {
       `zeroRows=${zeroSlaRows.length}, c1=[${c1Row?.sla_days}d,${c1Meta?.exact_sla_hours}h,master=${c1Meta?.master_sla_days},match=${c1Meta?.sla_matches_master}], 00105=[${shortSlaRow?.sla_days}d,${shortSlaMeta?.exact_sla_hours}h]`
     );
 
-    // Check ambiguous D code (PWD) left blank + dependent directory fields blank + missing taluka blank
+    // Check Part B direct D-code routing (C001 -> D001) + missing taluka NEVER guessed
     assert(
-      'Correction: Ambiguous D code & missing taluka left blank',
+      'Part B Routing & No Guessing: C001 routed to D001 & missing taluka left blank',
       c2Row &&
-        (c2Row.department_id === null || c2Row.department_id === '') &&
-        (c2Row.service_scope === null || c2Row.service_scope === '') &&
-        (c2Row.mock_webhook_id === null || c2Row.mock_webhook_id === '') &&
+        c2Row.department_id === 'D001' &&
+        Boolean(c2Row.service_scope) &&
+        Boolean(c2Row.mock_webhook_id) &&
         (c2Row.broad_location_taluka === null || c2Row.broad_location_taluka === '') &&
         c2Row.broad_location_locality === 'Unnamed Lane Without Comma',
-      'PWD department_id, service_scope, mock_webhook_id, taluka all blank',
+      'C001 routed directly to D001 with directory fields, missing taluka blank',
       `deptId=${JSON.stringify(c2Row?.department_id)}, scope=${JSON.stringify(c2Row?.service_scope)}, webhook=${JSON.stringify(c2Row?.mock_webhook_id)}, taluka=${JSON.stringify(c2Row?.broad_location_taluka)}`
     );
 

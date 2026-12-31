@@ -44,6 +44,9 @@ const SAFE_COMPLAINT_SELECT = {
   priority: true,
   status: true,
   department_id: true,
+  master_department_id: true,
+  master_department_name: true,
+  ai_extracted_json: true,
   zone_id: true,
   assigned_officer_id: true,
   sensitive_flag: true,
@@ -112,11 +115,12 @@ export async function POST(
       complaint.department_id === officer.department_id &&
       complaint.status === initialNewStatus
     ) {
+      const { ai_extracted_json: _omitAiFast, ...safeFastComplaint } = complaint;
       return NextResponse.json({
         success: true,
         unchanged: true,
         message: `Assigned to ${officer.user.name}`,
-        complaint,
+        complaint: safeFastComplaint,
       });
     }
 
@@ -129,11 +133,17 @@ export async function POST(
       status: string;
       department_id: string;
       assigned_officer_id: string | null;
+      master_department_id: string | null;
+      master_department_name: string | null;
+      ai_extracted_json: string | null;
       updated_at: Date;
     } = {
       status: complaint.status,
       department_id: complaint.department_id,
       assigned_officer_id: complaint.assigned_officer_id,
+      master_department_id: complaint.master_department_id,
+      master_department_name: complaint.master_department_name,
+      ai_extracted_json: complaint.ai_extracted_json,
       updated_at: complaint.updated_at,
     };
 
@@ -177,6 +187,27 @@ export async function POST(
 
         const nextUpdatedAt = new Date(Math.max(Date.now(), preChangeUpdatedAt.getTime() + 1));
 
+        // Keep master_department_id/name & ai_extracted_json.original_department_id aligned when department changes (mirrors PUT /api/grievances)
+        const isMasterDeptCode = /^D\d{3}$/i.test(officer.department.code);
+        const deptMetaSync: {
+          master_department_id?: string | null;
+          master_department_name?: string | null;
+          ai_extracted_json?: string | null;
+        } = {};
+        if (effectivePrevDeptId !== officer.department_id) {
+          deptMetaSync.master_department_id = isMasterDeptCode ? officer.department.code : null;
+          deptMetaSync.master_department_name = isMasterDeptCode ? officer.department.name : null;
+          if (currentSnapshot.ai_extracted_json) {
+            try {
+              const parsed = JSON.parse(currentSnapshot.ai_extracted_json);
+              if (parsed && typeof parsed === 'object') {
+                parsed.original_department_id = isMasterDeptCode ? officer.department.code : null;
+                deptMetaSync.ai_extracted_json = JSON.stringify(parsed);
+              }
+            } catch {}
+          }
+        }
+
         // Atomic conditional write keeping complaint.department_id consistent with officer.department_id
         const guard = await tx.complaint.updateMany({
           where: {
@@ -186,6 +217,7 @@ export async function POST(
           data: {
             assigned_officer_id: officer.id,
             department_id: officer.department_id,
+            ...deptMetaSync,
             needs_officer: false,
             status: effectiveNewStatus,
             updated_at: nextUpdatedAt,
@@ -193,13 +225,16 @@ export async function POST(
         });
 
         if (guard.count === 0) {
-          // Lost optimistic race: read minimal 4 scalar columns only (no heavy joins inside tx)
+          // Lost optimistic race: read minimal scalar columns only (no heavy joins inside tx)
           const latest = await tx.complaint.findUnique({
             where: { id: complaint.id },
             select: {
               status: true,
               department_id: true,
               assigned_officer_id: true,
+              master_department_id: true,
+              master_department_name: true,
+              ai_extracted_json: true,
               updated_at: true,
             },
           });
@@ -321,9 +356,11 @@ export async function POST(
       return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
     }
 
+    const { ai_extracted_json: _omitAiExtracted, ...safeComplaintBase } = complaint;
+
     if (finalOutcome.kind === 'UNCHANGED') {
       const safeCurrent = {
-        ...complaint,
+        ...safeComplaintBase,
         status: finalOutcome.status,
         department_id: finalOutcome.department_id,
         assigned_officer_id: finalOutcome.assigned_officer_id,
@@ -343,10 +380,18 @@ export async function POST(
       });
     }
 
+    const isMasterDeptCodeResp = /^D\d{3}$/i.test(officer.department.code);
+    const deptChangedResp = finalOutcome.fromDepartmentId !== officer.department_id;
     const updated = {
-      ...complaint,
+      ...safeComplaintBase,
       assigned_officer_id: officer.id,
       department_id: officer.department_id,
+      ...(deptChangedResp
+        ? {
+            master_department_id: isMasterDeptCodeResp ? officer.department.code : null,
+            master_department_name: isMasterDeptCodeResp ? officer.department.name : null,
+          }
+        : {}),
       department: officer.department,
       assigned_officer: officer,
       status: finalOutcome.toStatus,

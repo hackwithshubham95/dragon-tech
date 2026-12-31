@@ -316,7 +316,7 @@ export async function POST(req: NextRequest) {
 
     // Ext 01: Resolve active policy snapshot, local taluka rule, master category & dynamic form answers
     const activePolicyVersion = await getActivePolicyVersion().catch(() => 'V1');
-    const talukaVal = String(b.taluka || '').trim() || 'Nanded';
+    const talukaVal = String(b.taluka || '').trim() || null;
     const masterCategoryId = uiMapping?.masterCategoryId || null;
     const [masterCategory, localRule] = await Promise.all([
       masterCategoryId
@@ -325,7 +325,7 @@ export async function POST(req: NextRequest) {
             .catch(() => prisma.grievanceCategoryMaster.findUnique({ where: { category_id: masterCategoryId } }))
             .catch(() => null)
         : Promise.resolve(null),
-      masterCategoryId
+      masterCategoryId && talukaVal
         ? prisma.policyLocalRule
             .findFirst({
               where: {
