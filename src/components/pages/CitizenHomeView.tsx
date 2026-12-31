@@ -178,14 +178,32 @@ export default function CitizenHomeView() {
             </Link>
           </div>
 
-          {user?.id && workUpdates.length > 0 && (
+          {user?.id && workUpdates.length > 0 ? (
             <WorkUpdatesCard
               updates={workUpdates}
-              title="Your Complaint Work Update Reports"
-              subtitle="Official date updates, department changes, and officer clearance reports sent for your complaints."
+              title="Complaint Work Update Reports"
+              subtitle="Complaint ID, original submitted date, updated date, changed department, and officer clearance report."
               showComplaintLink
               embedded
             />
+          ) : (
+            <div className="rounded-xl border border-dashed border-green-300 bg-green-50/50 px-4 py-3.5 text-[12.5px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="font-bold text-green-900">
+                  Complaint Work Update Reports (Date · Department · Officer Clearance)
+                </p>
+                <p className="text-slate-600">
+                  {user?.id
+                    ? 'No work updates posted for complaints filed by this account yet. When an officer clicks Update Work, the Complaint ID, updated date, department change, and officer review report will appear right here.'
+                    : 'Sign in with your citizen account to view work date updates, department changes, and officer clearance reports for your complaints.'}
+                </p>
+              </div>
+              {!user?.id && (
+                <Link href="/login" className="text-[12px] font-bold text-green-700 hover:underline shrink-0">
+                  Sign in →
+                </Link>
+              )}
+            </div>
           )}
 
           {schemeNotes.length === 0 ? (

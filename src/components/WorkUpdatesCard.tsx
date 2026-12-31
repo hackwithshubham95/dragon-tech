@@ -120,9 +120,14 @@ export default function WorkUpdatesCard({
               </div>
 
               {showComplaintLink && (
-                <p className="text-[14px] font-bold text-slate-900 leading-snug">
-                  {u.complaint_title}
-                </p>
+                <div className="space-y-0.5">
+                  <p className="text-[14px] font-bold text-slate-900 leading-snug">
+                    {u.complaint_title}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Original submitted date: <strong className="text-slate-700">{fmtDate(u.original_created_at)}</strong> (preserved)
+                  </p>
+                </div>
               )}
 
               {/* Date & Department Update Grid */}
