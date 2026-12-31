@@ -3,7 +3,11 @@ import { prisma } from '@/lib/prisma';
 import { getDefaultDashboardPath, resolveEffectiveStaffRole, UserRole } from '@/lib/permissions';
 import { isDemoMode, setAuthCookies, ServerSessionUser } from '@/lib/server-auth';
 import { EmailService, isValidEmailAddress } from '@/lib/services/email-service';
-import { verifyAndConsumeOtp, type OtpPortal } from '@/lib/services/otp-service';
+import {
+  markUserOtpVerified,
+  verifyAndConsumeOtp,
+  type OtpPortal,
+} from '@/lib/services/otp-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -90,6 +94,9 @@ export async function POST(req: NextRequest) {
     if (!resolvedRole.ok) {
       return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
     }
+
+    // Record one-time OTP completion so future regular logins skip OTP
+    await markUserOtpVerified(user.id, user.email);
 
     const sessionData: ServerSessionUser = {
       id: user.id,

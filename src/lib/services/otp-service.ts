@@ -83,6 +83,14 @@ export async function ensureOtpTable(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_login_otp_email_portal_created
         ON login_otp_challenges (email, portal, created_at DESC)
       `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS user_otp_verifications (
+          user_id TEXT NOT NULL,
+          email TEXT NOT NULL,
+          first_verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (user_id, email)
+        )
+      `);
     })().catch((err) => {
       globalForOtp.__jansahayakOtpTableReadyV2 = undefined;
       throw err;
@@ -265,4 +273,37 @@ export async function verifyAndConsumeOtp(params: {
   }
 
   return { ok: true, userId: challenge.user_id, signupPayload };
+}
+
+/**
+ * Returns true if this user account + email has already completed one-time OTP verification
+ * (either during citizen signup or on their first-time sign-in).
+ */
+export async function hasUserCompletedFirstOtp(userId: string, email: string): Promise<boolean> {
+  if (!userId || !email) return false;
+  await ensureOtpTable();
+  const normalizedEmail = email.trim().toLowerCase();
+  const rows = await prisma.$queryRaw<Array<{ user_id: string }>>`
+    SELECT user_id
+    FROM user_otp_verifications
+    WHERE user_id = ${userId}
+      AND email = ${normalizedEmail}
+    LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
+/**
+ * Records durably that this user account + email completed its one-time OTP check,
+ * so subsequent regular logins authenticate with password only (no OTP).
+ */
+export async function markUserOtpVerified(userId: string, email: string): Promise<void> {
+  if (!userId || !email) return;
+  await ensureOtpTable();
+  const normalizedEmail = email.trim().toLowerCase();
+  await prisma.$executeRaw`
+    INSERT INTO user_otp_verifications (user_id, email, first_verified_at)
+    VALUES (${userId}, ${normalizedEmail}, NOW())
+    ON CONFLICT (user_id, email) DO NOTHING
+  `;
 }
