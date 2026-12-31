@@ -7,14 +7,17 @@ import { AnimatePresence, motion } from '@/lib/motion';
 import {
   ArrowLeft,
   ArrowRight,
+  BookmarkCheck,
   Camera,
   CheckCircle2,
   CircleHelp,
+  Clock,
   Copy,
   Construction,
   Droplets,
   Fence,
   FileCheck2,
+  FileEdit,
   Globe,
   HeartPulse,
   ImagePlus,
@@ -36,7 +39,15 @@ import { CATEGORIES, useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { Button, Card, ErrorNote, Field, Input, Select, Textarea, cx } from '@/components/ui';
-import { fmtDate } from '@/lib/ui-helpers';
+import { fmtDate, timeAgo } from '@/lib/ui-helpers';
+import {
+  deleteComplaintDraft,
+  getDraftStorageKey,
+  hasMeaningfulDraftContent,
+  loadComplaintDrafts,
+  upsertComplaintDraft,
+  type ComplaintDraft,
+} from '@/lib/complaint-drafts';
 import CitizenShell from '@/components/CitizenShell';
 import CitizenMapPicker from '@/components/CitizenMapPicker';
 import {
@@ -147,7 +158,18 @@ export default function NewGrievanceView() {
   const [photos, setPhotos] = useState<UploadedPhotoItem[]>([]);
   const [isPublic, setIsPublic] = useState(true);
   const [dynamicAnswers, setDynamicAnswers] = useState<Record<string, string | number | boolean>>({});
-  const [clientRequestId] = useState<string>(() => makeRequestId());
+  const [clientRequestId, setClientRequestId] = useState<string>(() => makeRequestId());
+
+  const [activeTab, setActiveTab] = useState<'form' | 'drafts'>('form');
+  const [savedDrafts, setSavedDrafts] = useState<ComplaintDraft[]>([]);
+  const [draftSavedAt, setDraftSavedAt] = useState<string>('');
+  const [draftToast, setDraftToast] = useState('');
+  const draftStorageKey = useMemo(
+    () => getDraftStorageKey(user?.id, user?.email),
+    [user?.id, user?.email]
+  );
+  const latestDraftRef = useRef<ComplaintDraft | null>(null);
+  const submittedRef = useRef(false);
 
   const [activePolicyVersion, setActivePolicyVersion] = useState('V1');
   const [policyFields, setPolicyFields] = useState<PolicyFieldDef[]>([]);
@@ -185,6 +207,21 @@ export default function NewGrievanceView() {
       autoFilled: 'AI auto-detected from photo — you can edit any field below:',
       successTitle: 'Complaint Filed Successfully',
       photosCount: 'Photos attached',
+      tabNew: 'New Complaint',
+      tabDrafts: 'Saved Drafts',
+      saveDraft: 'Save as Draft',
+      draftSavedMsg: 'Draft saved — continue anytime under Saved Drafts.',
+      draftAutoSaved: 'Auto-saved as draft',
+      resumeBanner: 'You have unfinished complaint draft(s) saved. Continue where you left off.',
+      viewDrafts: 'View Drafts',
+      continueDraft: 'Continue Draft',
+      deleteDraft: 'Delete',
+      noDraftsTitle: 'No saved drafts yet',
+      noDraftsSub: 'If you start filing a complaint and leave in the middle, it is automatically saved here so you can continue later.',
+      untitledDraft: 'Untitled draft complaint',
+      stepLabel: 'Step',
+      ofLabel: 'of',
+      startFresh: 'Start Fresh',
     },
     mr: {
       photoHeading: 'फोटो अपलोड करा (ऐच्छिक · प्रकार आपोआप ओळखतो)',
@@ -200,6 +237,21 @@ export default function NewGrievanceView() {
       autoFilled: 'फोटोवरून AI ने आपोआप भरले — खाली तुम्ही काहीही बदलू शकता:',
       successTitle: 'तक्रार यशस्वीरित्या नोंदवली गेली',
       photosCount: 'जोडलेले फोटो',
+      tabNew: 'नवीन तक्रार',
+      tabDrafts: 'जतन केलेले मसुदे',
+      saveDraft: 'मसुदा जतन करा',
+      draftSavedMsg: 'मसुदा जतन झाला — "जतन केलेले मसुदे" मधून कधीही पुढे सुरू करा.',
+      draftAutoSaved: 'मसुदा आपोआप जतन झाला',
+      resumeBanner: 'तुमचे अर्धवट राहिलेले तक्रार मसुदे जतन आहेत. येथून पुढे सुरू करा.',
+      viewDrafts: 'मसुदे पहा',
+      continueDraft: 'पुढे सुरू करा',
+      deleteDraft: 'हटवा',
+      noDraftsTitle: 'अजून कोणताही मसुदा नाही',
+      noDraftsSub: 'तक्रार नोंदवताना अर्ध्यात सोडल्यास ती येथे आपोआप मसुदा म्हणून जतन होते.',
+      untitledDraft: 'शीर्षक नसलेला मसुदा',
+      stepLabel: 'टप्पा',
+      ofLabel: 'पैकी',
+      startFresh: 'नवीन सुरू करा',
     },
     hi: {
       photoHeading: 'फ़ोटो अपलोड करें (वैकल्पिक · श्रेणी स्वतः पहचानता है)',
@@ -215,6 +267,21 @@ export default function NewGrievanceView() {
       autoFilled: 'फ़ोटो से AI द्वारा स्वतः भरा गया — आप किसी भी फ़ील्ड को बदल सकते हैं:',
       successTitle: 'शिकायत सफलतापूर्वक दर्ज हो गई',
       photosCount: 'संलग्न फ़ोटो',
+      tabNew: 'नई शिकायत',
+      tabDrafts: 'सहेजे गए ड्राफ्ट',
+      saveDraft: 'ड्राफ्ट सहेजें',
+      draftSavedMsg: 'ड्राफ्ट सहेजा गया — "सहेजे गए ड्राफ्ट" से कभी भी आगे बढ़ें।',
+      draftAutoSaved: 'ड्राफ्ट स्वतः सहेजा गया',
+      resumeBanner: 'आपके अधूरे शिकायत ड्राफ्ट सहेजे गए हैं। वहीं से जारी रखें।',
+      viewDrafts: 'ड्राफ्ट देखें',
+      continueDraft: 'जारी रखें',
+      deleteDraft: 'हटाएँ',
+      noDraftsTitle: 'अभी कोई ड्राफ्ट नहीं है',
+      noDraftsSub: 'शिकायत दर्ज करते समय बीच में छोड़ देने पर वह स्वतः यहाँ ड्राफ्ट के रूप में सहेज ली जाती है।',
+      untitledDraft: 'बिना शीर्षक ड्राफ्ट',
+      stepLabel: 'चरण',
+      ofLabel: 'में से',
+      startFresh: 'नया शुरू करें',
     },
   }[lang];
 
@@ -253,6 +320,170 @@ export default function NewGrievanceView() {
       })
       .catch(() => {});
   }, []);
+
+  // Load saved drafts strictly scoped to the signed-in citizen
+  useEffect(() => {
+    if (!draftStorageKey) {
+      setSavedDrafts([]);
+      return;
+    }
+    setSavedDrafts(loadComplaintDrafts(draftStorageKey));
+  }, [draftStorageKey]);
+
+  // Keep latest draft snapshot in ref for synchronous save on page leave / unmount
+  useEffect(() => {
+    const snap: ComplaintDraft = {
+      id: clientRequestId,
+      step,
+      category,
+      title,
+      description,
+      priority,
+      wardId,
+      taluka,
+      address,
+      landmark,
+      latitude,
+      longitude,
+      photos,
+      isPublic,
+      dynamicAnswers,
+      manualBypass,
+      manualBypassReason,
+      savedAt: new Date().toISOString(),
+    };
+    latestDraftRef.current = snap;
+
+    if (submittedRef.current || created || !draftStorageKey || !hasMeaningfulDraftContent(snap)) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (submittedRef.current) return;
+      const next = upsertComplaintDraft(draftStorageKey, snap);
+      setSavedDrafts(next);
+      setDraftSavedAt(new Date().toISOString());
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    draftStorageKey,
+    clientRequestId,
+    step,
+    category,
+    title,
+    description,
+    priority,
+    wardId,
+    taluka,
+    address,
+    landmark,
+    latitude,
+    longitude,
+    photos,
+    isPublic,
+    dynamicAnswers,
+    manualBypass,
+    manualBypassReason,
+    created,
+  ]);
+
+  // Flush unfinished draft immediately when citizen leaves tab, navigates away, or closes window
+  useEffect(() => {
+    if (!draftStorageKey) return;
+    const flushNow = () => {
+      if (submittedRef.current || !latestDraftRef.current) return;
+      if (hasMeaningfulDraftContent(latestDraftRef.current)) {
+        upsertComplaintDraft(draftStorageKey, latestDraftRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      flushNow();
+    };
+  }, [draftStorageKey]);
+
+  const handleSaveDraftNow = () => {
+    if (!draftStorageKey) {
+      setErr(uiText.loginFirst);
+      return;
+    }
+    if (!latestDraftRef.current || !hasMeaningfulDraftContent(latestDraftRef.current)) {
+      return;
+    }
+    const next = upsertComplaintDraft(draftStorageKey, latestDraftRef.current);
+    setSavedDrafts(next);
+    setDraftSavedAt(new Date().toISOString());
+    setDraftToast(uiText.draftSavedMsg);
+    setTimeout(() => setDraftToast(''), 3500);
+  };
+
+  const handleResumeDraft = (d: ComplaintDraft) => {
+    submittedRef.current = false;
+    setCreated(null);
+    setErr('');
+    setPhotoErr('');
+    setClientRequestId(d.id);
+    setStep(Math.min(4, Math.max(0, Number(d.step) || 0)));
+    setCategory(d.category || '');
+    setTitle(d.title || '');
+    setDescription(d.description || '');
+    setPriority(d.priority || 'medium');
+    setWardId(d.wardId || '');
+    setTaluka(d.taluka || 'Nanded');
+    setAddress(d.address || '');
+    setLandmark(d.landmark || '');
+    setLatitude(d.latitude ?? null);
+    setLongitude(d.longitude ?? null);
+    setPhotos(Array.isArray(d.photos) ? d.photos : []);
+    setIsPublic(d.isPublic !== false);
+    setDynamicAnswers(d.dynamicAnswers || {});
+    setManualBypass(Boolean(d.manualBypass));
+    setManualBypassReason(d.manualBypassReason || '');
+    setDraftSavedAt(d.savedAt || '');
+    setActiveTab('form');
+  };
+
+  const handleDeleteDraft = (draftId: string) => {
+    if (!draftStorageKey) return;
+    const next = deleteComplaintDraft(draftStorageKey, draftId);
+    setSavedDrafts(next);
+    if (draftId === clientRequestId) {
+      setClientRequestId(makeRequestId());
+      setDraftSavedAt('');
+    }
+  };
+
+  const handleStartFresh = () => {
+    submittedRef.current = false;
+    setCreated(null);
+    setErr('');
+    setPhotoErr('');
+    setClientRequestId(makeRequestId());
+    setStep(0);
+    setCategory('');
+    setTitle('');
+    setDescription('');
+    setPriority('medium');
+    setWardId('');
+    setTaluka('Nanded');
+    setAddress('');
+    setLandmark('');
+    setLatitude(null);
+    setLongitude(null);
+    setPhotos([]);
+    setIsPublic(true);
+    setDynamicAnswers({});
+    setManualBypass(false);
+    setManualBypassReason('');
+    setSeverityAnalysis(null);
+    setLastAnalyzedKey('');
+    setAutoFillBadge('');
+    setDraftSavedAt('');
+    setActiveTab('form');
+  };
 
   const handlePhotoFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -513,6 +744,11 @@ export default function NewGrievanceView() {
       if (!data?.id || !data?.token) {
         throw new Error('Server did not return a saved complaint ID or Token. Please retry.');
       }
+      submittedRef.current = true;
+      if (draftStorageKey) {
+        setSavedDrafts(deleteComplaintDraft(draftStorageKey, clientRequestId));
+      }
+      setDraftSavedAt('');
       setCreated(data as Grievance & { deduplicated?: boolean });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Submission failed — complaint was NOT saved.');
@@ -700,10 +936,77 @@ export default function NewGrievanceView() {
               <h1 className="font-display text-[30px] leading-tight">{t('navNew')}</h1>
               <p className="text-sm text-muted mt-1">{t('heroSub')}</p>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-50 border border-brand/20 text-[11px] font-bold text-brand">
-              Policy {activePolicyVersion}
-            </span>
+            <div className="flex items-center gap-2">
+              {draftSavedAt && activeTab === 'form' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                  <BookmarkCheck className="w-3.5 h-3.5" /> {uiText.draftAutoSaved} · {timeAgo(draftSavedAt, lang)}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-50 border border-brand/20 text-[11px] font-bold text-brand">
+                Policy {activePolicyVersion}
+              </span>
+            </div>
           </div>
+
+          {/* Sub-tabs inside File grievance: New Complaint | Saved Drafts */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-line pb-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('form')}
+              className={cx(
+                'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-bold transition cursor-pointer',
+                activeTab === 'form'
+                  ? 'bg-night text-white shadow-xs'
+                  : 'bg-white border border-line text-muted hover:text-ink'
+              )}
+            >
+              <FileEdit className="w-4 h-4" /> {uiText.tabNew}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('drafts')}
+              className={cx(
+                'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-bold transition cursor-pointer',
+                activeTab === 'drafts'
+                  ? 'bg-night text-white shadow-xs'
+                  : 'bg-white border border-line text-muted hover:text-ink'
+              )}
+            >
+              <Clock className="w-4 h-4" /> {uiText.tabDrafts}
+              <span
+                className={cx(
+                  'px-1.5 py-0.5 rounded-full text-[10.5px] font-bold',
+                  activeTab === 'drafts'
+                    ? 'bg-accent text-[#2B1B03]'
+                    : savedDrafts.length > 0
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-paper text-muted'
+                )}
+              >
+                {savedDrafts.length}
+              </span>
+            </button>
+          </div>
+
+          {draftToast && (
+            <div className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-900 px-4 py-2.5 text-[12.5px] font-semibold flex items-center gap-2">
+              <BookmarkCheck className="w-4 h-4 shrink-0 text-emerald-700" />
+              <span>{draftToast}</span>
+            </div>
+          )}
+
+          {activeTab === 'form' &&
+            savedDrafts.length > 0 &&
+            !hasMeaningfulDraftContent({ category, title, description, address, landmark, photos, dynamicAnswers }) && (
+              <div className="mt-4 rounded-xl border border-brand/25 bg-brand-50/70 px-4 py-3 text-[12.5px] text-ink flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">
+                  {uiText.resumeBanner} ({savedDrafts.length})
+                </span>
+                <Button type="button" size="sm" variant="outline" onClick={() => setActiveTab('drafts')}>
+                  {uiText.viewDrafts}
+                </Button>
+              </div>
+            )}
 
           {!user && (
             <div className="mt-4 rounded-xl border border-[#E7D8B6] bg-[#FDF8EC] px-4 py-3 text-sm text-[#6E4F12] flex flex-wrap items-center justify-between gap-3">
@@ -713,6 +1016,87 @@ export default function NewGrievanceView() {
               </Link>
             </div>
           )}
+
+          {activeTab === 'drafts' ? (
+            <div className="mt-5 space-y-3">
+              {savedDrafts.length === 0 ? (
+                <Card className="p-8 text-center">
+                  <Clock className="w-8 h-8 text-muted mx-auto mb-2 opacity-70" />
+                  <p className="font-display text-lg text-ink">{uiText.noDraftsTitle}</p>
+                  <p className="text-[13px] text-muted mt-1 max-w-md mx-auto">{uiText.noDraftsSub}</p>
+                  <Button type="button" className="mt-4" onClick={handleStartFresh}>
+                    <FileEdit className="w-4 h-4" /> {uiText.tabNew}
+                  </Button>
+                </Card>
+              ) : (
+                <>
+                  <div className="flex justify-end">
+                    <Button type="button" size="sm" variant="outline" onClick={handleStartFresh}>
+                      <FileEdit className="w-3.5 h-3.5" /> {uiText.startFresh}
+                    </Button>
+                  </div>
+                  {savedDrafts.map((d) => {
+                    const catLabel = d.category
+                      ? CATEGORIES.find((c) => c.key === d.category)?.label[
+                          lang === 'mr' ? 1 : lang === 'hi' ? 2 : 0
+                        ] || d.category
+                      : 'Draft';
+                    const stepNum = Math.min(steps.length, Math.max(1, (Number(d.step) || 0) + 1));
+                    return (
+                      <Card key={d.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-line hover:border-brand/40 transition">
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10.5px] font-bold uppercase tracking-wide">
+                              Draft
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-brand-50 border border-brand/20 text-brand text-[10.5px] font-bold">
+                              {catLabel}
+                            </span>
+                            <span className="text-[11px] font-semibold text-muted">
+                              {uiText.stepLabel} {stepNum} {uiText.ofLabel} {steps.length} · {steps[stepNum - 1]}
+                            </span>
+                            <span className="text-[11px] text-muted">
+                              · {timeAgo(d.savedAt, lang)}
+                            </span>
+                          </div>
+                          <p className="text-[14.5px] font-bold text-ink truncate">
+                            {d.title.trim() || d.description.trim().slice(0, 70) || uiText.untitledDraft}
+                          </p>
+                          {(d.address.trim() || d.photos.length > 0) && (
+                            <p className="text-[12px] text-muted flex flex-wrap gap-x-3 gap-y-0.5">
+                              {d.address.trim() && (
+                                <span className="inline-flex items-center gap-1 truncate max-w-xs">
+                                  <MapPin className="w-3 h-3 shrink-0" /> {d.address}
+                                </span>
+                              )}
+                              {d.photos.length > 0 && (
+                                <span>{d.photos.length} photo(s) attached</span>
+                              )}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button type="button" size="sm" onClick={() => handleResumeDraft(d)}>
+                            {uiText.continueDraft} <ArrowRight className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="text-danger border-[#EFC6BE]"
+                            onClick={() => handleDeleteDraft(d.id)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> {uiText.deleteDraft}
+                          </Button>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          ) : (
+            <>
 
           <div className="flex items-center gap-1 my-6 overflow-x-auto pb-1">
             {steps.map((s, i) => (
@@ -1117,10 +1501,22 @@ export default function NewGrievanceView() {
               </motion.div>
             </AnimatePresence>
 
-            <div className="flex items-center justify-between gap-3 mt-7 pt-5 border-t border-line">
-              <Button variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
-                <ArrowLeft className="w-4 h-4" /> {t('back')}
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-7 pt-5 border-t border-line">
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
+                  <ArrowLeft className="w-4 h-4" /> {t('back')}
+                </Button>
+                {hasMeaningfulDraftContent({ category, title, description, address, landmark, photos, dynamicAnswers }) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleSaveDraftNow}
+                  >
+                    <BookmarkCheck className="w-3.5 h-3.5 text-emerald-700" /> {uiText.saveDraft}
+                  </Button>
+                )}
+              </div>
               {step < steps.length - 1 ? (
                 <Button onClick={() => setStep((s) => s + 1)} disabled={!canNext()}>
                   {t('next')} <ArrowRight className="w-4 h-4" />
@@ -1132,6 +1528,8 @@ export default function NewGrievanceView() {
               )}
             </div>
           </Card>
+          </>
+          )}
         </div>
       )}
     </CitizenShell>
