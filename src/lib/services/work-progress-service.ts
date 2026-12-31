@@ -174,6 +174,7 @@ export class WorkProgressService {
             id: true,
             code: true,
             name: true,
+            officer_name: true,
             officer_email: true,
             verified_at: true,
           },
@@ -320,6 +321,18 @@ export class WorkProgressService {
     const deptEmailConfigured = Boolean(complaint.department?.officer_email?.trim());
     const deptEmailVerified = Boolean(deptEmailConfigured && complaint.department?.verified_at);
 
+    const stage2Row = activeStages.find((s) => s.stage_number === 2);
+    const stage2Completed = stage2Row?.status === 'COMPLETED';
+    const effectiveAssignedOfficerName = isCitizen
+      ? null
+      : complaint.assigned_officer?.user?.name ||
+        (stage2Completed
+          ? stage2Row?.responsible_name ||
+            complaint.department?.officer_name ||
+            complaint.department?.officer_email ||
+            null
+          : null);
+
     let assignmentDiagnostic: {
       needs_officer: boolean;
       status: string;
@@ -330,7 +343,7 @@ export class WorkProgressService {
       blocking_reason: string;
     } | null = null;
 
-    if (!isCitizen && !complaint.assigned_officer_id && !isCancelled) {
+    if (!isCitizen && !complaint.assigned_officer_id && !stage2Completed && !isCancelled) {
       let blockingReason =
         'No officer has been assigned yet. Assign an officer from the Case File or Master Grid (⋯ → Reassign officer).';
       if (complaint.status === 'HUMAN_REVIEW_REQUIRED') {
@@ -382,9 +395,7 @@ export class WorkProgressService {
             : null,
           ward: complaint.zone,
           location: complaint.location,
-          assigned_officer_name: isCitizen
-            ? null
-            : complaint.assigned_officer?.user?.name || null,
+          assigned_officer_name: effectiveAssignedOfficerName,
           assigned_officer_user_id: isCitizen
             ? null
             : complaint.assigned_officer?.user?.id || null,

@@ -18,12 +18,23 @@ const DEMO_CITIZENS = [
 ];
 
 const DEMO_OFFICIALS = [
-  { email: 'cfc@jansahayak.gov.in', password: 'demo123', name: 'Vijay Shinde — CFC Clerk' },
-  { email: 'grievance@jansahayak.gov.in', password: 'demo123', name: 'Pooja Kulkarni — Grievance Desk' },
-  { email: 'supervisor.swm@jansahayak.gov.in', password: 'demo123', name: 'Er. Anand Gaikwad — Supervisor' },
-  { email: 'field.swm@jansahayak.gov.in', password: 'demo123', name: 'Sanjay More — Field Officer / JE' },
-  { email: 'senior@jansahayak.gov.in', password: 'demo123', name: 'Dr. Pravin Salunkhe — Senior Officer' },
-  { email: 'admin@jansahayak.gov.in', password: 'demo123', name: 'Sachin Thorat — Administrator' },
+  { email: 'cfc@jansahayak.gov.in', password: 'demo123', name: 'Vijay Shinde — CFC Clerk', staffRole: 'CFC_CLERK' },
+  { email: 'grievance@jansahayak.gov.in', password: 'demo123', name: 'Pooja Kulkarni — Grievance Desk', staffRole: 'GRIEVANCE_DESK_OPERATOR' },
+  { email: 'supervisor.swm@jansahayak.gov.in', password: 'demo123', name: 'Er. Anand Gaikwad — Supervisor', staffRole: 'DEPARTMENT_SUPERVISOR' },
+  { email: 'field.swm@jansahayak.gov.in', password: 'demo123', name: 'Sanjay More — Field Officer / JE', staffRole: 'FIELD_OFFICER' },
+  { email: 'senior@jansahayak.gov.in', password: 'demo123', name: 'Dr. Pravin Salunkhe — Senior Officer', staffRole: 'SENIOR_OFFICER' },
+  { email: 'admin@jansahayak.gov.in', password: 'demo123', name: 'Sachin Thorat — Administrator', staffRole: 'ADMIN' },
+];
+
+const STAFF_POSITION_OPTIONS = [
+  { value: '', label: 'Auto (match my assigned account role)' },
+  { value: 'CFC_CLERK', label: 'Clerk (Counter Intake)' },
+  { value: 'GRIEVANCE_DESK_OPERATOR', label: 'Desk Operator (Triage & Routing)' },
+  { value: 'DEPARTMENT_SUPERVISOR', label: 'Supervisor (SLA & Dept Control)' },
+  { value: 'FIELD_OFFICER', label: 'Field Junior Engineer (Site Inspection)' },
+  { value: 'SENIOR_OFFICER', label: 'Senior Officer (Sanctions > ₹25k)' },
+  { value: 'AUDITOR', label: 'Auditor (Read-Only Audit & RTI)' },
+  { value: 'ADMIN', label: 'Administrator (Full Control)' },
 ];
 
 function formatCountdown(totalSeconds: number): string {
@@ -46,6 +57,7 @@ export default function LoginView() {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [staffPosition, setStaffPosition] = useState('');
   const [show, setShow] = useState(false);
 
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -68,6 +80,7 @@ export default function LoginView() {
     setDevPreviewOtp('');
     setOtpCooldown(0);
     setOtpExpiresIn(0);
+    if (portal === 'citizen') setStaffPosition('');
   }, [portal, mode]);
 
   useEffect(() => {
@@ -107,6 +120,7 @@ export default function LoginView() {
           email: payload.email,
           password: payload.password,
           portal,
+          staffPosition: portal === 'admin' && staffPosition ? staffPosition : undefined,
           signup: payload.signup,
           full_name: payload.full_name,
           phone: payload.phone,
@@ -126,7 +140,7 @@ export default function LoginView() {
       if (data.otpRequired === false && data.user) {
         await refreshProfile();
         if (data.user.role !== 'CITIZEN') {
-          router.push('/admin');
+          router.push(data.redirectUrl || '/admin');
         } else {
           router.push('/');
         }
@@ -266,6 +280,7 @@ export default function LoginView() {
           email: email.trim(),
           otp: code,
           portal,
+          staffPosition: portal === 'admin' && staffPosition ? staffPosition : undefined,
         }),
       });
       const data = await res.json();
@@ -275,7 +290,7 @@ export default function LoginView() {
       }
       await refreshProfile();
       if (data.user.role !== 'CITIZEN') {
-        router.push('/admin');
+        router.push(data.redirectUrl || '/admin');
       } else {
         router.push('/');
       }
@@ -505,6 +520,26 @@ export default function LoginView() {
                         </Field>
                       )}
 
+                      {portal === 'admin' && (
+                        <Field
+                          label="Staff position"
+                          hint="Portal opens only the controls for the selected position. Admins can work as any post; staff accounts must match their assigned post."
+                        >
+                          <select
+                            name="staffPosition"
+                            value={staffPosition}
+                            onChange={(e) => setStaffPosition(e.target.value)}
+                            className="w-full h-11 rounded-xl border border-line bg-white px-3.5 text-[13.5px] font-medium text-ink focus:outline-none focus:border-brand focus:ring-2 focus:ring-accent/40 transition"
+                          >
+                            {STAFF_POSITION_OPTIONS.map((opt) => (
+                              <option key={opt.value || 'AUTO'} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
+                      )}
+
                       <Field label={t('email')} required>
                         <Input
                           type="email"
@@ -610,6 +645,9 @@ export default function LoginView() {
                         setEmail(d.email);
                         setPassword(d.password);
                         setMode('in');
+                        if (portal === 'admin' && 'staffRole' in d && typeof d.staffRole === 'string') {
+                          setStaffPosition(d.staffRole);
+                        }
                       }}
                       className="flex items-center justify-between gap-3 text-left px-3 py-2 rounded-xl border border-line bg-white hover:border-brand-400 hover:bg-brand-50/50 transition group"
                     >

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { requireStaff } from '@/lib/server-auth';
+import { requireMutableStaff, requireStaff } from '@/lib/server-auth';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import { classifyCivicGrievance } from '@/lib/marathi-nlu';
 
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireStaff(req);
+  const auth = requireMutableStaff(req);
   if ('response' in auth) return auth.response;
 
   try {

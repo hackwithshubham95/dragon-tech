@@ -347,9 +347,9 @@ export class AgentToolExecutor {
     pendingEmail?: {
       complaintId: string;
       departmentId: string;
-      officerId: string;
+      officerId?: string;
       assignmentId: string;
-      mode: 'ASSIGN_OFFICER';
+      mode: 'ASSIGN_OFFICER' | 'ASSIGN_DEPARTMENT';
       dedupeIfNewComplaintNotified: boolean;
     };
   }> {
@@ -456,6 +456,184 @@ export class AgentToolExecutor {
             : fieldOrSupervisor.length > 0 && (deptEmailConfigured || departmentOfficers.some((o) => o.user?.password_hash))
             ? fieldOrSupervisor
             : seniorFallback;
+
+        if (eligibleOfficers.length === 0 && deptEmailConfigured) {
+          // Department has an admin-configured officer email (e.g. ELE, SWM, GENERAL) even without a matching Officer row.
+          // Assign directly at the department-officer level, pass Stage 2 immediately, and send the department email.
+          let deptAssignerId: string | null = null;
+          if (actorId) {
+            const u = await prisma.user.findUnique({ where: { id: actorId }, select: { id: true } });
+            deptAssignerId = u?.id || null;
+          }
+          if (!deptAssignerId) {
+            const fallbackAdmin = await prisma.user.findFirst({
+              where: { role: { in: ['DEPARTMENT_SUPERVISOR', 'ADMIN'] } },
+              select: { id: true },
+            });
+            deptAssignerId = fallbackAdmin?.id || null;
+          }
+
+          const deptOfficerLabel = deptExists.officer_name?.trim() || deptExists.officer_email!.trim();
+          const deptNextStatus =
+            ['REGISTERED', 'TRIAGED'].includes(complaint.status) ||
+            (!complaint.sensitive_flag && complaint.status === 'HUMAN_REVIEW_REQUIRED')
+              ? 'ASSIGNED'
+              : complaint.status;
+          const deptChanged = deptId !== complaint.department_id;
+          const priorAssignCount =
+            !deptChanged && complaint.assigned_officer_id === null
+              ? await prisma.complaintAssignment.count({ where: { complaint_id: complaint.id } })
+              : 0;
+          const isFirstDeptAssign = !deptChanged && complaint.assigned_officer_id === null && priorAssignCount === 0;
+          const deptAssignKey = `DEPT_${deptId}_${complaint.id}`;
+
+          const deptUpdated = await prisma.$transaction(async (tx) => {
+            if (!reassign) {
+              const claimed = await tx.complaint.updateMany({
+                where: { id: complaint.id, assigned_officer_id: null },
+                data: {
+                  department_id: deptId,
+                  needs_officer: false,
+                  status: deptNextStatus,
+                  updated_at: new Date(),
+                },
+              });
+              if (claimed.count === 0) {
+                throw new Error(
+                  `Concurrent assignment conflict: Complaint #${complaint.complaint_id} was already assigned.`
+                );
+              }
+            } else {
+              await tx.complaint.update({
+                where: { id: complaint.id },
+                data: {
+                  department_id: deptId,
+                  needs_officer: false,
+                  status: deptNextStatus,
+                  updated_at: new Date(),
+                },
+              });
+            }
+
+            let assignHistId: string | null = null;
+            if (deptNextStatus !== complaint.status) {
+              const histRow = await tx.complaintStatusHistory.create({
+                data: {
+                  complaint_id: complaint.id,
+                  from_status: complaint.status,
+                  to_status: deptNextStatus,
+                  changed_by_id: deptAssignerId,
+                  remarks: `Autonomously assigned to ${deptExists.name} Officer (${deptOfficerLabel})`,
+                },
+              });
+              assignHistId = histRow.id;
+            }
+
+            await WorkProgressService.syncStageDirect(tx, {
+              complaintId: complaint.id,
+              stageNumber: 2,
+              toStatus: 'COMPLETED',
+              actorId: deptAssignerId,
+              actorName: 'JanSahayak AI',
+              actorRole,
+              responsibleOfficerId: null,
+              responsibleName: deptOfficerLabel,
+              remark: `Department: ${deptExists.name} (${deptExists.code}) | Method: AI Automatic (Department Officer Email)`,
+              reason: 'AI Automatic (Department Officer)',
+            });
+
+            await tx.complaintEvent.create({
+              data: {
+                complaint_id: complaint.id,
+                event_type: 'TOOL_AUTONOMOUS_ASSIGNMENT',
+                actor_id: deptAssignerId,
+                actor_role: actorRole,
+                payload_json: JSON.stringify({
+                  departmentId: deptId,
+                  departmentCode: deptExists.code,
+                  officerName: deptOfficerLabel,
+                  assignmentLevel: 'DEPARTMENT_OFFICER_EMAIL',
+                }),
+                description: `[AGENTIC TOOL: tool_autonomous_assignment] Assigned directly to ${deptExists.name} officer (${deptOfficerLabel}).`,
+              },
+            });
+
+            await recordAiSystemAudit({
+              action: 'TOOL_AUTONOMOUS_ASSIGNMENT',
+              agent: 'TOOL_ASSIGNMENT',
+              model: DETERMINISTIC_RULES_MODEL,
+              deterministic: true,
+              confidence: 1,
+              complaintId: complaint.id,
+              complaintToken: complaint.complaint_id,
+              reasoning: `Direct department-officer assignment in '${deptExists.name}' (${deptExists.code}) via admin-configured department email; nextStatus=${deptNextStatus}.`,
+              metadata: {
+                department_code: deptExists.code,
+                assignment_level: 'DEPARTMENT_OFFICER_EMAIL',
+                status: deptNextStatus,
+              },
+              tx,
+            });
+
+            const latestComp = await tx.complaint.findUnique({
+              where: { id: complaint.id },
+              include: { department: true, assigned_officer: { include: { user: true } } },
+            });
+            return { complaint: latestComp, assignHistId };
+          });
+
+          const deptSummary = `Assigned directly to ${deptExists.name} (${deptOfficerLabel})`;
+          await persistToolLog({
+            toolName: 'tool_autonomous_assignment',
+            complaintId: complaint.id,
+            complaintToken: complaint.complaint_id,
+            rootIncidentId: complaint.root_incident_id,
+            actorId: deptAssignerId,
+            actorRole,
+            status: 'SUCCESS',
+            inputPayload: { complaintId: complaint.complaint_id, deptId },
+            outputPayload: {
+              officerName: deptOfficerLabel,
+              department: deptExists.name,
+              assignmentLevel: 'DEPARTMENT_OFFICER_EMAIL',
+              newStatus: deptNextStatus,
+              summary: deptSummary,
+            },
+            executionTimeMs: Date.now() - start,
+            isSimulated: false,
+            description: deptSummary,
+          });
+
+          const deptEmailParams = {
+            complaintId: complaint.id,
+            departmentId: deptId,
+            assignmentId: deptAssignKey,
+            mode: 'ASSIGN_DEPARTMENT' as const,
+            dedupeIfNewComplaintNotified: !reassign,
+          };
+
+          if (!deferAssignmentEmail) {
+            await EmailService.notifyAssignment(deptEmailParams).catch(() => {});
+          }
+
+          await EmailService.notifyCitizenStatusChange({
+            complaintId: complaint.id,
+            fromStatus: complaint.status,
+            toStatus: deptNextStatus,
+            historyId: deptUpdated.assignHistId || deptAssignKey,
+            departmentChanged: deptChanged,
+            firstAssignment: isFirstDeptAssign,
+            targetDepartmentId: deptId,
+            targetDepartmentName: deptExists.name,
+            skipDuringCreation: skipCitizenStatusEmail,
+          }).catch(() => {});
+
+          return {
+            success: true,
+            data: deptUpdated.complaint,
+            ...(deferAssignmentEmail ? { pendingEmail: deptEmailParams } : {}),
+          };
+        }
 
         if (eligibleOfficers.length === 0) {
           // Keep unassigned ("Pending Assignment"), flag needs_officer, and notify Admin

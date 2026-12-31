@@ -7,6 +7,7 @@ import {
   ArrowRight,
   BarChart3,
   CheckCircle2,
+  ClipboardList,
   FilePlus2,
   Gauge,
   Megaphone,
@@ -65,6 +66,15 @@ export default function CitizenHomeView() {
   const open = mine.filter((g) => !['resolved', 'closed', 'rejected'].includes(g.status)).length;
   const done = mine.filter((g) => ['resolved', 'closed'].includes(g.status)).length;
 
+  const schemeNotes = (() => {
+    const schemeRegex = /scheme|yojana|welfare|subsidy|policy|circular|benefit/i;
+    const prioritized = meta.announcements.filter((a) => {
+      const text = `${a.category} ${a.title_en} ${a.title_mr} ${a.title_hi}`;
+      return schemeRegex.test(text);
+    });
+    return (prioritized.length > 0 ? prioritized : meta.announcements).slice(0, 3);
+  })();
+
   const quick = [
     { to: '/new', Icon: FilePlus2, label: t('navNew'), tone: 'bg-brand text-white' },
     { to: '/my', Icon: Timer, label: t('navMine'), tone: 'bg-accent text-[#2B1B03]' },
@@ -117,6 +127,57 @@ export default function CitizenHomeView() {
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-5 sm:p-6 border border-[#C6E0D9] bg-gradient-to-br from-brand-50/70 via-white to-accent-50/40">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-xl bg-brand text-white grid place-items-center shrink-0">
+                <ClipboardList className="w-5 h-5" />
+              </span>
+              <div>
+                <h2 className="font-display text-xl leading-tight text-slate-900">
+                  {t('schemeUpdatesTitle')}
+                </h2>
+                <p className="text-[13px] text-muted mt-0.5">{t('schemeUpdatesSub')}</p>
+              </div>
+            </div>
+            <Link
+              href="/notices"
+              className="inline-flex items-center gap-1 text-[13px] font-bold text-brand hover:underline shrink-0"
+            >
+              {t('viewAll')} <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          {schemeNotes.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#C6E0D9] bg-white/80 px-4 py-4 text-[13px] text-muted">
+              {t('schemeUpdatesEmpty')}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {schemeNotes.map((a) => (
+                <Link
+                  key={a.id}
+                  href="/notices"
+                  className="group rounded-xl border border-[#DCE8E4] bg-white p-4 transition-all duration-150 hover:border-brand/40 hover:shadow-sm"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-brand bg-brand-50 border border-[#C6E0D9] px-2 py-0.5 rounded">
+                      {a.category}
+                    </span>
+                    <span className="text-[11px] text-muted">{timeAgo(a.created_at, lang)}</span>
+                  </div>
+                  <p className="font-semibold text-[13.5px] leading-snug text-slate-900 group-hover:text-brand">
+                    {pick(a as unknown as Record<string, unknown>, 'title')}
+                  </p>
+                  <p className="text-[12.5px] text-muted mt-1 line-clamp-2 leading-relaxed">
+                    {pick(a as unknown as Record<string, unknown>, 'body')}
+                  </p>
+                </Link>
+              ))}
             </div>
           )}
         </Card>

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { requireStaff } from '@/lib/server-auth';
+import { requireRoles, requireStaff } from '@/lib/server-auth';
 import { analyzeHotspots, proposePreventiveInspection } from '@/lib/services/hotspot-service';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireStaff(req);
+  const auth = requireRoles(req, ['ADMIN']);
   if ('response' in auth) return auth.response;
 
   try {

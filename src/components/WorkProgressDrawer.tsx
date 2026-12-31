@@ -424,15 +424,20 @@ export default function WorkProgressDrawer({
               <div className="relative space-y-3">
                 {stagesToShow.map((stage, stageIdx) => {
                   const displayNumber = stageIdx + 1;
+                  const stage2Completed = stagesToShow.some(
+                    (s) => s.stage_number === 2 && s.status === 'COMPLETED'
+                  );
+                  const hasAssignedOfficer = Boolean(
+                    data.complaint.assigned_officer_name || stage2Completed
+                  );
                   const vis = getStageVisual(
                     stage,
                     data.summary.current_stage_number,
-                    Boolean(data.complaint.assigned_officer_name),
+                    hasAssignedOfficer,
                     data.complaint.is_cancelled
                   );
                   const Icon = vis.Icon;
                   const histOpen = Boolean(expandedHistory[stage.stage_number]);
-                  const hasAssignedOfficer = Boolean(data.complaint.assigned_officer_name);
                   const canEditThisStage =
                     canUpdate &&
                     isViewingActiveCycle &&

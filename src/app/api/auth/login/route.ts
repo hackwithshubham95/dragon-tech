@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
-import { getDefaultDashboardPath, UserRole } from '@/lib/permissions';
+import { getDefaultDashboardPath, resolveEffectiveStaffRole, UserRole } from '@/lib/permissions';
 import {
   hashPassword,
   isDemoMode,
@@ -15,7 +15,7 @@ import { EmailService } from '@/lib/services/email-service';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { email, role, phone, identifier, password, signup, full_name, language } = body;
+    const { email, role, phone, identifier, password, signup, full_name, language, staffPosition } = body;
 
     const demoEnabled = isDemoMode();
     const queryTarget = (identifier || email || phone || '').toString().trim();
@@ -189,17 +189,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const resolvedRole = staffPosition
+      ? resolveEffectiveStaffRole(user.role as UserRole, staffPosition)
+      : ({ ok: true as const, role: user.role as UserRole, scopedFromAdmin: false });
+    if (!resolvedRole.ok) {
+      return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
+    }
+
     const sessionData: ServerSessionUser = {
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role as UserRole,
+      role: resolvedRole.role,
       phone: user.phone || null,
       department_id: user.department_id || null,
       officer_id: user.officer?.id || null,
     };
 
-    const redirectUrl = getDefaultDashboardPath(user.role);
+    const redirectUrl = getDefaultDashboardPath(resolvedRole.role);
 
     const response = NextResponse.json({
       success: true,

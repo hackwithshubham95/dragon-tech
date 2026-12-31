@@ -83,6 +83,65 @@ export function hasPermission(role: string, action: PermissionAction): boolean {
   return ROLE_PERMISSIONS[userRole].includes(action);
 }
 
+export const STAFF_ROLE_VALUES: UserRole[] = [
+  'CFC_CLERK',
+  'GRIEVANCE_DESK_OPERATOR',
+  'DEPARTMENT_SUPERVISOR',
+  'FIELD_OFFICER',
+  'SENIOR_OFFICER',
+  'ADMIN',
+  'AUDITOR',
+];
+
+export const STAFF_ROLE_LABELS: Record<UserRole, string> = {
+  CITIZEN: 'Citizen',
+  CFC_CLERK: 'Clerk',
+  GRIEVANCE_DESK_OPERATOR: 'Desk Operator',
+  DEPARTMENT_SUPERVISOR: 'Supervisor',
+  FIELD_OFFICER: 'Field Junior Engineer',
+  SENIOR_OFFICER: 'Senior Officer',
+  ADMIN: 'Administrator',
+  AUDITOR: 'Auditor',
+};
+
+/**
+ * Validates optional staff position selection at login without allowing privilege escalation:
+ * - Citizens are rejected for any staff position.
+ * - Non-admin staff must match their actual assigned DB role.
+ * - Administrators may scope their session down to work strictly as any selected staff post.
+ */
+export function resolveEffectiveStaffRole(
+  actualRole: UserRole,
+  requestedPosition?: unknown
+): { ok: true; role: UserRole; scopedFromAdmin: boolean } | { ok: false; status: number; error: string } {
+  const raw = typeof requestedPosition === 'string' ? requestedPosition.trim().toUpperCase() : '';
+  if (!raw || raw === 'AUTO') {
+    return { ok: true, role: actualRole, scopedFromAdmin: false };
+  }
+  if (!STAFF_ROLE_VALUES.includes(raw as UserRole)) {
+    return { ok: false, status: 400, error: 'Invalid staff position selected.' };
+  }
+  const requested = raw as UserRole;
+  if (actualRole === 'CITIZEN') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'This email belongs to a Citizen account and cannot sign in to a staff position.',
+    };
+  }
+  if (actualRole === 'ADMIN') {
+    return { ok: true, role: requested, scopedFromAdmin: requested !== 'ADMIN' };
+  }
+  if (requested !== actualRole) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Your account is assigned as ${STAFF_ROLE_LABELS[actualRole]}, not ${STAFF_ROLE_LABELS[requested]}. Please select your assigned position.`,
+    };
+  }
+  return { ok: true, role: actualRole, scopedFromAdmin: false };
+}
+
 export function getDefaultDashboardPath(role: string): string {
   switch (role) {
     case 'CITIZEN':

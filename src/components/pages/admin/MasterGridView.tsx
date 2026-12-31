@@ -48,6 +48,7 @@ import WorkProgressDrawer from '@/components/WorkProgressDrawer';
 import AdminShell from '@/components/AdminShell';
 import ExcelImportModal from './ExcelImportModal';
 import { AccessGate } from './shared';
+import { canRoleAction } from '@/lib/roles';
 
 type SlaFilter = 'all' | 'ok' | 'risk' | 'breached';
 
@@ -56,6 +57,14 @@ export default function MasterGridView() {
   const { profile, designation } = useAuth();
   const meta = useMeta();
   const { maskPII } = useGov();
+  const canExcelAdmin = canRoleAction(designation, 'excel_admin');
+  const canExportCsv = canRoleAction(designation, 'export_csv');
+  const canReassign = canRoleAction(designation, 'reassign_officer');
+  const canExtendSla = canRoleAction(designation, 'extend_sla');
+  const canCluster = canRoleAction(designation, 'cluster_duplicates');
+  const canSanction = canRoleAction(designation, 'sanction');
+  const canUpdateProgress = canRoleAction(designation, 'update_progress');
+  const effectiveMaskPII = canRoleAction(designation, 'unmask_pii') ? maskPII : true;
 
   const [rows, setRows] = useState<Grievance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -250,8 +259,8 @@ export default function MasterGridView() {
         ward: meta.wards.find((w) => String(w.id) === String(g.ward_id))?.code || '',
         department: meta.departments.find((d) => String(d.id) === String(g.department_id))?.name_en || '',
         officer: g.assigned_to || 'Unassigned',
-        citizen: pii(g.citizen_name, maskPII),
-        phone: pii(g.citizen_phone, maskPII, 'phone'),
+        citizen: pii(g.citizen_name, effectiveMaskPII),
+        phone: pii(g.citizen_phone, effectiveMaskPII, 'phone'),
         lodged: fmtDate(g.created_at),
         due: fmtDate(g.due_at),
         sla: slaInfo(g).breached && !slaInfo(g).done ? 'BREACHED' : 'WITHIN',
@@ -280,7 +289,7 @@ export default function MasterGridView() {
       action: 'CSV_EXPORT',
       actor_name: profile?.full_name || 'Administrator',
       actor_role: designation,
-      details: `Exported ${source.length} rows${maskPII ? ' with PII masking enabled' : ''}.`,
+      details: `Exported ${source.length} rows${effectiveMaskPII ? ' with PII masking enabled' : ''}.`,
     });
     flash(`${source.length} rows exported to CSV`);
   };
@@ -376,10 +385,12 @@ export default function MasterGridView() {
           icon={<Table2 className="w-5 h-5" />}
           right={
             <>
-              <GButton variant="outline" onClick={doExport}>
-                <Download className="w-3.5 h-3.5" /> Export CSV
-              </GButton>
-              {designation === 'admin' && (
+              {canExportCsv && (
+                <GButton variant="outline" onClick={doExport}>
+                  <Download className="w-3.5 h-3.5" /> Export CSV
+                </GButton>
+              )}
+              {canExcelAdmin && (
                 <>
                   <a href="/api/admin/excel/template" download="JanSahayak_AI_Master_Template.xlsx">
                     <GButton variant="outline" type="button">
@@ -394,16 +405,18 @@ export default function MasterGridView() {
                   </GButton>
                 </>
               )}
-              <GButton
-                variant="accent"
-                onClick={() => {
-                  setCluster(true);
-                  setParentId(String(sel[0] || ''));
-                }}
-                disabled={sel.length < 2}
-              >
-                <GitMerge className="w-3.5 h-3.5" /> Cluster duplicates
-              </GButton>
+              {canCluster && (
+                <GButton
+                  variant="accent"
+                  onClick={() => {
+                    setCluster(true);
+                    setParentId(String(sel[0] || ''));
+                  }}
+                  disabled={sel.length < 2}
+                >
+                  <GitMerge className="w-3.5 h-3.5" /> Cluster duplicates
+                </GButton>
+              )}
             </>
           }
         />
@@ -495,27 +508,35 @@ export default function MasterGridView() {
           <div className="sticky top-16 z-20 mb-3 rounded-xl bg-[#0F172A] text-white px-4 py-2.5 flex flex-wrap items-center gap-2.5 shadow-lg">
             <span className="text-[12.5px] font-bold">{sel.length} selected</span>
             <span className="h-4 w-px bg-white/20" />
-            <GButton size="xs" variant="accent" onClick={() => setReassign(true)}>
-              <UserCog className="w-3.5 h-3.5" /> Reassign ward officer
-            </GButton>
-            <GButton size="xs" variant="outline" className="bg-white/10 border-white/20 text-white hover:bg-white/20" onClick={() => setExtend(true)}>
-              <CalendarClock className="w-3.5 h-3.5" /> Extend SLA
-            </GButton>
-            <GButton size="xs" variant="outline" className="bg-white/10 border-white/20 text-white hover:bg-white/20" onClick={doExport}>
-              <Download className="w-3.5 h-3.5" /> Export selection
-            </GButton>
-            <GButton
-              size="xs"
-              variant="outline"
-              className="bg-white/10 border-white/20 text-white hover:bg-white/20"
-              onClick={() => {
-                setCluster(true);
-                setParentId(String(sel[0]));
-              }}
-              disabled={sel.length < 2}
-            >
-              <GitMerge className="w-3.5 h-3.5" /> Merge duplicates
-            </GButton>
+            {canReassign && (
+              <GButton size="xs" variant="accent" onClick={() => setReassign(true)}>
+                <UserCog className="w-3.5 h-3.5" /> Reassign ward officer
+              </GButton>
+            )}
+            {canExtendSla && (
+              <GButton size="xs" variant="outline" className="bg-white/10 border-white/20 text-white hover:bg-white/20" onClick={() => setExtend(true)}>
+                <CalendarClock className="w-3.5 h-3.5" /> Extend SLA
+              </GButton>
+            )}
+            {canExportCsv && (
+              <GButton size="xs" variant="outline" className="bg-white/10 border-white/20 text-white hover:bg-white/20" onClick={doExport}>
+                <Download className="w-3.5 h-3.5" /> Export selection
+              </GButton>
+            )}
+            {canCluster && (
+              <GButton
+                size="xs"
+                variant="outline"
+                className="bg-white/10 border-white/20 text-white hover:bg-white/20"
+                onClick={() => {
+                  setCluster(true);
+                  setParentId(String(sel[0]));
+                }}
+                disabled={sel.length < 2}
+              >
+                <GitMerge className="w-3.5 h-3.5" /> Merge duplicates
+              </GButton>
+            )}
             <button onClick={() => setSel([])} className="ml-auto text-[11.5px] font-semibold text-slate-300 hover:text-white">
               Clear selection
             </button>
@@ -617,7 +638,7 @@ export default function MasterGridView() {
                             {g.title}
                           </button>
                           <p className="text-[11px] text-slate-500 truncate max-w-[310px]">
-                            {pii(g.citizen_name, maskPII)} · {pii(g.citizen_phone, maskPII, 'phone')}
+                            {pii(g.citizen_name, effectiveMaskPII)} · {pii(g.citizen_phone, effectiveMaskPII, 'phone')}
                           </p>
                           {(g.policy_gate_reason || g.ai_sentiment) && (
                             <p className="text-[10px] text-slate-500 truncate max-w-[310px] mt-0.5">
@@ -628,7 +649,7 @@ export default function MasterGridView() {
                           )}
                         </td>
                         <td className="px-3 py-2.5 align-top">
-                          {st.id === 'APPROVAL_PENDING' ? (
+                          {st.id === 'APPROVAL_PENDING' && canSanction ? (
                             <button onClick={() => setSanction(g)} title="Open sanction sheet" className="block text-left">
                               <StateBadge tone={st.tone}>{st.label}</StateBadge>
                             </button>
@@ -636,7 +657,7 @@ export default function MasterGridView() {
                             <StateBadge tone={st.tone}>{st.label}</StateBadge>
                           )}
                           <p className="text-[10.5px] text-slate-400 mt-1 capitalize">{g.priority} urgency</p>
-                          {st.id === 'APPROVAL_PENDING' && Number(g.estimated_cost || 0) > 25000 && (
+                          {st.id === 'APPROVAL_PENDING' && canSanction && Number(g.estimated_cost || 0) > 25000 && (
                             <button onClick={() => setSanction(g)} className="mt-1 text-[10.5px] font-bold text-orange-600 hover:underline">
                               Review ₹{Number(g.estimated_cost).toLocaleString('en-IN')} sanction →
                             </button>
@@ -693,27 +714,31 @@ export default function MasterGridView() {
                                 <Link href={`/admin/case/${g.id}`} className="block px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">
                                   Open full case file
                                 </Link>
-                                <button
-                                  onClick={() => {
-                                    setSel([g.id]);
-                                    setReassign(true);
-                                    setMenu(null);
-                                  }}
-                                  className="w-full text-left px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  Reassign officer
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setSel([g.id]);
-                                    setExtend(true);
-                                    setMenu(null);
-                                  }}
-                                  className="w-full text-left px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  Extend SLA deadline
-                                </button>
-                                {st.id === 'APPROVAL_PENDING' && (
+                                {canReassign && (
+                                  <button
+                                    onClick={() => {
+                                      setSel([g.id]);
+                                      setReassign(true);
+                                      setMenu(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Reassign officer
+                                  </button>
+                                )}
+                                {canExtendSla && (
+                                  <button
+                                    onClick={() => {
+                                      setSel([g.id]);
+                                      setExtend(true);
+                                      setMenu(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Extend SLA deadline
+                                  </button>
+                                )}
+                                {st.id === 'APPROVAL_PENDING' && canSanction && (
                                   <button
                                     onClick={() => {
                                       setSanction(g);
@@ -874,16 +899,18 @@ export default function MasterGridView() {
                     Open full case file
                   </GButton>
                 </Link>
-                <GButton
-                  variant="outline"
-                  onClick={() => {
-                    setSel([detail.id]);
-                    setReassign(true);
-                    setDetail(null);
-                  }}
-                >
-                  Reassign
-                </GButton>
+                {canReassign && (
+                  <GButton
+                    variant="outline"
+                    onClick={() => {
+                      setSel([detail.id]);
+                      setReassign(true);
+                      setDetail(null);
+                    }}
+                  >
+                    Reassign
+                  </GButton>
+                )}
               </>
             )
           }
@@ -894,8 +921,8 @@ export default function MasterGridView() {
               <p className="text-[13px] text-slate-600 leading-relaxed">{detail.description}</p>
               <div className="grid grid-cols-2 gap-2.5">
                 {[
-                  ['Citizen', pii(detail.citizen_name, maskPII)],
-                  ['Contact', pii(detail.citizen_phone, maskPII, 'phone')],
+                  ['Citizen', pii(detail.citizen_name, effectiveMaskPII)],
+                  ['Contact', pii(detail.citizen_phone, effectiveMaskPII, 'phone')],
                   ['Ward', meta.wards.find((w) => String(w.id) === String(detail.ward_id))?.name_en || '—'],
                   ['Department', meta.departments.find((d) => String(d.id) === String(detail.department_id))?.name_en || '—'],
                   ['Officer', detail.assigned_to || 'Unassigned'],
@@ -912,7 +939,7 @@ export default function MasterGridView() {
               {detail.photo_url && (
                 <img src={detail.photo_url} alt="evidence" className="w-full rounded-lg border border-slate-200 object-cover max-h-52" />
               )}
-              {redressalState(detail).id === 'APPROVAL_PENDING' && (
+              {redressalState(detail).id === 'APPROVAL_PENDING' && canSanction && (
                 <GButton
                   variant="accent"
                   className="w-full"
@@ -940,14 +967,14 @@ export default function MasterGridView() {
           complaintId={progressTarget?.id || null}
           open={Boolean(progressTarget)}
           onClose={() => setProgressTarget(null)}
-          canUpdate={designation !== 'auditor'}
+          canUpdate={canUpdateProgress}
           onUpdated={() => {
             flash('Work progress updated');
             load(true);
           }}
           returnFocusTo={progressTarget?.trigger || null}
         />
-        {designation === 'admin' && (
+        {canExcelAdmin && (
           <ExcelImportModal
             open={excelOpen}
             onClose={() => setExcelOpen(false)}

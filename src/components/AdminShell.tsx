@@ -31,7 +31,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { useGov } from '@/context/GovContext';
 import { useI18n } from '@/lib/i18n';
-import { allowedModules, canonicalRole, isReadOnly, MODULES } from '@/lib/roles';
+import { allowedModules, canonicalRole, canRoleAction, isReadOnly, MODULES } from '@/lib/roles';
 import { Mark } from './Brand';
 import LanguageSwitcher from './LanguageSwitcher';
 import AdminAccountForm from './AdminAccountForm';
@@ -66,19 +66,22 @@ export default function AdminShell({ children }: { children: ReactNode }) {
   const [newAccount, setNewAccount] = useState(false);
 
   const isAuthorizedOfficial = Boolean(user && user.role !== 'CITIZEN');
-  const effectiveDesignation = designation === 'citizen' ? 'clerk' : designation;
-  const role = canonicalRole(effectiveDesignation);
-  const readOnly = isReadOnly(effectiveDesignation);
-  const canProvision = !readOnly && allowedModules(effectiveDesignation).includes('staff');
+  const effectiveDesignation = isAuthorizedOfficial ? designation : '';
+  const role = canonicalRole(effectiveDesignation || 'clerk');
+  const readOnly = isAuthorizedOfficial && isReadOnly(effectiveDesignation);
+  const canProvision = isAuthorizedOfficial && !readOnly && canRoleAction(effectiveDesignation, 'manage_accounts');
+  const canTogglePii = isAuthorizedOfficial && canRoleAction(effectiveDesignation, 'unmask_pii');
+  const effectiveMaskPII = canTogglePii ? maskPII : true;
 
   const { governance, operations } = useMemo(() => {
+    if (!isAuthorizedOfficial) return { governance: [], operations: [] };
     const allowed = allowedModules(effectiveDesignation);
     const mods = MODULES.filter((m) => allowed.includes(m.id));
     return {
       governance: mods.filter((m) => m.group === 'governance'),
       operations: mods.filter((m) => m.group === 'operations'),
     };
-  }, [effectiveDesignation]);
+  }, [effectiveDesignation, isAuthorizedOfficial]);
 
   const current = MODULES.find((m) => m.path === pathname);
 
@@ -156,12 +159,21 @@ export default function AdminShell({ children }: { children: ReactNode }) {
             <UserPlus className="w-4 h-4" /> Create account
           </button>
         )}
-        <div className="flex items-center justify-between gap-2 px-1">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-            <EyeOff className="w-3.5 h-3.5" /> PII mask
-          </span>
-          <Toggle checked={maskPII} onChange={setMaskPII} />
-        </div>
+        {canTogglePii ? (
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+              <EyeOff className="w-3.5 h-3.5" /> PII mask
+            </span>
+            <Toggle checked={maskPII} onChange={setMaskPII} />
+          </div>
+        ) : isAuthorizedOfficial ? (
+          <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold text-amber-300/90">
+            <span className="inline-flex items-center gap-1.5">
+              <EyeOff className="w-3.5 h-3.5" /> PII protected
+            </span>
+            <span className="text-[10px] uppercase tracking-wider">Locked</span>
+          </div>
+        ) : null}
         <LanguageSwitcher dark />
         <Link
           href="/"
@@ -226,7 +238,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
                   <span className="hidden sm:inline">Create account</span>
                 </button>
               )}
-              {maskPII && (
+              {effectiveMaskPII && isAuthorizedOfficial && (
                 <span className="hidden sm:inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 rounded-md">
                   <EyeOff className="w-3.5 h-3.5" /> PII masked
                 </span>

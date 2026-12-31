@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { DEMO_ACCOUNTS } from '@/lib/auth';
-import { getDefaultDashboardPath, UserRole } from '@/lib/permissions';
+import { getDefaultDashboardPath, resolveEffectiveStaffRole, UserRole } from '@/lib/permissions';
 import {
   hashPassword,
   isDemoMode,
@@ -30,6 +30,7 @@ export async function POST(req: NextRequest) {
     const rawEmail = String(body?.email || '').trim().toLowerCase();
     const rawPassword = typeof body?.password === 'string' ? body.password : '';
     const portal: OtpPortal = body?.portal === 'admin' ? 'admin' : 'citizen';
+    const staffPosition = body?.staffPosition;
     const isSignup = Boolean(body?.signup);
     const fullName = String(body?.full_name || '').trim();
     const rawPhone = String(body?.phone || '').trim();
@@ -232,6 +233,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const resolvedRole =
+      portal === 'admin'
+        ? resolveEffectiveStaffRole(user.role as UserRole, staffPosition)
+        : ({ ok: true as const, role: user.role as UserRole, scopedFromAdmin: false });
+    if (!resolvedRole.ok) {
+      return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
+    }
+
     // Synthetic @jansahayak.gov.in demo accounts cannot receive real email OTPs:
     // after valid password verification, issue session directly so demos & evaluators aren't locked out.
     if (isSyntheticNonRoutableEmail(user.email)) {
@@ -239,19 +248,21 @@ export async function POST(req: NextRequest) {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role as UserRole,
+        role: resolvedRole.role,
         phone: user.phone || null,
         department_id: user.department_id || null,
         officer_id: user.officer?.id || null,
       };
-      const redirectUrl = getDefaultDashboardPath(user.role);
+      const redirectUrl = getDefaultDashboardPath(resolvedRole.role);
       const response = NextResponse.json({
         success: true,
         otpRequired: false,
         demoBypass: true,
         user: sessionData,
         redirectUrl,
-        authMode: 'DEMO_NON_ROUTABLE_PASSWORD_SESSION',
+        authMode: resolvedRole.scopedFromAdmin
+          ? 'ADMIN_SCOPED_POSITION_SESSION'
+          : 'DEMO_NON_ROUTABLE_PASSWORD_SESSION',
         demoMode: demoEnabled,
       });
       setAuthCookies(response, sessionData);
