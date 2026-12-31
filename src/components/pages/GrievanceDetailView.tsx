@@ -15,7 +15,8 @@ import {
   ThumbsUp,
   UserRound,
 } from 'lucide-react';
-import { apiGet, apiSend, type Feedback, type GEvent, type Grievance } from '@/lib/ui-api';
+import { apiGet, apiSend, type Feedback, type GEvent, type Grievance, type WorkUpdateRecord } from '@/lib/ui-api';
+import WorkUpdatesCard from '@/components/WorkUpdatesCard';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
@@ -34,6 +35,7 @@ export default function GrievanceDetailView({ id }: { id: string }) {
   const [g, setG] = useState<Grievance | null>(null);
   const [events, setEvents] = useState<GEvent[]>([]);
   const [fb, setFb] = useState<Feedback[]>([]);
+  const [workUpdates, setWorkUpdates] = useState<WorkUpdateRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [rating, setRating] = useState(5);
@@ -46,14 +48,18 @@ export default function GrievanceDetailView({ id }: { id: string }) {
     setLoading(true);
     setErr('');
     try {
-      const [rows, ev, f] = await Promise.all([
+      const [rows, ev, f, upd] = await Promise.all([
         apiGet<Grievance[]>('grievances', { id }),
         apiGet<GEvent[]>('events', { grievance_id: id }),
         apiGet<Feedback[]>('feedback', { grievance_id: id }),
+        fetch(`/api/complaints/${encodeURIComponent(id)}/work-update`, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
       setG(rows[0] || null);
       setEvents(ev);
       setFb(f);
+      if (Array.isArray(upd?.updates)) setWorkUpdates(upd.updates);
     } catch (e) {
       setErr(e instanceof Error ? e.message : t('error'));
     } finally {
@@ -221,6 +227,15 @@ export default function GrievanceDetailView({ id }: { id: string }) {
             </div>
           )}
         </Card>
+
+        {workUpdates.length > 0 && (
+          <WorkUpdatesCard
+            updates={workUpdates}
+            title="Officer Work & Clearance Updates"
+            subtitle="Date updates, department changes, and officer clearance reports posted for this complaint."
+            compact
+          />
+        )}
 
         <ComplaintRoadmapChart
           grievanceId={g.id}

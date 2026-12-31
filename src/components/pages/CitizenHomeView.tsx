@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { motion } from '@/lib/motion';
 import {
@@ -16,7 +16,9 @@ import {
   Smile,
   Timer,
 } from 'lucide-react';
-import { apiGet, type Grievance } from '@/lib/ui-api';
+import { apiGet, type Grievance, type WorkUpdateRecord } from '@/lib/ui-api';
+import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
+import WorkUpdatesCard from '@/components/WorkUpdatesCard';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
@@ -39,29 +41,46 @@ export default function CitizenHomeView() {
   const { user, profile } = useAuth();
   const meta = useMeta();
   const [mine, setMine] = useState<Grievance[]>([]);
+  const [workUpdates, setWorkUpdates] = useState<WorkUpdateRecord[]>([]);
   const [stats, setStats] = useState<Analytics | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let active = true;
-    const reqs: Promise<any>[] = [
-      user?.id
-        ? apiGet<Grievance[]>('grievances', { citizen_user_id: user.id, limit: 60 })
-        : apiGet<Grievance[]>('grievances', { limit: 10 }),
-      apiGet<Analytics>('analytics'),
-    ];
-    Promise.all(reqs)
-      .then(([g, a]) => {
-        if (!active) return;
-        setMine(g);
-        setStats(a);
-      })
-      .catch(() => undefined)
-      .finally(() => active && setLoading(false));
-    return () => {
-      active = false;
-    };
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const reqs: Promise<any>[] = [
+        user?.id
+          ? apiGet<Grievance[]>('grievances', { citizen_user_id: user.id, limit: 60 })
+          : apiGet<Grievance[]>('grievances', { limit: 10 }),
+        apiGet<Analytics>('analytics'),
+        user?.id
+          ? fetch('/api/complaints/my-updates', { cache: 'no-store' })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          : Promise.resolve(null),
+      ];
+      const [g, a, upd] = await Promise.all(reqs);
+      if (Array.isArray(g)) setMine(g);
+      if (a) setStats(a);
+      if (user?.id) {
+        if (Array.isArray(upd?.updates)) setWorkUpdates(upd.updates);
+      } else {
+        setWorkUpdates([]);
+      }
+    } catch {
+      // ignore transient network errors on background refresh
+    } finally {
+      if (!silent) setLoading(false);
+    }
   }, [user]);
+
+  useEffect(() => {
+    loadData(false);
+  }, [loadData]);
+
+  useSmartAutoRefresh(() => loadData(true), {
+    enabled: Boolean(user?.id),
+  });
 
   const open = mine.filter((g) => !['resolved', 'closed', 'rejected'].includes(g.status)).length;
   const done = mine.filter((g) => ['resolved', 'closed'].includes(g.status)).length;
@@ -130,6 +149,10 @@ export default function CitizenHomeView() {
             </div>
           )}
         </Card>
+
+        {user?.id && workUpdates.length > 0 && (
+          <WorkUpdatesCard updates={workUpdates} showComplaintLink />
+        )}
 
         <Card className="p-5 sm:p-6 border border-[#C6E0D9] bg-gradient-to-br from-brand-50/70 via-white to-accent-50/40">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-4">

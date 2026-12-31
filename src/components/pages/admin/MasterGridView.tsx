@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   CalendarClock,
   ChevronDown,
+  ClipboardCheck,
   Download,
   FileSpreadsheet,
   Filter,
@@ -45,6 +46,7 @@ import {
 } from '@/components/gov-ui';
 import SanctionDrawer from '@/components/SanctionDrawer';
 import WorkProgressDrawer from '@/components/WorkProgressDrawer';
+import WorkUpdateModal from '@/components/WorkUpdateModal';
 import AdminShell from '@/components/AdminShell';
 import ExcelImportModal from './ExcelImportModal';
 import { AccessGate } from './shared';
@@ -86,6 +88,7 @@ export default function MasterGridView() {
   const [detail, setDetail] = useState<Grievance | null>(null);
   const [sanction, setSanction] = useState<Grievance | null>(null);
   const [progressTarget, setProgressTarget] = useState<{ id: string; trigger: HTMLElement | null } | null>(null);
+  const [workUpdateTarget, setWorkUpdateTarget] = useState<Grievance | null>(null);
 
   const [officer, setOfficer] = useState('');
   const [addHours, setAddHours] = useState('24');
@@ -120,7 +123,7 @@ export default function MasterGridView() {
   }, [load]);
 
   useSmartAutoRefresh(() => load(true), {
-    paused: busy || exportBusy || reassign || extend || cluster || excelOpen || Boolean(sanction) || Boolean(progressTarget),
+    paused: busy || exportBusy || reassign || extend || cluster || excelOpen || Boolean(sanction) || Boolean(progressTarget) || Boolean(workUpdateTarget),
   });
 
   const filtered = useMemo(() => {
@@ -673,13 +676,24 @@ export default function MasterGridView() {
                           {g.assigned_to || <span className="text-slate-400 italic">Unassigned</span>}
                         </td>
                         <td className="px-3 py-2.5 align-top">
-                          <button
-                            type="button"
-                            onClick={(e) => setProgressTarget({ id: g.id, trigger: e.currentTarget })}
-                            className="inline-flex items-center justify-center px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition focus:outline-none focus:ring-2 focus:ring-emerald-400 whitespace-nowrap cursor-pointer"
-                          >
-                            Work Progress
-                          </button>
+                          <div className="flex flex-col gap-1.5 items-start">
+                            <button
+                              type="button"
+                              onClick={(e) => setProgressTarget({ id: g.id, trigger: e.currentTarget })}
+                              className="inline-flex items-center justify-center px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-[11px] font-bold transition focus:outline-none focus:ring-2 focus:ring-slate-400 whitespace-nowrap cursor-pointer"
+                            >
+                              Work Progress
+                            </button>
+                            {canUpdateProgress && (
+                              <button
+                                type="button"
+                                onClick={() => setWorkUpdateTarget(g)}
+                                className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-green-600 hover:bg-green-700 text-white text-[11px] font-bold shadow-xs transition focus:outline-none focus:ring-2 focus:ring-green-400 whitespace-nowrap cursor-pointer"
+                              >
+                                <ClipboardCheck className="w-3 h-3" /> Update Work
+                              </button>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 align-top">
                           <div className="flex items-center justify-between text-[10.5px] font-bold mb-1">
@@ -714,6 +728,17 @@ export default function MasterGridView() {
                                 <Link href={`/admin/case/${g.id}`} className="block px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">
                                   Open full case file
                                 </Link>
+                                {canUpdateProgress && (
+                                  <button
+                                    onClick={() => {
+                                      setWorkUpdateTarget(g);
+                                      setMenu(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-[12px] font-bold text-green-700 hover:bg-green-50"
+                                  >
+                                    Update Work (Ext 01)
+                                  </button>
+                                )}
                                 {canReassign && (
                                   <button
                                     onClick={() => {
@@ -973,6 +998,15 @@ export default function MasterGridView() {
             load(true);
           }}
           returnFocusTo={progressTarget?.trigger || null}
+        />
+        <WorkUpdateModal
+          grievance={workUpdateTarget}
+          open={Boolean(workUpdateTarget)}
+          onClose={() => setWorkUpdateTarget(null)}
+          onUpdated={(u) => {
+            flash(`Work update saved for ${u.complaint_token} — visible on citizen home page`);
+            load(true);
+          }}
         />
         {canExcelAdmin && (
           <ExcelImportModal
