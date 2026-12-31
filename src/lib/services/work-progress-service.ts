@@ -728,6 +728,19 @@ export class WorkProgressService {
 
         const now = new Date();
         const isTerminalSuccess = newStatus === 'COMPLETED';
+        const actorById = await tx.user.findUnique({
+          where: { id: actor.id },
+          select: { id: true },
+        });
+        const actorByEmail =
+          !actorById && actor.email
+            ? await tx.user.findFirst({
+                where: { email: actor.email.toLowerCase() },
+                select: { id: true },
+              })
+            : null;
+        const safeActorId = actorById?.id || actorByEmail?.id || null;
+
         const updatedStage = await tx.complaintStageState.update({
           where: { id: target.id },
           data: {
@@ -748,7 +761,7 @@ export class WorkProgressService {
                 ? params.approvalReference.trim()
                 : target.approval_reference,
             approver_id:
-              stageNumber === 4 || stageNumber === 5 ? actor.id : target.approver_id,
+              stageNumber === 4 || stageNumber === 5 ? safeActorId : target.approver_id,
             approver_name:
               stageNumber === 4 || stageNumber === 5 ? actor.name : target.approver_name,
             approval_decision:
@@ -757,7 +770,7 @@ export class WorkProgressService {
               newStatus === 'NOT_REQUIRED' ? (params.reason || '').trim() : target.not_required_reason,
             is_historical_untracked: false,
             version: { increment: 1 },
-            updated_by_id: actor.id,
+            updated_by_id: safeActorId,
           },
         });
 
@@ -768,7 +781,7 @@ export class WorkProgressService {
             stage_number: stageNumber,
             from_status: target.status,
             to_status: newStatus,
-            actor_id: actor.id,
+            actor_id: safeActorId,
             actor_name: actor.name,
             actor_role: actor.role,
             remark: (params.remark || '').trim() || null,
@@ -792,7 +805,7 @@ export class WorkProgressService {
               complaint_id: complaint.id,
               from_status: complaint.status,
               to_status: nextComplaintStatus,
-              changed_by_id: actor.id,
+              changed_by_id: safeActorId,
               remarks:
                 (params.remark || params.reason || '').trim() ||
                 `Work Progress Stage ${stageNumber} -> ${newStatus}`,
@@ -802,7 +815,7 @@ export class WorkProgressService {
 
         await tx.auditLog.create({
           data: {
-            user_id: actor.id,
+            user_id: safeActorId,
             actor_type: 'HUMAN',
             complaint_id: complaint.id,
             action: 'UPDATE_WORK_PROGRESS_STAGE',

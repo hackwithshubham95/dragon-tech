@@ -278,6 +278,13 @@ export async function POST(
     };
 
     const result = await prisma.$transaction(async (tx) => {
+      const actorById = await tx.user.findUnique({ where: { id: user.id }, select: { id: true } });
+      const actorByEmail =
+        !actorById && user.email
+          ? await tx.user.findFirst({ where: { email: user.email.toLowerCase() }, select: { id: true } })
+          : null;
+      const safeActorId = actorById?.id || actorByEmail?.id || null;
+
       // Preserve complaint_id and original created_at (Extension 01 invariant)
       const updateData: Record<string, any> = {};
       if (newDueDate) {
@@ -322,7 +329,7 @@ export async function POST(
         data: {
           complaint_id: complaint.id,
           event_type: 'WORK_UPDATE_EXT01',
-          actor_id: user.id,
+          actor_id: safeActorId,
           actor_role: user.role,
           payload_json: JSON.stringify(payload),
           description: summaryText,
@@ -346,14 +353,14 @@ export async function POST(
           complaint_id: complaint.id,
           from_status: complaint.status,
           to_status: complaint.status,
-          changed_by_id: user.id,
+          changed_by_id: safeActorId,
           remarks: `[Work Update · Ext 01] ${summaryText}`.slice(0, 500),
         },
       });
 
       await tx.auditLog.create({
         data: {
-          user_id: user.id,
+          user_id: safeActorId,
           action: 'EXT01_WORK_UPDATE',
           entity_type: 'Complaint',
           entity_id: complaint.id,
