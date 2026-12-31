@@ -213,9 +213,131 @@ export class WorkProgressService {
       };
     }
 
-    await prisma.$transaction(async (tx) => {
+    let effectiveComplaintStatus = complaint.status;
+
+    const autoAssignedOfficer = await prisma.$transaction(async (tx): Promise<{ id: string; userId: string; name: string } | null> => {
+      let assignedResult: { id: string; userId: string; name: string } | null = null;
       const cycle = await this.ensureActiveCycle(tx, complaint.id);
-      if (complaint.assigned_officer_id) {
+      let resolvedOfficerId = complaint.assigned_officer_id;
+      let resolvedOfficerName = complaint.assigned_officer?.user?.name || null;
+
+      // Auto-assign Stage 2 automatically without asking when no officer is assigned yet.
+      // Sensitive / identity-protected cases keep HUMAN_REVIEW_REQUIRED closure guard & prefer Supervisor/Senior.
+      if (
+        !resolvedOfficerId &&
+        complaint.status !== 'CLOSED' &&
+        complaint.status !== 'CANCELLED_WITH_REASON'
+      ) {
+        const deptOfficers = await tx.officer.findMany({
+          where: { department_id: complaint.department_id, is_available: true },
+          include: {
+            user: { select: { id: true, name: true, role: true } },
+            _count: {
+              select: {
+                complaints: { where: { status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON'] } } },
+              },
+            },
+          },
+          orderBy: { created_at: 'asc' },
+        });
+        const poolBase =
+          deptOfficers.length > 0
+            ? deptOfficers
+            : await tx.officer.findMany({
+                where: { is_available: true },
+                include: {
+                  user: { select: { id: true, name: true, role: true } },
+                  _count: {
+                    select: {
+                      complaints: { where: { status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON'] } } },
+                    },
+                  },
+                },
+                orderBy: { created_at: 'asc' },
+              });
+
+        if (poolBase.length > 0) {
+          const isSens = Boolean(complaint.sensitive_flag || complaint.identity_protection_flag);
+          const preferred = isSens
+            ? poolBase.filter((o) =>
+                ['DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER'].includes(o.user.role)
+              )
+            : poolBase.filter((o) =>
+                ['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(o.user.role)
+              );
+          const pool = preferred.length > 0 ? preferred : poolBase;
+          pool.sort((a, b) => a._count.complaints - b._count.complaints);
+          const chosen = pool[0];
+
+          const nextStatus =
+            ['REGISTERED', 'TRIAGED'].includes(complaint.status) && !isSens
+              ? 'ASSIGNED'
+              : complaint.status;
+
+          const claimed = await tx.complaint.updateMany({
+            where: { id: complaint.id, assigned_officer_id: null },
+            data: {
+              assigned_officer_id: chosen.id,
+              needs_officer: false,
+              status: nextStatus,
+              updated_at: new Date(),
+            },
+          });
+
+          if (claimed.count > 0) {
+            resolvedOfficerId = chosen.id;
+            resolvedOfficerName = chosen.user.name;
+            effectiveComplaintStatus = nextStatus;
+            assignedResult = {
+              id: chosen.id,
+              userId: chosen.user.id,
+              name: chosen.user.name,
+            };
+
+            const assigner = await tx.user.findFirst({
+              where: { role: { in: ['ADMIN', 'DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER'] } },
+              select: { id: true },
+            });
+            await tx.complaintAssignment.create({
+              data: {
+                complaint_id: complaint.id,
+                assigned_to_user_id: chosen.user.id,
+                assigned_by_user_id: assigner?.id || chosen.user.id,
+                role: chosen.designation,
+                notes: isSens
+                  ? `Automatic Stage 2 assignment (${chosen.user.name}); Human Review closure guard preserved.`
+                  : `Automatic Stage 2 assignment (${chosen.user.name}) via Administration Portal.`,
+              },
+            });
+            await tx.complaintEvent.create({
+              data: {
+                complaint_id: complaint.id,
+                event_type: 'ASSIGNED',
+                actor_role: 'SYSTEM',
+                description: `Auto-assigned to ${chosen.user.name} at Stage 2 (${complaint.department?.code || 'DEPT'}).`,
+              },
+            });
+            await tx.auditLog.create({
+              data: {
+                user_id: assigner?.id || null,
+                actor_type: 'SYSTEM',
+                action: 'AUTO_ASSIGN_STAGE2',
+                entity_type: 'Complaint',
+                entity_id: complaint.id,
+                complaint_id: complaint.id,
+                old_values: JSON.stringify({ assigned_officer_id: null, status: complaint.status }),
+                new_values: JSON.stringify({
+                  assigned_officer_id: chosen.id,
+                  assigned_officer_name: chosen.user.name,
+                  status: nextStatus,
+                }),
+              },
+            });
+          }
+        }
+      }
+
+      if (resolvedOfficerId) {
         const stage2 = await tx.complaintStageState.findUnique({
           where: {
             complaint_id_cycle_number_stage_number: {
@@ -233,13 +355,16 @@ export class WorkProgressService {
             toStatus: 'COMPLETED',
             actorName: 'JanSahayak AI',
             actorRole: 'SYSTEM',
-            responsibleOfficerId: complaint.assigned_officer_id,
-            responsibleName: complaint.assigned_officer?.user?.name || null,
-            remark: 'Synced from existing officer assignment',
-            reason: 'Assignment Reconciliation',
+            responsibleOfficerId: resolvedOfficerId,
+            responsibleName: resolvedOfficerName,
+            remark: assignedResult
+              ? `Auto-assigned to ${resolvedOfficerName} via Administration Portal`
+              : 'Synced from existing officer assignment',
+            reason: assignedResult ? 'Automatic Stage 2 Assignment' : 'Assignment Reconciliation',
           });
         }
       }
+      return assignedResult;
     });
 
     const [cycles, allStages, allHistory] = await Promise.all([
@@ -325,7 +450,8 @@ export class WorkProgressService {
     const stage2Completed = stage2Row?.status === 'COMPLETED';
     const effectiveAssignedOfficerName = isCitizen
       ? null
-      : complaint.assigned_officer?.user?.name ||
+      : autoAssignedOfficer?.name ||
+        complaint.assigned_officer?.user?.name ||
         (stage2Completed
           ? stage2Row?.responsible_name ||
             complaint.department?.officer_name ||
@@ -343,7 +469,7 @@ export class WorkProgressService {
       blocking_reason: string;
     } | null = null;
 
-    if (!isCitizen && !complaint.assigned_officer_id && !stage2Completed && !isCancelled) {
+    if (!isCitizen && !complaint.assigned_officer_id && !autoAssignedOfficer && !stage2Completed && !isCancelled) {
       let blockingReason =
         'No officer has been assigned yet. Assign an officer from the Case File or Master Grid (⋯ → Reassign officer).';
       if (complaint.status === 'HUMAN_REVIEW_REQUIRED') {
@@ -382,7 +508,7 @@ export class WorkProgressService {
           token: complaint.complaint_id,
           title: complaint.description?.slice(0, 100) || complaint.category,
           category: complaint.category,
-          status: complaint.status,
+          status: effectiveComplaintStatus,
           priority: complaint.priority,
           urgency: complaint.urgency,
           site_inspection_required: siteInspectionRequired,
@@ -398,7 +524,7 @@ export class WorkProgressService {
           assigned_officer_name: effectiveAssignedOfficerName,
           assigned_officer_user_id: isCitizen
             ? null
-            : complaint.assigned_officer?.user?.id || null,
+            : autoAssignedOfficer?.userId || complaint.assigned_officer?.user?.id || null,
           assignment_diagnostic: assignmentDiagnostic,
           reopen_count: complaint.reopen_count,
           sla_deadline: complaint.sla_deadline.toISOString(),

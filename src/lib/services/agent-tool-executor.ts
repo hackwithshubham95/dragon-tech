@@ -384,9 +384,6 @@ export class AgentToolExecutor {
         throw new Error(`Complaint #${complaintId} not found.`);
       }
 
-      if (complaint.status === 'HUMAN_REVIEW_REQUIRED' && actorRole === 'AGENTIC_CONTROLLER') {
-        throw new Error('HUMAN REVIEW GUARD: Cannot auto-assign complaint awaiting mandatory human review.');
-      }
       if (['CLOSED', 'CANCELLED_WITH_REASON'].includes(complaint.status)) {
         throw new Error(`Cannot assign officer to terminal complaint in status '${complaint.status}'.`);
       }
@@ -437,9 +434,12 @@ export class AgentToolExecutor {
         const deptEmailConfigured = Boolean(primaryEmail);
 
         // Eligible officer for AI Automatic Assignment:
-        // Active staff officer in the department (FIELD_OFFICER / DEPARTMENT_SUPERVISOR preferred,
-        // SENIOR_OFFICER allowed only if the department has an admin-configured email).
-        // Email verification is NOT required for admin-configured officer/department emails.
+        // Always assigns an active department officer automatically so Stage 2 proceeds without manual blocking.
+        // Sensitive / identity-protected cases prefer Supervisor / Senior Officer first (keeping status HUMAN_REVIEW_REQUIRED).
+        const isSensitiveCase = Boolean(complaint.sensitive_flag || complaint.identity_protection_flag);
+        const seniorOrSupervisor = departmentOfficers.filter(
+          (o) => o.user && ['DEPARTMENT_SUPERVISOR', 'SENIOR_OFFICER'].includes(o.user.role)
+        );
         const fieldOrSupervisor = departmentOfficers.filter(
           (o) => o.user && ['FIELD_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(o.user.role)
         );
@@ -447,15 +447,20 @@ export class AgentToolExecutor {
           const offEmail = (o.configured_email || o.user?.email || '').trim().toLowerCase();
           return (deptEmailConfigured && offEmail === primaryEmail) || Boolean(o.configured_email?.trim());
         });
-        const seniorFallback = deptEmailConfigured
-          ? departmentOfficers.filter((o) => o.user && o.user.role === 'SENIOR_OFFICER')
-          : [];
-        const eligibleOfficers =
-          configuredMatches.length > 0
-            ? configuredMatches
-            : fieldOrSupervisor.length > 0 && (deptEmailConfigured || departmentOfficers.some((o) => o.user?.password_hash))
+        const seniorFallback = departmentOfficers.filter((o) => o.user && o.user.role === 'SENIOR_OFFICER');
+        const eligibleOfficers = isSensitiveCase
+          ? seniorOrSupervisor.length > 0
+            ? seniorOrSupervisor
+            : fieldOrSupervisor.length > 0
             ? fieldOrSupervisor
-            : seniorFallback;
+            : departmentOfficers
+          : configuredMatches.length > 0
+          ? configuredMatches
+          : fieldOrSupervisor.length > 0
+          ? fieldOrSupervisor
+          : seniorFallback.length > 0
+          ? seniorFallback
+          : departmentOfficers;
 
         if (eligibleOfficers.length === 0 && deptEmailConfigured) {
           // Department has an admin-configured officer email (e.g. ELE, SWM, GENERAL) even without a matching Officer row.
@@ -1416,7 +1421,7 @@ export class AgentToolExecutor {
         await this.toolUpdateDatabaseState({
           complaintId: complaint.id,
           toStatus: 'HUMAN_REVIEW_REQUIRED',
-          remarks: 'Sensitive / identity-protected grievance routed to Admin/Human Review before officer assignment.',
+          remarks: 'Sensitive / identity-protected grievance flagged for Admin/Human Review while proceeding with automatic officer assignment.',
           skipCitizenStatusEmail: true,
         }).catch(() => {});
       }
@@ -1429,13 +1434,22 @@ export class AgentToolExecutor {
               complaint_id: complaint.id,
               channel: 'IN_APP',
               title: `Admin Review Required: #${complaint.complaint_id}`,
-              message: 'Sensitive / identity-protected grievance requires Admin-supervised officer assignment.',
+              message: 'Sensitive / identity-protected grievance auto-assigned at Stage 2; Human Review remains required before closure.',
             })),
           }).catch(() => {});
         }
       }
-      stateResult = { success: false, skipped: true, reason: 'Sensitive Human Review Guard active' };
-      assignmentResult = { success: false, skipped: true, reason: stateResult.reason };
+      // Proceed automatically with Stage 2 officer assignment (keeps status HUMAN_REVIEW_REQUIRED & PII masking active!)
+      assignmentResult = await this.toolAutonomousAssignment({
+        complaintId,
+        skipCitizenStatusEmail: true,
+        deferAssignmentEmail: opts?.deferAssignmentEmail,
+      });
+      stateResult = {
+        success: true,
+        skipped: true,
+        reason: 'Sensitive Human Review Guard active (auto-assigned at Stage 2, closure remains gated)',
+      };
     } else {
       if (complaint?.status === 'REGISTERED') {
         stateResult = await this.toolUpdateDatabaseState({
