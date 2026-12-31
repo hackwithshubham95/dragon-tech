@@ -44,6 +44,7 @@ import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import WorkUpdateModal from '@/components/WorkUpdateModal';
 import WorkUpdatesCard from '@/components/WorkUpdatesCard';
+import TaskDependenciesCard from '@/components/TaskDependenciesCard';
 import { AccessGate } from './shared';
 import { canRoleAction, defaultDashboardForDesignation, isReadOnly } from '@/lib/roles';
 import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
@@ -75,6 +76,9 @@ export default function CaseFileView({ id }: { id: string }) {
   const [workUpdateOpen, setWorkUpdateOpen] = useState(false);
   const [updateToast, setUpdateToast] = useState('');
   const canUpdateWork = canRoleAction(designation, 'update_progress');
+  const [overrideSev, setOverrideSev] = useState<'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('MEDIUM');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideMsg, setOverrideMsg] = useState('');
 
   const load = useCallback(async (silent = false) => {
     if (!silent) {
@@ -165,6 +169,31 @@ export default function CaseFileView({ id }: { id: string }) {
       load();
     } catch (e) {
       setErr(e instanceof Error ? e.message : t('error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canOverrideSeverity = ['admin', 'senior_officer', 'supervisor'].includes(designation);
+
+  const submitOverride = async () => {
+    if (!g || overrideReason.trim().length < 4) return;
+    setBusy(true);
+    setOverrideMsg('');
+    setErr('');
+    try {
+      await apiSend('grievances', 'PUT', {
+        id: g.id,
+        severity_override: {
+          severity: overrideSev,
+          reason: overrideReason.trim(),
+        },
+      });
+      setOverrideReason('');
+      setOverrideMsg(`Severity updated to ${overrideSev} and logged in AuditLog.`);
+      await load(false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Override failed');
     } finally {
       setBusy(false);
     }
@@ -342,6 +371,103 @@ export default function CaseFileView({ id }: { id: string }) {
             </div>
           )}
 
+          {/* Smart Severity Detection & Evidence Verification Card */}
+          <div className="mt-5 rounded-xl border border-line bg-surface p-4 space-y-3 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong className="text-ink">Smart Severity &amp; Evidence Verification</strong>
+                <span
+                  className={cx(
+                    'px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase',
+                    (g.smart_severity?.severity || g.priority.toUpperCase()) === 'CRITICAL'
+                      ? 'bg-red-600 text-white'
+                      : (g.smart_severity?.severity || g.priority.toUpperCase()) === 'LOW'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-500 text-white'
+                  )}
+                >
+                  {g.smart_severity?.severity || g.priority.toUpperCase()}
+                </span>
+                {g.evidence_verification?.status && (
+                  <span
+                    className={cx(
+                      'px-2 py-0.5 rounded-full border text-[10.5px] font-bold',
+                      g.evidence_verification.status === 'VERIFIED'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : g.evidence_verification.status === 'FAILED'
+                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                    )}
+                  >
+                    Evidence: {g.evidence_verification.status}
+                  </span>
+                )}
+              </div>
+              {g.smart_severity?.recommendedDepartmentName && (
+                <span className="text-[11px] font-semibold text-muted">
+                  Recommended Dept: <strong className="text-ink">{g.smart_severity.recommendedDepartmentName}</strong>
+                </span>
+              )}
+            </div>
+            {g.smart_severity?.reason && (
+              <p className="text-muted">
+                <strong className="text-ink">AI Reasoning:</strong> {g.smart_severity.reason}
+                {typeof g.smart_severity.confidence === 'number' && (
+                  <span> ({Math.round(g.smart_severity.confidence * 100)}% confidence · {g.smart_severity.provider || 'AI'})</span>
+                )}
+              </p>
+            )}
+            {g.smart_severity?.manualVerificationBypass && (
+              <p className="text-[11.5px] bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 text-amber-900">
+                <strong>Emergency Manual Verification Requested:</strong>{' '}
+                {g.smart_severity.manualBypassReason || 'Citizen indicated photo could not be uploaded safely.'}
+              </p>
+            )}
+            {g.evidence_verification?.reason && (
+              <p className="text-[11.5px] text-muted">
+                <strong className="text-ink">Image Check:</strong> {g.evidence_verification.reason}
+              </p>
+            )}
+            {g.smart_severity?.adminOverride && (
+              <p className="text-[11.5px] bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-1.5 text-indigo-900">
+                <strong>Last Admin Override:</strong> {g.smart_severity.adminOverride.fromSeverity} → {g.smart_severity.adminOverride.toSeverity} by{' '}
+                {g.smart_severity.adminOverride.by} ({g.smart_severity.adminOverride.role}) — {g.smart_severity.adminOverride.reason}
+              </p>
+            )}
+            {g.photo_url && (
+              <div className="pt-1">
+                <img
+                  src={g.photo_url}
+                  alt="Complaint evidence"
+                  className="max-h-52 rounded-xl border border-line object-cover"
+                />
+              </div>
+            )}
+            {canOverrideSeverity && (
+              <div className="pt-2 border-t border-line flex flex-wrap items-center gap-2">
+                <select
+                  value={overrideSev}
+                  onChange={(e) => setOverrideSev(e.target.value as 'CRITICAL' | 'MEDIUM' | 'LOW')}
+                  className="px-2.5 py-1.5 rounded-lg border border-line bg-white text-[12px] font-semibold"
+                >
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                </select>
+                <input
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="Reason for overriding AI severity (logged in audit trail)..."
+                  className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-line bg-white text-[12px]"
+                />
+                <Button size="sm" loading={busy} disabled={overrideReason.trim().length < 4} onClick={submitOverride}>
+                  Override Severity
+                </Button>
+                {overrideMsg && <span className="text-[11px] font-semibold text-emerald-700">{overrideMsg}</span>}
+              </div>
+            )}
+          </div>
+
           <div className="mt-6 pt-5 border-t border-line">
             <StageTrack stage={g.stage} priority={g.priority} />
           </div>
@@ -373,6 +499,12 @@ export default function CaseFileView({ id }: { id: string }) {
             </div>
           </div>
         )}
+
+        <TaskDependenciesCard
+          complaintId={g.id}
+          readOnly={readOnly}
+          onChanged={() => load(true)}
+        />
 
         <div className="grid lg:grid-cols-[1.35fr_1fr] gap-5">
           <Card className="p-5 sm:p-6 bg-paper-2">

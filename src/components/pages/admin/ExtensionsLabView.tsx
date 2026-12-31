@@ -13,17 +13,18 @@ import {
   TrendingUp,
   WifiOff,
 } from 'lucide-react';
+import SmartHandoffPanel from './SmartHandoffPanel';
 
 type TabId = 'ext01' | 'ext02' | 'ext03' | 'ext04' | 'ext05' | 'ext06' | 'ext07';
 
-const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }>; live?: boolean }> = [
   { id: 'ext01', label: '01 Live Policy (V2–V4)', icon: Layers },
   { id: 'ext02', label: '02 Prompt Guard', icon: ShieldAlert },
   { id: 'ext03', label: '03 Task Loops', icon: GitBranch },
   { id: 'ext04', label: '04 Evidence Check', icon: Camera },
   { id: 'ext05', label: '05 Offline & Silent', icon: WifiOff },
   { id: 'ext06', label: '06 Hotspots', icon: TrendingUp },
-  { id: 'ext07', label: '07 Clock & Escalation', icon: Clock },
+  { id: 'ext07', label: '07 Smart Handoff', icon: Clock, live: true },
 ];
 
 export default function ExtensionsLabView() {
@@ -67,6 +68,7 @@ export default function ExtensionsLabView() {
   const [hotspots, setHotspots] = useState<any>(null);
 
   // Ext 07 state
+  const [ext07Mode, setExt07Mode] = useState<'live' | 'clock'>('live');
   const [clockState, setClockState] = useState<any>(null);
   const [escResult, setEscResult] = useState<any>(null);
 
@@ -236,11 +238,20 @@ export default function ExtensionsLabView() {
             <button
               key={t.id}
               onClick={() => { setTab(t.id); setBanner(null); }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+              className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                 active ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-700 hover:bg-white'
               }`}
             >
               <Icon className="w-3.5 h-3.5" /> {t.label}
+              {t.live && (
+                <span className="inline-flex items-center gap-1 ml-0.5 px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-bold tracking-wide text-emerald-500">
+                  <span className="relative flex h-1.5 w-1.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-80" />
+                    <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+                  </span>
+                  LIVE
+                </span>
+              )}
             </button>
           );
         })}
@@ -554,15 +565,42 @@ export default function ExtensionsLabView() {
             )}
 
             <div className="space-y-2">
-              {(tasksData?.tasks || []).map((task: any) => (
-                <div key={task.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-2">
+              {(tasksData?.tasks || []).map((task: any) => {
+                const strikeCount = (task.handoffs || []).filter((h: any) => h.triggered_loop).length;
+                const badgeCls =
+                  task.status === 'COMPLETED'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : task.status === 'BLOCKED'
+                      ? 'bg-amber-100 text-amber-800'
+                      : task.status === 'WARNING_ISSUED'
+                        ? 'bg-orange-100 text-orange-900 border border-orange-300'
+                        : task.status === 'LOOP_FROZEN'
+                          ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                          : 'bg-blue-100 text-blue-800';
+                return (
+                <div key={task.id} className={`p-3 rounded-xl border text-xs space-y-2 ${task.status === 'LOOP_FROZEN' ? 'border-rose-300 bg-rose-50/60' : task.status === 'WARNING_ISSUED' ? 'border-orange-300 bg-orange-50/60' : 'border-slate-200 bg-slate-50'}`}>
                   <div className="flex flex-wrap justify-between gap-2">
                     <div>
-                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] mr-2 ${task.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : task.status === 'BLOCKED' ? 'bg-amber-100 text-amber-800' : task.status === 'LOOP_FROZEN' ? 'bg-rose-100 text-rose-800' : 'bg-blue-100 text-blue-800'}`}>{task.status}</span>
+                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] mr-2 ${badgeCls}`}>{task.status}</span>
+                      {strikeCount > 0 && (
+                        <span className="px-2 py-0.5 rounded font-bold text-[10px] mr-2 bg-slate-900 text-white">
+                          Strike {strikeCount}/2
+                        </span>
+                      )}
                       <strong>{task.title}</strong> ({task.department_code})
                     </div>
                     <span className="text-slate-600">Owner: <strong>{task.owner_name}</strong></span>
                   </div>
+                  {task.status === 'WARNING_ISSUED' && (
+                    <div className="p-2 rounded-lg border border-orange-300 bg-orange-100/80 text-orange-950 text-[11px]">
+                      <strong>⚠ Warning Letter #1 Issued:</strong> Task bounced without progress. If repeated once more, transfers will be <strong>frozen</strong> and the full mistake dossier will be sent to the <strong>Senior Officer</strong>.
+                    </div>
+                  )}
+                  {task.status === 'LOOP_FROZEN' && (
+                    <div className="p-2 rounded-lg border border-rose-300 bg-rose-100/80 text-rose-950 text-[11px]">
+                      <strong>🚨 Escalated to Senior Officer (Repeat Mistake):</strong> Transfers frozen after Warning #1 was violated. Senior Officer now owns this task with full mistake history.
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     <button onClick={() => runAction(async () => {
                       const res = await fetch('/api/admin/extensions/tasks', {
@@ -584,7 +622,7 @@ export default function ExtensionsLabView() {
                       setBanner({ kind: 'ok', text: `Task COMPLETED${d.unlockedTasks?.length ? ` — Unlocked: ${d.unlockedTasks.join(', ')}` : ''}` });
                       await loadTasks(selectedComplaintId);
                     })} className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer">Complete</button>
-                    <button onClick={() => runAction(async () => {
+                    <button disabled={task.status === 'LOOP_FROZEN'} onClick={() => runAction(async () => {
                       const nextCode = task.department_code === 'PWD' ? 'WTR' : 'PWD';
                       const nextName = nextCode === 'WTR' ? 'Water Supply Department' : 'Public Works Department';
                       const res = await fetch('/api/admin/extensions/tasks', {
@@ -592,19 +630,22 @@ export default function ExtensionsLabView() {
                         body: JSON.stringify({ action: 'HANDOFF', taskId: task.id, toDeptCode: nextCode, toDeptName: nextName, progressMade: false, reason: 'Returned unchanged' }),
                       });
                       const d = await res.json();
-                      setBanner({ kind: d.loopDetected ? 'err' : 'ok', text: d.message });
+                      setBanner({ kind: d.escalatedToSenior ? 'err' : d.warningIssued ? 'err' : 'ok', text: `${d.message}${d.emailStatus && d.emailStatus !== 'SKIPPED' ? ` (Email: ${d.emailStatus})` : ''}` });
                       await loadTasks(selectedComplaintId);
-                    })} className="px-2 py-1 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold cursor-pointer">
-                      Hand-off Unchanged ({task.department_code === 'PWD' ? '→ WTR' : '→ PWD'})
+                    })} className="px-2 py-1 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold cursor-pointer disabled:opacity-40">
+                      {task.status === 'WARNING_ISSUED'
+                        ? `Repeat Unchanged Hand-off (${task.department_code === 'PWD' ? '→ WTR' : '→ PWD'}) [Triggers Senior Escalation]`
+                        : `Hand-off Unchanged (${task.department_code === 'PWD' ? '→ WTR' : '→ PWD'})`}
                     </button>
                   </div>
                   {task.handoffs?.length > 0 && (
                     <div className="text-[10.5px] text-slate-600 pt-1 border-t border-slate-200">
-                      History: {task.handoffs.map((h: any) => `${h.from_dept}→${h.to_dept}${h.triggered_loop ? ' [LOOP STOPPED]' : ''}`).join(' · ')}
+                      History: {task.handoffs.map((h: any) => `${h.from_dept}→${h.to_dept}${h.triggered_loop ? (String(h.reason || '').includes('WARNING #1') ? ' [⚠ WARNING #1]' : ' [🚨 ESCALATED TO SENIOR]') : ''}`).join(' · ')}
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -845,75 +886,115 @@ export default function ExtensionsLabView() {
         </div>
       )}
 
-      {/* ==================== TAB 7: EXT 07 SIMULATED CLOCK & ESCALATION ==================== */}
+      {/* ==================== TAB 7: EXT 07 SMART HANDOFF (LIVE) + SIMULATED CLOCK ==================== */}
       {tab === 'ext07' && (
         <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Simulated Clock &amp; Escalation Ladder</h2>
-                <p className="text-xs text-slate-600">
-                  Effective Now: <strong className="font-mono">{clockState?.clock?.effectiveNow ? new Date(clockState.clock.effectiveNow).toISOString().slice(0, 19).replace('T', ' ') : '—'} UTC</strong>
-                  {clockState?.clock?.isSimulated && <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">+{clockState.clock.offsetHours}h SIMULATED</span>}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[12, 24, 48].map((h) => (
-                  <button key={h} disabled={busy} onClick={() => runAction(async () => {
-                    const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ADVANCE_HOURS', hours: h }) });
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setExt07Mode('live')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  ext07Mode === 'live'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </span>
+                Real-Time Smart Handoff
+              </button>
+              <button
+                onClick={() => setExt07Mode('clock')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  ext07Mode === 'clock'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" /> DB Clock &amp; Escalation Ladder
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              {ext07Mode === 'live'
+                ? 'React state + localStorage · No page reload'
+                : 'PostgreSQL-backed simulated clock & dispute reopening'}
+            </span>
+          </div>
+
+          {ext07Mode === 'live' ? (
+            <SmartHandoffPanel />
+          ) : (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">Simulated Clock &amp; Escalation Ladder</h2>
+                    <p className="text-xs text-slate-600">
+                      Effective Now: <strong className="font-mono">{clockState?.clock?.effectiveNow ? new Date(clockState.clock.effectiveNow).toISOString().slice(0, 19).replace('T', ' ') : '—'} UTC</strong>
+                      {clockState?.clock?.isSimulated && <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">+{clockState.clock.offsetHours}h SIMULATED</span>}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[12, 24, 48].map((h) => (
+                      <button key={h} disabled={busy} onClick={() => runAction(async () => {
+                        const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ADVANCE_HOURS', hours: h }) });
+                        const d = await res.json(); if (!res.ok) throw new Error(d.error);
+                        setBanner({ kind: 'ok', text: `Simulated clock advanced +${h}h.` });
+                        await loadClock();
+                      })} className="px-2.5 py-1 rounded-lg border bg-amber-50 border-amber-300 text-amber-900 text-xs font-semibold cursor-pointer">+{h}h</button>
+                    ))}
+                    <button disabled={busy} onClick={() => runAction(async () => {
+                      const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'RESET_CLOCK' }) });
+                      if (!res.ok) throw new Error('Reset failed');
+                      setBanner({ kind: 'ok', text: 'Simulated clock reset to real time.' });
+                      await loadClock();
+                    })} className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer">Reset</button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 items-center pt-2 border-t">
+                  <select value={selectedComplaintId} onChange={(e) => setSelectedComplaintId(e.target.value)} className="px-2.5 py-1.5 border rounded-lg text-xs">
+                    {(clockState?.complaints || []).map((c: any) => (
+                      <option key={c.id} value={c.id}>{c.complaint_id} — L{c.escalation_level} ({c.status})</option>
+                    ))}
+                  </select>
+                  <button disabled={busy || !selectedComplaintId} onClick={() => runAction(async () => {
+                    const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'DISPUTE', complaintId: selectedComplaintId }) });
                     const d = await res.json(); if (!res.ok) throw new Error(d.error);
-                    setBanner({ kind: 'ok', text: `Simulated clock advanced +${h}h.` });
+                    setEscResult(d);
+                    setBanner({ kind: 'ok', text: `Dispute reopened ${d.complaint.complaint_id} → Level ${d.event.to_level} (${d.event.new_owner_name}, timer ${d.event.escalation_hours_used || 0}h).` });
                     await loadClock();
-                  })} className="px-2.5 py-1 rounded-lg border bg-amber-50 border-amber-300 text-amber-900 text-xs font-semibold cursor-pointer">+{h}h</button>
+                  })} className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer">
+                    Dispute Resolution (Reopen Same ID)
+                  </button>
+                  <button disabled={busy || !selectedComplaintId} onClick={() => runAction(async () => {
+                    const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'RUN_ESCALATION', complaintId: selectedComplaintId }) });
+                    const d = await res.json(); if (!res.ok) throw new Error(d.error);
+                    setEscResult(d);
+                    setBanner({ kind: 'ok', text: `Escalation cycle done: ${d.processed.length} escalated, ${d.skippedDuplicates.length} duplicate trigger(s) skipped.` });
+                    await loadClock();
+                  })} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer">
+                    Run Escalation Check (Idempotent)
+                  </button>
+                </div>
+                {escResult?.processed?.length > 0 && (
+                  <pre className="text-[11px] bg-slate-50 border rounded-lg p-2 overflow-x-auto">{JSON.stringify(escResult.processed, null, 2)}</pre>
+                )}
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5 text-xs">
+                <h2 className="text-sm font-bold text-slate-900">Escalation Timeline Events ({clockState?.events?.length || 0})</h2>
+                {(clockState?.events || []).map((ev: any) => (
+                  <div key={ev.id} className="p-2 rounded-lg border bg-slate-50 flex flex-wrap justify-between gap-2">
+                    <span><strong>{ev.complaint?.complaint_id}</strong> · {ev.trigger_type} (L{ev.from_level}→L{ev.to_level}) → <strong>{ev.new_owner_name}</strong> — {ev.reason}</span>
+                    <span className="text-[10px] font-mono text-slate-500">{ev.trigger_key}</span>
+                  </div>
                 ))}
-                <button disabled={busy} onClick={() => runAction(async () => {
-                  const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'RESET_CLOCK' }) });
-                  if (!res.ok) throw new Error('Reset failed');
-                  setBanner({ kind: 'ok', text: 'Simulated clock reset to real time.' });
-                  await loadClock();
-                })} className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer">Reset</button>
               </div>
             </div>
-
-            <div className="flex flex-wrap gap-2 items-center pt-2 border-t">
-              <select value={selectedComplaintId} onChange={(e) => setSelectedComplaintId(e.target.value)} className="px-2.5 py-1.5 border rounded-lg text-xs">
-                {(clockState?.complaints || []).map((c: any) => (
-                  <option key={c.id} value={c.id}>{c.complaint_id} — L{c.escalation_level} ({c.status})</option>
-                ))}
-              </select>
-              <button disabled={busy || !selectedComplaintId} onClick={() => runAction(async () => {
-                const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'DISPUTE', complaintId: selectedComplaintId }) });
-                const d = await res.json(); if (!res.ok) throw new Error(d.error);
-                setEscResult(d);
-                setBanner({ kind: 'ok', text: `Dispute reopened ${d.complaint.complaint_id} → Level ${d.event.to_level} (${d.event.new_owner_name}, timer ${d.event.escalation_hours_used || 0}h).` });
-                await loadClock();
-              })} className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer">
-                Dispute Resolution (Reopen Same ID)
-              </button>
-              <button disabled={busy || !selectedComplaintId} onClick={() => runAction(async () => {
-                const res = await fetch('/api/admin/extensions/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'RUN_ESCALATION', complaintId: selectedComplaintId }) });
-                const d = await res.json(); if (!res.ok) throw new Error(d.error);
-                setEscResult(d);
-                setBanner({ kind: 'ok', text: `Escalation cycle done: ${d.processed.length} escalated, ${d.skippedDuplicates.length} duplicate trigger(s) skipped.` });
-                await loadClock();
-              })} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer">
-                Run Escalation Check (Idempotent)
-              </button>
-            </div>
-            {escResult?.processed?.length > 0 && (
-              <pre className="text-[11px] bg-slate-50 border rounded-lg p-2 overflow-x-auto">{JSON.stringify(escResult.processed, null, 2)}</pre>
-            )}
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5 text-xs">
-            <h2 className="text-sm font-bold text-slate-900">Escalation Timeline Events ({clockState?.events?.length || 0})</h2>
-            {(clockState?.events || []).map((ev: any) => (
-              <div key={ev.id} className="p-2 rounded-lg border bg-slate-50 flex flex-wrap justify-between gap-2">
-                <span><strong>{ev.complaint?.complaint_id}</strong> · {ev.trigger_type} (L{ev.from_level}→L{ev.to_level}) → <strong>{ev.new_owner_name}</strong> — {ev.reason}</span>
-                <span className="text-[10px] font-mono text-slate-500">{ev.trigger_key}</span>
-              </div>
-            ))}
-          </div>
+          )}
         </div>
       )}
     </div>

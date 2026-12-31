@@ -19,6 +19,10 @@ import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { getActivePolicyVersion, validateDynamicAnswers } from '@/lib/services/live-policy-engine';
 import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
+import { classifyComplaintSeverity, verifyComplaintImage } from '@/lib/services/smart-severity';
+import { storeEvidenceImage } from '@/lib/services/image-storage';
+import { canCloseComplaint } from '@/lib/services/task-dependency-service';
+import { publishRealtimeEvent } from '@/lib/realtime-bus';
 import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
 import {
@@ -170,6 +174,7 @@ export async function GET(req: NextRequest) {
           select: { id: true, risk_level: true, risk_score: true, reason: true, recommended_action: true },
         },
         human_reviews: { orderBy: { created_at: 'desc' }, take: 1, select: { status: true, review_reason: true } },
+        tasks: { select: { id: true, status: true, required: true, department_code: true, transfer_count: true, handoffs: { select: { id: true } } } },
       },
       orderBy: { created_at: 'desc' },
       take: limit,
@@ -315,6 +320,110 @@ export async function POST(req: NextRequest) {
     // Ext 02: Scan citizen submission as untrusted data (keeps genuine civic report, blocks injected directives)
     const injectionAnalysis = scanForPromptInjection(rawText, 'CITIZEN_INPUT');
 
+    // Securely store up to 3 uploaded photos outside PostgreSQL BEFORE severity classification so hasPhoto boosts confidence
+    const rawPhotoList: string[] = [];
+    if (Array.isArray(b.photo_urls)) {
+      for (const item of b.photo_urls) {
+        if (typeof item === 'string' && item.trim()) rawPhotoList.push(item.trim());
+      }
+    }
+    if (typeof b.photo_url === 'string' && b.photo_url.trim()) {
+      rawPhotoList.unshift(b.photo_url.trim());
+    }
+    const uniqueRawPhotos = Array.from(new Set(rawPhotoList)).slice(0, 3);
+    const resolvedPhotoUrls: string[] = [];
+    for (const candidate of uniqueRawPhotos) {
+      if (candidate.startsWith('data:')) {
+        try {
+          const stored = await storeEvidenceImage(candidate);
+          resolvedPhotoUrls.push(stored.url);
+        } catch (imgErr: any) {
+          return NextResponse.json({ error: imgErr?.message || 'Invalid image upload.' }, { status: 400 });
+        }
+      } else {
+        resolvedPhotoUrls.push(candidate);
+      }
+    }
+    let resolvedPhotoUrl: string | null = resolvedPhotoUrls[0] || null;
+
+    // Smart Severity Detection: NEVER trust frontend severity — always recalculate server-side from full context!
+    const safeTextForAi = injectionAnalysis.detected ? injectionAnalysis.sanitized_text : rawText;
+    const smartSeverity = await classifyComplaintSeverity({
+      text: safeTextForAi,
+      title: b.title || '',
+      description: b.description || '',
+      location: `${b.location_text || ''} ${b.landmark || ''}`.trim(),
+      category: uiMapping?.label || b.category || '',
+      language: b.language || 'en',
+      hasPhoto: resolvedPhotoUrls.length > 0,
+      photoCount: resolvedPhotoUrls.length,
+    });
+
+    // Parse optional map coordinates
+    const rawLat = b.latitude !== undefined && b.latitude !== null && b.latitude !== '' ? Number(b.latitude) : NaN;
+    const rawLng = b.longitude !== undefined && b.longitude !== null && b.longitude !== '' ? Number(b.longitude) : NaN;
+    const validLat = Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 ? rawLat : null;
+    const validLng = Number.isFinite(rawLng) && rawLng >= -180 && rawLng <= 180 ? rawLng : null;
+
+    const manualVerificationBypass = Boolean(b.manual_verification_bypass);
+    const manualBypassReason = typeof b.manual_verification_reason === 'string' ? b.manual_verification_reason.trim().slice(0, 300) : '';
+
+    if (smartSeverity.severity === 'CRITICAL' && !resolvedPhotoUrl && !manualVerificationBypass) {
+      return NextResponse.json(
+        {
+          error:
+            'Photo evidence is mandatory for CRITICAL safety complaints. Upload a clear photo (JPG/PNG/WEBP) or use the Manual Verification / Emergency Reporting option.',
+          code: 'EVIDENCE_REQUIRED',
+          severity: 'CRITICAL',
+          analysis: smartSeverity,
+        },
+        { status: 400 }
+      );
+    }
+
+    // AI Image Verification (vision match, visibility, blur, duplicate hash)
+    let evidenceVerification: any = null;
+    if (resolvedPhotoUrl) {
+      try {
+        evidenceVerification = await verifyComplaintImage({
+          fileUrl: resolvedPhotoUrl,
+          complaintText: safeTextForAi,
+          category: uiMapping?.label || b.category || 'civic issue',
+          severity: smartSeverity.severity,
+        });
+      } catch (verErr: any) {
+        console.warn('[POST /api/grievances] Image verification warning:', verErr?.message);
+        evidenceVerification = {
+          status: 'MANUAL_REVIEW',
+          reason: verErr?.message || 'Image could not be verified automatically; queued for officer review.',
+          sha256: null,
+          perceptualHash: null,
+          aiFailed: true,
+        };
+      }
+    }
+
+    const needsManualReviewFromSeverity =
+      (smartSeverity.severity === 'CRITICAL' && manualVerificationBypass) ||
+      Boolean(smartSeverity.aiFailed) ||
+      Boolean(evidenceVerification && evidenceVerification.status !== 'VERIFIED');
+
+    const authoritativePriority = smartSeverity.severity;
+    const authoritativeUrgency =
+      smartSeverity.severity === 'CRITICAL'
+        ? 'EMERGENCY'
+        : smartSeverity.severity === 'HIGH'
+          ? 'HIGH'
+          : smartSeverity.severity === 'MEDIUM'
+            ? 'MEDIUM'
+            : 'LOW';
+    const computedEvidenceMode =
+      smartSeverity.severity === 'CRITICAL'
+        ? 'required'
+        : smartSeverity.severity === 'HIGH' || smartSeverity.severity === 'MEDIUM'
+          ? 'optional'
+          : 'not_required';
+
     // Ext 01: Resolve active policy snapshot, local taluka rule, master category & dynamic form answers
     const activePolicyVersion = await getActivePolicyVersion().catch(() => 'V1');
     const talukaVal = String(b.taluka || '').trim() || null;
@@ -397,11 +506,16 @@ export async function POST(req: NextRequest) {
     const isIdentityHiding = isSensitive || policyEval.identity_protection_required;
     const policyAutoResolutionAllowed = isIdentityHiding ? false : Boolean(policyEval.auto_resolution_allowed);
     const requirePolicyReview = Boolean(localRule?.require_review) || isIdentityHiding || policyEval.mandatory_human_review;
-    const effectiveDue = effectiveSlaDays
-      ? new Date(now.getTime() + effectiveSlaDays * 86400000)
-      : policyEval.default_sla_hours
-        ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
-        : due;
+    const effectiveDue =
+      smartSeverity.severity === 'CRITICAL'
+        ? new Date(now.getTime() + 4 * 3600000)
+        : smartSeverity.severity === 'HIGH'
+          ? new Date(now.getTime() + 12 * 3600000)
+          : effectiveSlaDays
+            ? new Date(now.getTime() + effectiveSlaDays * 86400000)
+            : policyEval.default_sla_hours
+              ? new Date(now.getTime() + policyEval.default_sla_hours * 3600000)
+              : due;
 
     // Never override citizen's explicitly selected valid department unless AI detects statutory safety/vigilance escalation or manual selection wasn't given
     const finalDeptResolved = hasManualDeptOrCategory
@@ -435,19 +549,21 @@ export async function POST(req: NextRequest) {
             subcategory: b.landmark || null,
             description: b.title || b.description || '',
             location: `${b.location_text || ''}${b.landmark ? ` (${b.landmark})` : ''}`.trim() || 'Shivneri Municipal Area',
-            urgency:
-              b.priority === 'critical' || (isSensitive && policyEval.priority === 'CRITICAL')
-                ? 'EMERGENCY'
-                : urgencyMap[b.priority] || policyEval.urgency || 'MEDIUM',
-            priority:
-              isSensitive && policyEval.priority === 'CRITICAL'
-                ? 'CRITICAL'
-                : priorityMap[b.priority] || policyEval.priority || 'MEDIUM',
-            status: requirePolicyReview || isIdentityHiding ? 'HUMAN_REVIEW_REQUIRED' : 'REGISTERED',
+            latitude: validLat,
+            longitude: validLng,
+            urgency: authoritativeUrgency,
+            priority: authoritativePriority,
+            status:
+              requirePolicyReview ||
+              isIdentityHiding ||
+              needsManualReviewFromSeverity
+                ? 'HUMAN_REVIEW_REQUIRED'
+                : 'REGISTERED',
             department_id: finalDeptResolved.id,
             zone_id: validatedZoneId,
             sensitive_flag: isSensitive,
             identity_protection_flag: isIdentityHiding,
+            human_intervention_required: Boolean(requirePolicyReview || isIdentityHiding || needsManualReviewFromSeverity),
             ai_extracted_json: JSON.stringify({
               original_category_id: policyEval.category_id || undefined,
               original_department_id: policyEval.responsible_department_id || undefined,
@@ -459,10 +575,30 @@ export async function POST(req: NextRequest) {
               policy_default_priority: policyEval.priority,
               policy_auto_resolution_allowed: policyAutoResolutionAllowed,
               policy_rule_id: policyEval.primary_rule_id,
-              provider_mode: 'MOCK_FALLBACK',
-              is_mock: true,
+              provider_mode: smartSeverity.aiFailed ? 'MOCK_FALLBACK' : 'GEMINI_LIVE',
+              is_mock: smartSeverity.aiFailed,
+              smart_severity: {
+                ...smartSeverity,
+                manualVerificationBypass,
+                manualBypassReason: manualBypassReason || null,
+                frontendSubmittedPriority: b.priority || null,
+                evidenceVerification: evidenceVerification
+                  ? {
+                      status: evidenceVerification.status,
+                      reason: evidenceVerification.reason,
+                      matchesComplaint: evidenceVerification.matchesComplaint ?? null,
+                      issueVisible: evidenceVerification.issueVisible ?? null,
+                      isBlurry: evidenceVerification.isBlurry ?? null,
+                      isIrrelevant: evidenceVerification.isIrrelevant ?? null,
+                      isDuplicate: Boolean(evidenceVerification.isDuplicate),
+                      confidence: evidenceVerification.confidence ?? null,
+                      provider: evidenceVerification.provider || null,
+                      modelUsed: evidenceVerification.modelUsed || null,
+                    }
+                  : null,
+              },
             }),
-            confidence_score: isSensitive ? 0.72 : 0.94,
+            confidence_score: smartSeverity.confidence,
             sla_deadline: effectiveDue,
             created_by: b.actor_role && b.actor_role !== 'citizen' ? b.actor_name || 'CFC Clerk' : createdByUserId || citizenId,
             taluka: talukaVal,
@@ -473,7 +609,7 @@ export async function POST(req: NextRequest) {
             effective_sla_days: effectiveSlaDays,
             answers_json: Object.keys(parsedAnswersObj).length > 0 ? JSON.stringify(parsedAnswersObj) : null,
             missing_fields_json: missingFieldIds.length > 0 ? JSON.stringify(missingFieldIds) : null,
-            evidence_mode: masterCategory?.evidence_mode || null,
+            evidence_mode: masterCategory?.evidence_mode || computedEvidenceMode,
             client_request_id: clientRequestId,
             injection_detected: injectionAnalysis.detected,
           },
@@ -546,17 +682,80 @@ export async function POST(req: NextRequest) {
       }).catch(() => {});
     }
 
-    if (b.photo_url) {
-      await prisma.complaintEvidence.create({
+    if (resolvedPhotoUrls.length > 0) {
+      for (let pIdx = 0; pIdx < resolvedPhotoUrls.length; pIdx++) {
+        const pUrl = resolvedPhotoUrls[pIdx];
+        const extMime = pUrl.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : pUrl.toLowerCase().endsWith('.webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+        await prisma.complaintEvidence.create({
+          data: {
+            complaint_id: created.id,
+            role: 'BEFORE',
+            file_type: extMime,
+            file_url: pUrl,
+            caption: `Citizen intake evidence ${resolvedPhotoUrls.length > 1 ? `(${pIdx + 1}/${resolvedPhotoUrls.length})` : ''}`.trim(),
+            uploaded_by_id: createdByUserId || citizenId,
+            sha256_hash: pIdx === 0 ? evidenceVerification?.sha256 || null : null,
+            perceptual_hash: pIdx === 0 ? evidenceVerification?.perceptualHash || null : null,
+            width: pIdx === 0 ? evidenceVerification?.width ?? null : null,
+            height: pIdx === 0 ? evidenceVerification?.height ?? null : null,
+            captured_at: pIdx === 0 && evidenceVerification?.capturedAt ? new Date(evidenceVerification.capturedAt) : null,
+            exif_lat: pIdx === 0 ? evidenceVerification?.exifLat ?? validLat : validLat,
+            exif_lng: pIdx === 0 ? evidenceVerification?.exifLng ?? validLng : validLng,
+            verification_status: pIdx === 0 ? evidenceVerification?.status || 'MANUAL_REVIEW' : 'PENDING',
+            verification_json: pIdx === 0 && evidenceVerification ? JSON.stringify(evidenceVerification) : null,
+          },
+        });
+      }
+    }
+
+    // Audit log for backend AI Severity Classification (& Image Verification if attached)
+    await prisma.auditLog.create({
+      data: {
+        user_id: createdByUserId || citizenId,
+        actor_type: smartSeverity.aiFailed ? 'SYSTEM' : 'AI_SYSTEM',
+        action: 'AI_SEVERITY_CLASSIFIED',
+        entity_type: 'Complaint',
+        entity_id: created.id,
+        complaint_id: created.id,
+        new_values: JSON.stringify({
+          severity: smartSeverity.severity,
+          confidence: smartSeverity.confidence,
+          evidenceRequired: smartSeverity.evidenceRequired,
+          recommendedDepartment: smartSeverity.recommendedDepartment,
+          provider: smartSeverity.provider,
+          modelUsed: smartSeverity.modelUsed,
+          aiFailed: smartSeverity.aiFailed,
+          manualVerificationBypass,
+          frontendSubmittedPriority: b.priority || null,
+        }),
+      },
+    }).catch(() => {});
+
+    if (evidenceVerification) {
+      await prisma.auditLog.create({
         data: {
+          user_id: createdByUserId || citizenId,
+          actor_type: evidenceVerification.aiFailed ? 'SYSTEM' : 'AI_SYSTEM',
+          action: 'AI_IMAGE_VERIFIED',
+          entity_type: 'ComplaintEvidence',
+          entity_id: created.id,
           complaint_id: created.id,
-          role: 'BEFORE',
-          file_type: 'IMAGE',
-          file_url: b.photo_url,
-          caption: 'Citizen intake evidence',
-          uploaded_by_id: createdByUserId || citizenId,
+          new_values: JSON.stringify({
+            status: evidenceVerification.status,
+            matchesComplaint: evidenceVerification.matchesComplaint ?? null,
+            issueVisible: evidenceVerification.issueVisible ?? null,
+            isBlurry: evidenceVerification.isBlurry ?? null,
+            isIrrelevant: evidenceVerification.isIrrelevant ?? null,
+            isDuplicate: Boolean(evidenceVerification.isDuplicate),
+            provider: evidenceVerification.provider || null,
+            reason: evidenceVerification.reason,
+          }),
         },
-      });
+      }).catch(() => {});
     }
 
     if (missingFieldIds.length > 0 && created?.id) {
@@ -723,6 +922,32 @@ export async function POST(req: NextRequest) {
       await postCommitDispatch();
     }
 
+    // Create real DB Notification for citizen ("Complaint received") & broadcast SSE live update
+    await prisma.notification
+      .create({
+        data: {
+          user_id: citizenId,
+          complaint_id: created.id,
+          channel: 'IN_APP',
+          title: `Complaint Received • #${token}`,
+          message: `Your grievance has been saved and routed to ${finalDeptResolved.name}. Track live status with token ${token}.`,
+          is_read: false,
+          delivery_status: 'DELIVERED',
+        },
+      })
+      .catch(() => {});
+
+    publishRealtimeEvent({
+      type: 'COMPLAINT_CREATED',
+      complaintId: created.id,
+      complaintToken: token,
+      departmentCode: finalDeptResolved.code,
+      targetDepartmentId: finalDeptResolved.id,
+      targetUserId: citizenId,
+      citizenId,
+      summary: `Complaint #${token} filed (${finalDeptResolved.code})`,
+    });
+
     const refreshed = await prisma.complaint.findUnique({
       where: { id: created.id },
       include: {
@@ -787,6 +1012,7 @@ export async function PUT(req: NextRequest) {
         b.ward_id ||
         b.due_at ||
         b.priority ||
+        b.severity_override ||
         b.assigned_to ||
         b.assigned_officer_id ||
         b.stage ||
@@ -845,6 +1071,93 @@ export async function PUT(req: NextRequest) {
       const uMap: Record<string, string> = { low: 'LOW', medium: 'MEDIUM', high: 'HIGH', critical: 'EMERGENCY' };
       data.priority = pMap[b.priority] || existing.priority;
       data.urgency = uMap[b.priority] || existing.urgency;
+    }
+
+    // Authorised Admin / Senior Officer / Supervisor AI Severity Override with full Audit Log
+    let severityOverrideMeta: {
+      fromSeverity: string;
+      toSeverity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+      reason: string;
+    } | null = null;
+    if (b.severity_override) {
+      if (!['ADMIN', 'SENIOR_OFFICER', 'DEPARTMENT_SUPERVISOR'].includes(auth.user.role)) {
+        return NextResponse.json(
+          { error: 'Forbidden: Only Admin, Senior Officer, or Department Supervisor can override AI severity.' },
+          { status: 403 }
+        );
+      }
+      const nextSevRaw = String(b.severity_override.severity || '').trim().toUpperCase();
+      if (!['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(nextSevRaw)) {
+        return NextResponse.json(
+          { error: 'Severity override must be CRITICAL, HIGH, MEDIUM, or LOW.' },
+          { status: 400 }
+        );
+      }
+      const nextSev = nextSevRaw as 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+      const overrideReason = String(b.severity_override.reason || '').trim();
+      if (overrideReason.length < 4) {
+        return NextResponse.json(
+          { error: 'Please provide a brief reason (min 4 characters) for overriding AI severity.' },
+          { status: 400 }
+        );
+      }
+      let existingAiJson: Record<string, any> = {};
+      if (existing.ai_extracted_json) {
+        try {
+          existingAiJson = JSON.parse(existing.ai_extracted_json);
+        } catch {}
+      }
+      const existingSmart = existingAiJson.smart_severity || {};
+      const fromSeverity = String(existingSmart.severity || existing.priority || 'MEDIUM').toUpperCase();
+      const overrideSlaHours =
+        nextSev === 'CRITICAL' ? 4 : nextSev === 'HIGH' ? 12 : nextSev === 'MEDIUM' ? 24 : 48;
+      data.priority = nextSev;
+      data.urgency =
+        nextSev === 'CRITICAL'
+          ? 'EMERGENCY'
+          : nextSev === 'HIGH'
+            ? 'HIGH'
+            : nextSev === 'MEDIUM'
+              ? 'MEDIUM'
+              : 'LOW';
+      if (!b.due_at) {
+        data.sla_deadline = new Date(Date.now() + overrideSlaHours * 3600000);
+      }
+      data.evidence_mode =
+        existing.evidence_mode === 'before_after'
+          ? 'before_after'
+          : nextSev === 'CRITICAL'
+            ? 'required'
+            : nextSev === 'HIGH' || nextSev === 'MEDIUM'
+              ? 'optional'
+              : 'not_required';
+      data.ai_extracted_json = JSON.stringify({
+        ...existingAiJson,
+        smart_severity: {
+          ...existingSmart,
+          severity: nextSev,
+          slaHours: overrideSlaHours,
+          suggestedPriority:
+            nextSev === 'CRITICAL' ? 'IMMEDIATE' : nextSev === 'HIGH' || nextSev === 'MEDIUM' ? 'STANDARD' : 'ROUTINE',
+          evidenceRequired: nextSev === 'CRITICAL',
+          evidencePolicy:
+            nextSev === 'CRITICAL'
+              ? 'MANDATORY'
+              : nextSev === 'HIGH' || nextSev === 'MEDIUM'
+                ? 'RECOMMENDED'
+                : 'NOT_REQUIRED',
+          adminOverride: {
+            by: auth.user.name,
+            userId: auth.user.id,
+            role: auth.user.role,
+            fromSeverity,
+            toSeverity: nextSev,
+            reason: overrideReason,
+            at: new Date().toISOString(),
+          },
+        },
+      });
+      severityOverrideMeta = { fromSeverity, toSeverity: nextSev, reason: overrideReason };
     }
 
     let resolvedOfficerRecord: {
@@ -916,6 +1229,19 @@ export async function PUT(req: NextRequest) {
       (data.assigned_officer_id && ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(existing.status)
         ? 'ASSIGNED'
         : undefined);
+    if (nextStatus === 'CLOSED' && existing.status !== 'CLOSED') {
+      const taskGate = await canCloseComplaint(existing.id);
+      if (!taskGate.canClose) {
+        return NextResponse.json(
+          {
+            error: `Cannot close complaint while ${taskGate.incomplete.length} required linked department task(s) are incomplete.`,
+            code: 'TASKS_INCOMPLETE',
+            incomplete: taskGate.incomplete,
+          },
+          { status: 409 }
+        );
+      }
+    }
     if (nextStatus) {
       if (['RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED', 'CLOSED'].includes(nextStatus)) {
         const beforeUrl = b.before_photo_url || b.before_evidence_url || null;
@@ -1033,8 +1359,44 @@ export async function PUT(req: NextRequest) {
           select: { id: true, risk_level: true, risk_score: true, reason: true, recommended_action: true },
         },
         human_reviews: { orderBy: { created_at: 'desc' }, take: 1, select: { status: true, review_reason: true } },
+        tasks: { select: { id: true, status: true, required: true, department_code: true, transfer_count: true, handoffs: { select: { id: true } } } },
       },
     });
+
+    if (severityOverrideMeta) {
+      await prisma.auditLog.create({
+        data: {
+          user_id: auth.user.id,
+          actor_type: 'HUMAN',
+          action: 'ADMIN_SEVERITY_OVERRIDE',
+          entity_type: 'Complaint',
+          entity_id: existing.id,
+          complaint_id: existing.id,
+          old_values: JSON.stringify({
+            severity: severityOverrideMeta.fromSeverity,
+            priority: existing.priority,
+            urgency: existing.urgency,
+          }),
+          new_values: JSON.stringify({
+            severity: severityOverrideMeta.toSeverity,
+            priority: updated.priority,
+            urgency: updated.urgency,
+            reason: severityOverrideMeta.reason,
+            overriddenBy: auth.user.name,
+            role: auth.user.role,
+          }),
+        },
+      });
+      await prisma.complaintEvent.create({
+        data: {
+          complaint_id: existing.id,
+          event_type: 'SEVERITY_OVERRIDDEN',
+          actor_id: auth.user.id,
+          actor_role: auth.user.role,
+          description: `Authorised ${auth.user.role} (${auth.user.name}) overrode AI severity: ${severityOverrideMeta.fromSeverity} → ${severityOverrideMeta.toSeverity}. Reason: ${severityOverrideMeta.reason}`,
+        },
+      });
+    }
 
     if (b.event) {
       await prisma.complaintEvent.create({
@@ -1235,6 +1597,56 @@ export async function PUT(req: NextRequest) {
     }
 
     await Promise.allSettled(emailTasks);
+
+    if (deptChanged || officerChanged || (nextStatus && nextStatus !== existing.status)) {
+      const citizenNotifTitle =
+        nextStatus === 'CLOSED' || nextStatus === 'RESOLUTION_REPORTED'
+          ? `Grievance Resolved • #${updated.complaint_id}`
+          : deptChanged
+            ? `Department Handoff Done • #${updated.complaint_id}`
+            : officerChanged
+              ? `Department Assigned • #${updated.complaint_id}`
+              : `Status Updated • #${updated.complaint_id}`;
+      const citizenNotifMessage =
+        nextStatus === 'CLOSED' || nextStatus === 'RESOLUTION_REPORTED'
+          ? `Your grievance #${updated.complaint_id} has been marked ${updated.status}. Please review and confirm.`
+          : deptChanged
+            ? `Your grievance #${updated.complaint_id} was handed off to ${updated.department?.name || 'the assigned department'}.`
+            : officerChanged
+              ? `${updated.assigned_officer?.user?.name || 'An officer'} (${updated.department?.name || ''}) is now assigned to #${updated.complaint_id}.`
+              : `Status changed to ${updated.status} for grievance #${updated.complaint_id}.`;
+
+      await prisma.notification
+        .create({
+          data: {
+            user_id: updated.citizen_id,
+            complaint_id: updated.id,
+            channel: 'IN_APP',
+            title: citizenNotifTitle,
+            message: citizenNotifMessage,
+            is_read: false,
+            delivery_status: 'DELIVERED',
+          },
+        })
+        .catch(() => {});
+
+      publishRealtimeEvent({
+        type:
+          nextStatus === 'CLOSED' || nextStatus === 'RESOLUTION_REPORTED'
+            ? 'COMPLAINT_RESOLVED'
+            : officerChanged
+              ? 'OFFICER_ASSIGNED'
+              : deptChanged
+                ? 'DEPT_ASSIGNED'
+                : 'TASK_HANDOFF',
+        complaintId: updated.id,
+        complaintToken: updated.complaint_id,
+        targetDepartmentId: updated.department_id,
+        targetUserId: updated.citizen_id,
+        citizenId: updated.citizen_id,
+        summary: `Case ${updated.complaint_id} updated → ${updated.status}`,
+      });
+    }
 
     const mappedUpdated = mapComplaintToUiGrievance(updated, updatedUpvotesMap);
     const updatedIsOwner = updated.citizen_id === auth.user.id;

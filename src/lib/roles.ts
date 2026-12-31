@@ -1,6 +1,7 @@
 export type ModuleId =
   | 'command'
   | 'grid'
+  | 'workflows'
   | 'charter'
   | 'ai'
   | 'agents_hub'
@@ -45,6 +46,15 @@ export const MODULES: ModuleDef[] = [
     icon: 'Table2',
     group: 'governance',
     blurb: '19-state filtering, SLA countdowns, bulk actions and clustering',
+  },
+  {
+    id: 'workflows',
+    path: '/admin/workflows',
+    label: 'Dependency Matrix & Handoffs',
+    label_mr: 'विभाग अवलंबित्व व हस्तांतरण',
+    icon: 'GitBranch',
+    group: 'operations',
+    blurb: 'Sequential dept pipelines, live SSE handoff monitor, RBAC officer desk & SLA escalations',
   },
   {
     id: 'charter',
@@ -246,16 +256,16 @@ export const ROLES: RoleDef[] = [
 
 export const ROLE_ACCESS: Record<string, ModuleId[]> = {
   clerk: ['clerk'],
-  desk_operator: ['desk', 'grid'],
-  grievance_desk: ['desk', 'grid'],
-  supervisor: ['supervisor', 'grid', 'field'],
-  field_je: ['field', 'grid'],
-  field_engineer: ['field', 'grid'],
-  senior_engineer: ['ledger', 'estimation', 'grid'],
-  senior_officer: ['ledger', 'estimation', 'grid'],
-  admin: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  executive: ['command', 'grid', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
-  auditor: ['audit', 'trace', 'grid'],
+  desk_operator: ['desk', 'grid', 'workflows'],
+  grievance_desk: ['desk', 'grid', 'workflows'],
+  supervisor: ['supervisor', 'grid', 'field', 'workflows'],
+  field_je: ['field', 'grid', 'workflows'],
+  field_engineer: ['field', 'grid', 'workflows'],
+  senior_engineer: ['ledger', 'estimation', 'grid', 'workflows'],
+  senior_officer: ['ledger', 'estimation', 'grid', 'workflows'],
+  admin: ['command', 'grid', 'workflows', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  executive: ['command', 'grid', 'workflows', 'charter', 'ai', 'agents_hub', 'agentic', 'trace', 'ledger', 'audit', 'staff', 'emails', 'extensions', 'clerk', 'desk', 'supervisor', 'field', 'estimation'],
+  auditor: ['audit', 'trace', 'grid', 'workflows'],
 };
 
 export type RoleUiAction =

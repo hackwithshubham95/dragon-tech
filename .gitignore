@@ -23,6 +23,7 @@
 
 # Backups & databases
 backups/
+data/uploads/
 *.db
 *.db-journal
 *.db-shm

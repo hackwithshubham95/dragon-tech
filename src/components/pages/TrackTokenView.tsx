@@ -10,6 +10,8 @@ import { useMeta } from '@/context/MetaContext';
 import { Button, Card, EmptyState, ErrorNote, Input } from '@/components/ui';
 import { PriorityBadge, SlaBar, StatusBadge } from '@/components/cases';
 import ComplaintRoadmapChart from '@/components/ComplaintRoadmapChart';
+import DepartmentSequenceTimeline from '@/components/DepartmentSequenceTimeline';
+import { useRealtimeEvents } from '@/lib/use-realtime';
 import { fmtDate } from '@/lib/ui-helpers';
 import CitizenShell from '@/components/CitizenShell';
 
@@ -22,14 +24,14 @@ export default function TrackTokenView() {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
 
-  const search = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token.trim()) return;
+  const runLookup = async (rawToken: string) => {
+    const clean = rawToken.trim();
+    if (!clean) return;
     setLoading(true);
     setErr('');
     setResult(null);
     try {
-      const rows = await apiGet<Grievance[]>('grievances', { token: token.trim() });
+      const rows = await apiGet<Grievance[]>('grievances', { token: clean });
       setResult(rows);
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : t('error'));
@@ -37,6 +39,20 @@ export default function TrackTokenView() {
       setLoading(false);
     }
   };
+
+  const search = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runLookup(token);
+  };
+
+  useRealtimeEvents(
+    (ev) => {
+      if (result && result.length > 0 && (!ev.complaintToken || ev.complaintToken === result[0].token)) {
+        void runLookup(result[0].token);
+      }
+    },
+    { enabled: Boolean(user && result && result.length > 0) }
+  );
 
   return (
     <CitizenShell>
@@ -134,6 +150,9 @@ export default function TrackTokenView() {
                   )
                 }
               />
+            </div>
+            <div className="mt-5">
+              <DepartmentSequenceTimeline complaintIdOrToken={g.token} showPhotos={true} />
             </div>
             <Link href={`/g/${g.id}`} className="inline-block mt-4">
               <Button variant="outline">

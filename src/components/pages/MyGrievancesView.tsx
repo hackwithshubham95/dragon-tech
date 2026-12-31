@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { FilePlus2, Inbox, RefreshCw, Search } from 'lucide-react';
 import { apiGet, type Grievance } from '@/lib/ui-api';
 import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
+import { useRealtimeEvents } from '@/lib/use-realtime';
 import { useAuth } from '@/context/AuthContext';
 import { useMeta } from '@/context/MetaContext';
 import { useI18n } from '@/lib/i18n';
@@ -27,15 +28,20 @@ export default function MyGrievancesView() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
+    if (!user?.id) {
+      setRows([]);
+      setLoading(false);
+      return;
+    }
     if (!silent) {
       setLoading(true);
       setErr('');
     }
     try {
-      const data = await apiGet<Grievance[]>(
-        'grievances',
-        user?.id ? { citizen_user_id: user.id, limit: 200 } : { limit: 200 }
-      );
+      const data = await apiGet<Grievance[]>('grievances', {
+        citizen_user_id: user.id,
+        limit: 200,
+      });
       setRows(data);
     } catch (e) {
       if (!silent) {
@@ -46,13 +52,20 @@ export default function MyGrievancesView() {
         setLoading(false);
       }
     }
-  }, [user, t]);
+  }, [user?.id, t]);
 
   useEffect(() => {
-    load(false);
+    void load(false);
   }, [load]);
 
   useSmartAutoRefresh(() => load(true));
+
+  const { connected: sseConnected } = useRealtimeEvents(
+    () => {
+      void load(true);
+    },
+    { enabled: Boolean(user?.id) }
+  );
 
   const counts = useMemo(
     () => ({
@@ -86,7 +99,20 @@ export default function MyGrievancesView() {
       <div className="space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="font-display text-[30px] leading-tight">{t('navMine')}</h1>
+            <h1 className="font-display text-[30px] leading-tight flex flex-wrap items-center gap-2.5">
+              {t('navMine')}
+              {user && (
+                <span
+                  className={`text-[10.5px] font-sans font-bold uppercase px-2 py-0.5 rounded-full border ${
+                    sseConnected
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {sseConnected ? 'Live' : 'Syncing'}
+                </span>
+              )}
+            </h1>
             <p className="text-sm text-muted mt-1">Every case you have filed, with its live stage and SLA clock.</p>
           </div>
           <div className="flex gap-2">
@@ -122,7 +148,28 @@ export default function MyGrievancesView() {
 
         {err && <ErrorNote message={err} onRetry={() => load(false)} retryLabel={t('retry')} />}
 
-        {loading ? (
+        {!user ? (
+          <Card className="p-8 text-center space-y-3">
+            <Inbox className="w-8 h-8 text-brand mx-auto" />
+            <p className="font-display text-xl">
+              {lang === 'mr'
+                ? 'तुमच्या तक्रारी पाहण्यासाठी साइन इन करा'
+                : lang === 'hi'
+                  ? 'अपनी शिकायतें देखने के लिए साइन इन करें'
+                  : 'Sign in to view your filed grievances'}
+            </p>
+            <p className="text-sm text-muted max-w-md mx-auto">
+              {lang === 'mr'
+                ? 'फक्त तुमच्या खात्यातून नोंदवलेल्या तक्रारी डेटाबेसवरून येथे दिसतील.'
+                : lang === 'hi'
+                  ? 'यहाँ केवल आपके खाते से दर्ज की गई शिकायतें डेटाबेस से दिखेंगी।'
+                  : 'Only complaints saved under your logged-in citizen account are shown here from PostgreSQL.'}
+            </p>
+            <Link href="/login" className="inline-block">
+              <Button>{t('login')}</Button>
+            </Link>
+          </Card>
+        ) : loading ? (
           <SkeletonRows n={5} />
         ) : filtered.length === 0 ? (
           <Card>

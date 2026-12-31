@@ -27,7 +27,13 @@ export interface Staff {
   name_mr: string;
   designation: string;
   department_id: string | null;
+  department_name?: string | null;
+  department_code?: string | null;
   ward_id: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  has_handoff?: boolean;
+  handoff_count?: number;
   phone: string;
   email: string;
   active_cases: number;
@@ -58,7 +64,13 @@ export interface Grievance {
   raw_category?: string;
   raw_status?: string;
   department_id: string | null;
+  department_name?: string | null;
+  department_code?: string | null;
   ward_id: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  has_handoff?: boolean;
+  handoff_count?: number;
   citizen_user_id: string | null;
   citizen_name: string;
   citizen_phone: string;
@@ -79,6 +91,7 @@ export interface Grievance {
   resolved_at: string | null;
   closed_at: string | null;
   photo_url: string | null;
+  photo_urls?: string[];
   before_photo_url?: string | null;
   before_photo_caption?: string | null;
   after_photo_url?: string | null;
@@ -110,6 +123,16 @@ export interface Grievance {
       ai_verdict?: 'LIKELY_VERIFIED' | 'NEEDS_HUMAN_REVIEW' | 'MISMATCH_SUSPECTED' | 'UNAVAILABLE' | string;
       reason?: string;
     } | null;
+    status?: string | null;
+    reason?: string | null;
+    matchesComplaint?: boolean | null;
+    issueVisible?: boolean | null;
+    isBlurry?: boolean | null;
+    isIrrelevant?: boolean | null;
+    isDuplicate?: boolean;
+    confidence?: number | null;
+    provider?: string | null;
+    modelUsed?: string | null;
   } | null;
   is_public: boolean;
   upvotes: number;
@@ -150,6 +173,43 @@ export interface Grievance {
     excluded_factors_note: string;
   };
   ai_unverified_label?: string;
+  evidence_mode?: string | null;
+  smart_severity?: {
+    severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    slaHours?: number;
+    reason: string;
+    confidence: number;
+    evidenceRequired: boolean;
+    evidencePolicy?: 'MANDATORY' | 'RECOMMENDED' | 'NOT_REQUIRED';
+    recommendedDepartment?: string;
+    recommendedDepartmentName?: string;
+    suggestedPriority?: 'IMMEDIATE' | 'STANDARD' | 'ROUTINE' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    matchedKeywords?: string[];
+    manualVerificationBypass?: boolean;
+    manualBypassReason?: string | null;
+    provider?: string;
+    modelUsed?: string;
+    aiFailed?: boolean;
+    fallbackReason?: string;
+    analyzedAt?: string;
+    adminOverride?: {
+      by: string;
+      userId?: string;
+      role: string;
+      fromSeverity: string;
+      toSeverity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+      reason: string;
+      at: string;
+    } | null;
+  } | null;
+  task_summary?: {
+    total: number;
+    completed: number;
+    blocked: number;
+    warning_issued: number;
+    loop_frozen: number;
+    can_close: boolean;
+  } | null;
 }
 
 export interface GEvent {

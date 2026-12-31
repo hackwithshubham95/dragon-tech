@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Inbox, Send, ShieldQuestion } from 'lucide-react';
+import { GitBranch, Inbox, Send, ShieldQuestion } from 'lucide-react';
 import { apiSend, type Grievance } from '@/lib/ui-api';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/context/AuthContext';
@@ -9,9 +9,10 @@ import { useMeta } from '@/context/MetaContext';
 import { Button, Card, ErrorNote, Field, Modal, Select, Tabs, Textarea } from '@/components/ui';
 import { CaseRow } from '@/components/cases';
 import AdminShell from '@/components/AdminShell';
+import TaskDependenciesCard from '@/components/TaskDependenciesCard';
 import { AccessGate, PageHead, QueueState, useCases } from './shared';
 
-type Tab = 'new' | 'routed' | 'all';
+type Tab = 'new' | 'routed' | 'loops' | 'all';
 
 export default function GrievanceDeskView() {
   const { t, lang } = useI18n();
@@ -21,6 +22,7 @@ export default function GrievanceDeskView() {
 
   const [tab, setTab] = useState<Tab>('new');
   const [active, setActive] = useState<Grievance | null>(null);
+  const [depCase, setDepCase] = useState<Grievance | null>(null);
   const [deptId, setDeptId] = useState('');
   const [priority, setPriority] = useState('medium');
   const [assignee, setAssignee] = useState('');
@@ -30,7 +32,16 @@ export default function GrievanceDeskView() {
 
   const newCases = useMemo(() => rows.filter((g) => g.stage === 'registered' || g.stage === 'triaged'), [rows]);
   const routed = useMemo(() => rows.filter((g) => ['assigned', 'inspection'].includes(g.stage)), [rows]);
-  const list = tab === 'new' ? newCases : tab === 'routed' ? routed : rows;
+  const loopCases = useMemo(
+    () =>
+      rows.filter(
+        (g) =>
+          g.task_summary &&
+          (g.task_summary.total > 0 || g.task_summary.warning_issued > 0 || g.task_summary.loop_frozen > 0)
+      ),
+    [rows]
+  );
+  const list = tab === 'new' ? newCases : tab === 'routed' ? routed : tab === 'loops' ? loopCases : rows;
 
   const engineers = meta.staff.filter((s) => ['field_engineer', 'field_je'].includes(s.designation));
 
@@ -91,6 +102,7 @@ export default function GrievanceDeskView() {
             items={[
               { id: 'new', label: 'Awaiting triage', count: newCases.length },
               { id: 'routed', label: 'Routed', count: routed.length },
+              { id: 'loops', label: 'Dependencies & Loops', count: loopCases.length },
               { id: 'all', label: t('all'), count: rows.length },
             ]}
           />
@@ -103,27 +115,79 @@ export default function GrievanceDeskView() {
           onRetry={reload}
           emptyIcon={<ShieldQuestion className="w-7 h-7" />}
           emptyTitle={t('noData')}
-          emptyHint="Every registered grievance has been routed. Well done."
+          emptyHint={
+            tab === 'loops'
+              ? 'No complaints have linked department tasks yet. Switch to All or Awaiting triage and click Dependencies & Loops on any case.'
+              : 'Every registered grievance has been routed. Well done.'
+          }
         >
           <div className="space-y-3">
             {list.map((g, i) => (
               <div key={g.id} className="relative">
                 <CaseRow g={g} to={`/admin/case/${g.id}`} index={i} />
-                {(g.stage === 'registered' || g.stage === 'triaged') && (
+                <div className="mt-2 ml-1 flex flex-wrap items-center gap-2">
+                  {(g.stage === 'registered' || g.stage === 'triaged') && (
+                    <button
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openCase(g);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-night text-white text-[12px] font-bold hover:bg-night-2 transition cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" /> {t('routeCase')}
+                    </button>
+                  )}
                   <button
                     onClick={(e) => {
                       e.preventDefault();
-                      openCase(g);
+                      setDepCase(g);
                     }}
-                    className="mt-2 ml-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-night text-white text-[12px] font-bold hover:bg-night-2 transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand/30 bg-brand-50 text-brand text-[12px] font-bold hover:bg-brand/10 transition cursor-pointer"
                   >
-                    <Send className="w-3.5 h-3.5" /> {t('routeCase')}
+                    <GitBranch className="w-3.5 h-3.5" /> Dependencies &amp; Loops
                   </button>
-                )}
+                  {g.task_summary && g.task_summary.loop_frozen > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10.5px] font-bold uppercase">
+                      LOOP FROZEN ({g.task_summary.loop_frozen})
+                    </span>
+                  )}
+                  {g.task_summary && g.task_summary.warning_issued > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 border border-orange-300 text-[10.5px] font-bold">
+                      WARN #1 ({g.task_summary.warning_issued})
+                    </span>
+                  )}
+                  {g.task_summary && g.task_summary.total > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${
+                        g.task_summary.can_close
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-50 text-amber-900 border-amber-200'
+                      }`}
+                    >
+                      Tasks {g.task_summary.completed}/{g.task_summary.total}
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
           </div>
         </QueueState>
+
+        <Modal
+          open={!!depCase}
+          onClose={() => setDepCase(null)}
+          title={`Dependencies & Loops · ${depCase?.token || ''}`}
+          wide
+        >
+          {depCase && (
+            <div className="space-y-3">
+              <TaskDependenciesCard
+                complaintId={depCase.id}
+                onChanged={() => reload()}
+              />
+            </div>
+          )}
+        </Modal>
 
         <Modal open={!!active} onClose={() => setActive(null)} title={`${t('routeCase')} · ${active?.token || ''}`}>
           {active && (
