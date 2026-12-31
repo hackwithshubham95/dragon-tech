@@ -11,6 +11,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
+import { SAFE_FILENAME_RE } from './image-storage';
 
 export interface EvidenceSubmissionInput {
   complaintId: string;
@@ -62,6 +63,8 @@ function collectGoogleVisionKeys(): string[] {
     process.env.GEMINI_API_KEY || '',
     process.env.GEMINI_API_KEY_2 || '',
     process.env.GEMINI_API_KEY_3 || '',
+    process.env.GEMINI_API_KEY_4 || '',
+    process.env.GEMINI_API_KEY_5 || '',
     process.env.AI_PROVIDER_KEY || '',
     ...(process.env.GEMINI_API_KEYS || '').split(','),
   ];
@@ -120,7 +123,21 @@ async function loadImageBytes(raw?: string | null): Promise<{ buffer: Buffer; mi
     };
   }
 
-  // 2. Local public/ file (/images/..., /uploads/...)
+  // 2. Protected local evidence upload (/api/evidence/file/<uuid>.<ext>)
+  const apiEvMatch = s.match(/^\/api\/evidence\/file\/([^/?#]+)$/i);
+  if (apiEvMatch && SAFE_FILENAME_RE.test(apiEvMatch[1])) {
+    const uploadRoot = path.resolve(process.cwd(), 'data', 'uploads', 'evidence');
+    const abs = path.resolve(uploadRoot, apiEvMatch[1]);
+    if (abs.startsWith(uploadRoot) && fs.existsSync(abs)) {
+      const stat = fs.statSync(abs);
+      if (stat.isFile() && stat.size <= 8 * 1024 * 1024) {
+        return { buffer: fs.readFileSync(abs), mimeType: guessMimeFromPath(abs) };
+      }
+    }
+    return null;
+  }
+
+  // 3. Local public/ file (/images/..., /uploads/...)
   if (s.startsWith('/') && !s.startsWith('//')) {
     const safeRel = path.normalize(s).replace(/^(\.\.(\/|\\|$))+/, '').replace(/^[/\\]+/, '');
     const publicRoot = path.resolve(process.cwd(), 'public');
@@ -157,6 +174,14 @@ function bufferFromInput(raw: string): Buffer {
   const dataUrlMatch = s.match(/^data:[^;]+;base64,(.+)$/i);
   if (dataUrlMatch) {
     return Buffer.from(dataUrlMatch[1], 'base64');
+  }
+  const apiEvMatch = s.match(/^\/api\/evidence\/file\/([^/?#]+)$/i);
+  if (apiEvMatch && SAFE_FILENAME_RE.test(apiEvMatch[1])) {
+    const uploadRoot = path.resolve(process.cwd(), 'data', 'uploads', 'evidence');
+    const abs = path.resolve(uploadRoot, apiEvMatch[1]);
+    if (abs.startsWith(uploadRoot) && fs.existsSync(abs)) {
+      return fs.readFileSync(abs);
+    }
   }
   if (s.startsWith('/') && !s.startsWith('//')) {
     const safeRel = path.normalize(s).replace(/^(\.\.(\/|\\|$))+/, '').replace(/^[/\\]+/, '');
@@ -351,13 +376,14 @@ export async function runGeminiVisionBeforeAfterCheck(params: {
     'You are an impartial municipal grievance photo verifier for an Indian city portal.',
     `Complaint category: "${params.category}". Location: "${params.location || 'Unspecified'}".`,
     'Image 1 is the BEFORE photo uploaded by the citizen. Image 2 is the AFTER completion photo uploaded by the officer.',
+    'IMPORTANT SCENARIO: If Image 1 shows a defect (e.g. a pothole, broken streetlight, garbage dump, open drain) and Image 2 shows NO defect, DO NOT automatically mark it verified — check whether Image 2 is actually the SAME location!',
     'Carefully inspect both images and check:',
-    '1. same_issue_type: Do both images relate to the same civic infrastructure type matching the complaint (e.g., road/pothole vs road, streetlight vs streetlight, garbage vs clean corner, water pipe vs pipe, drain vs drain)? Set false if Image 2 is completely unrelated (e.g., wrong civic subject, selfie, indoor object, blank screen).',
-    '2. same_location_likely: Do visual surroundings/materials suggest the same or plausible site? Use null if camera angle is too different to tell.',
-    '3. repair_visible: Does Image 2 genuinely look improved/repaired compared to Image 1? Use false if the exact same problem is still unresolved or Image 2 is identical to Image 1.',
-    '4. ai_verdict: "LIKELY_VERIFIED" if same issue type and genuine repair appears done; "MISMATCH_SUSPECTED" if unrelated subject, clearly different incompatible place, or same unfixed problem; otherwise "NEEDS_HUMAN_REVIEW".',
-    'Note: Never claim fraud with certainty. Respond ONLY with a raw JSON object matching this exact schema:',
-    '{"same_issue_type":boolean|null,"same_location_likely":boolean|null,"repair_visible":boolean|null,"confidence":number,"before_summary":"short 1-sentence description","after_summary":"short 1-sentence description","ai_verdict":"LIKELY_VERIFIED"|"NEEDS_HUMAN_REVIEW"|"MISMATCH_SUSPECTED","reason":"short 1-2 sentence explanation"}',
+    '1. same_issue_type: Do both images show the same civic infrastructure type matching the complaint (e.g., road vs road, streetlight vs streetlight, garbage corner vs clean corner, pipe vs pipe, drain vs drain)? Set false if unrelated (selfie, indoor room, random object, blank screen).',
+    '2. same_location_likely: Compare background surroundings & fixed landmarks (buildings, compound walls, poles, trees, signage, curbs, road edge/texture, shopfronts). Set false if surroundings clearly belong to a DIFFERENT place/street even if the road is clean! Use null if camera angle is too tight/different to judge.',
+    '3. repair_visible: If the defect is gone in Image 2, check for genuine repair evidence (fresh asphalt/concrete patch, filled cavity, new fixture, cleared waste). Set false if the exact same unfixed defect remains or Image 2 is identical to Image 1.',
+    '4. ai_verdict: "LIKELY_VERIFIED" ONLY if same issue type, plausible same surroundings, and genuine repair appears done; "MISMATCH_SUSPECTED" if unrelated subject, clearly different surroundings/street, or same unfixed problem; otherwise "NEEDS_HUMAN_REVIEW".',
+    'Note: Never accuse fraud with certainty. Respond ONLY with a raw JSON object matching this exact schema:',
+    '{"same_issue_type":boolean|null,"same_location_likely":boolean|null,"repair_visible":boolean|null,"confidence":number,"before_summary":"short 1-sentence description including surroundings","after_summary":"short 1-sentence description including surroundings/patch","ai_verdict":"LIKELY_VERIFIED"|"NEEDS_HUMAN_REVIEW"|"MISMATCH_SUSPECTED","reason":"short 1-2 sentence explanation"}',
   ].join('\n');
 
   const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'];
@@ -530,15 +556,21 @@ async function evaluateEvidenceChecks(params: {
     }
   }
 
-  // 3. GPS Haversine distance check
+  // 3. GPS Haversine distance check (against complaint site GPS, or citizen BEFORE photo GPS if complaint lacks GPS)
+  const beforeEv = Array.isArray(complaint.evidence)
+    ? complaint.evidence.find((e: any) => String(e?.role || '').toUpperCase() === 'BEFORE')
+    : null;
   let distanceKm: number | null = null;
   if (effectiveLat != null && effectiveLng != null) {
-    if (complaint.latitude != null && complaint.longitude != null) {
-      distanceKm = Math.round(haversineKm(complaint.latitude, complaint.longitude, effectiveLat, effectiveLng) * 100) / 100;
+    const refLat = complaint.latitude != null ? complaint.latitude : beforeEv?.exif_lat ?? null;
+    const refLng = complaint.longitude != null ? complaint.longitude : beforeEv?.exif_lng ?? null;
+    const refLabel = complaint.latitude != null ? 'reported complaint location' : 'citizen BEFORE photo GPS';
+    if (refLat != null && refLng != null) {
+      distanceKm = Math.round(haversineKm(refLat, refLng, effectiveLat, effectiveLng) * 100) / 100;
       if (distanceKm > 0.5) {
-        suspicious.push(`Location mismatch: photo GPS is ${distanceKm} km away from the reported complaint location.`);
+        suspicious.push(`Location mismatch: photo GPS is ${distanceKm} km away from the ${refLabel}.`);
       } else {
-        matched.push(`Location verified within ${distanceKm} km of reported site.`);
+        matched.push(`Location verified within ${distanceKm} km of ${refLabel}.`);
       }
     } else {
       matched.push(`Photo includes GPS metadata (${effectiveLat.toFixed(4)}, ${effectiveLng.toFixed(4)}).`);
@@ -548,9 +580,6 @@ async function evaluateEvidenceChecks(params: {
   }
 
   // 4. Timestamp consistency check
-  const beforeEv = Array.isArray(complaint.evidence)
-    ? complaint.evidence.find((e: any) => String(e?.role || '').toUpperCase() === 'BEFORE')
-    : null;
   let parsedCapturedAt: Date | null = null;
   if (effectiveCapturedAt) {
     const d = new Date(effectiveCapturedAt);

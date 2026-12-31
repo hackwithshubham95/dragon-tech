@@ -7,9 +7,11 @@ import {
   ArrowLeft,
   Building2,
   CalendarClock,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   FileText,
+  ImagePlus,
   IndianRupee,
   Mail,
   MapPin,
@@ -19,8 +21,11 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Trash2,
+  Upload,
   UserRound,
 } from 'lucide-react';
+import { fileToBase64, validateClientImageFile } from '@/components/SmartEvidenceUpload';
 import {
   apiGet,
   apiSend,
@@ -73,6 +78,12 @@ export default function CaseFileView({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyErr, setVerifyErr] = useState('');
+  const [completionFile, setCompletionFile] = useState<File | null>(null);
+  const [completionPreview, setCompletionPreview] = useState('');
+  const [completionNote, setCompletionNote] = useState('');
+  const [completionBusy, setCompletionBusy] = useState(false);
+  const [completionErr, setCompletionErr] = useState('');
+  const [completionMsg, setCompletionMsg] = useState('');
   const [workUpdates, setWorkUpdates] = useState<WorkUpdateRecord[]>([]);
   const [workUpdateOpen, setWorkUpdateOpen] = useState(false);
   const [updateToast, setUpdateToast] = useState('');
@@ -130,8 +141,79 @@ export default function CaseFileView({ id }: { id: string }) {
 
   useSmartAutoRefresh(() => load(true), {
     enabled: Boolean(id),
-    paused: busy || Boolean(emailBusyId) || verifyBusy || workUpdateOpen,
+    paused: busy || Boolean(emailBusyId) || verifyBusy || completionBusy || workUpdateOpen,
   });
+
+  useEffect(() => {
+    return () => {
+      if (completionPreview && completionPreview.startsWith('blob:')) {
+        URL.revokeObjectURL(completionPreview);
+      }
+    };
+  }, [completionPreview]);
+
+  const clearCompletionSelection = () => {
+    if (completionPreview && completionPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(completionPreview);
+    }
+    setCompletionFile(null);
+    setCompletionPreview('');
+    setCompletionErr('');
+  };
+
+  const handleCompletionFileSelect = (file: File | null) => {
+    setCompletionErr('');
+    setCompletionMsg('');
+    if (!file) {
+      clearCompletionSelection();
+      return;
+    }
+    const validationError = validateClientImageFile(file);
+    if (validationError) {
+      setCompletionErr(validationError);
+      return;
+    }
+    if (completionPreview && completionPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(completionPreview);
+    }
+    setCompletionFile(file);
+    setCompletionPreview(URL.createObjectURL(file));
+  };
+
+  const uploadCompletionPhoto = async () => {
+    if (!g || !completionFile) return;
+    setCompletionBusy(true);
+    setCompletionErr('');
+    setCompletionMsg('');
+    try {
+      const fileBase64 = await fileToBase64(completionFile);
+      const res = await fetch(`/api/complaints/${encodeURIComponent(g.id)}/completion-photo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileBase64,
+          fileName: completionFile.name,
+          contentType: completionFile.type || 'image/jpeg',
+          note: completionNote.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setCompletionErr(data?.error || 'Could not upload or verify completion photo.');
+        return;
+      }
+      const verdict = data?.verification?.verdict || 'UNCERTAIN';
+      const summary = data?.verification?.summary || 'Completion photo uploaded and analyzed.';
+      setCompletionMsg(`Verification verdict: ${verdict}. ${summary}`);
+      clearCompletionSelection();
+      setCompletionNote('');
+      await load(true);
+    } catch (e) {
+      setCompletionErr(e instanceof Error ? e.message : 'Completion photo upload failed.');
+    } finally {
+      setCompletionBusy(false);
+    }
+  };
 
   const runAiPhotoVerification = async () => {
     if (!g) return;
@@ -535,11 +617,12 @@ export default function CaseFileView({ id }: { id: string }) {
           </Card>
 
           <div className="space-y-5">
-            {(g.before_photo_url || g.after_photo_url || g.photo_url) && (
+            {(g.before_photo_url || g.after_photo_url || g.photo_url || !readOnly) && (
               <Card className="p-5">
                 <h2 className="font-display text-xl mb-3">
                   {g.after_photo_url ? 'Before & After Evidence' : t('evidence')}
                 </h2>
+                {(g.before_photo_url || g.after_photo_url || g.photo_url) && (
                 <div className={cx('grid gap-3', g.after_photo_url ? 'sm:grid-cols-2' : 'grid-cols-1')}>
                   {(g.before_photo_url || g.photo_url) && (
                     <a
@@ -590,6 +673,116 @@ export default function CaseFileView({ id }: { id: string }) {
                     </a>
                   )}
                 </div>
+                )}
+
+                {!readOnly && (
+                  <div className={cx('rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3', (g.before_photo_url || g.after_photo_url || g.photo_url) && 'mt-4')}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[13px] font-bold text-emerald-950 flex items-center gap-1.5">
+                        <Camera className="w-4 h-4 text-emerald-700" />
+                        Upload Work Completion Photo (AFTER)
+                      </p>
+                      <span className="text-[10.5px] font-semibold text-emerald-800 bg-white/80 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Auto AI &amp; Metadata Check
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] text-emerald-900/80 leading-snug">
+                      Upload a photo of the completed work (JPG, PNG, or WEBP, max 5 MB). Our verifier extracts EXIF GPS, capture time, duplicate hash, and checks background surroundings &amp; fresh repair marks against the citizen&apos;s BEFORE photo.
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 px-3 py-2 text-[12px] font-bold text-emerald-900 transition">
+                        <ImagePlus className="w-4 h-4 text-emerald-700" />
+                        {completionFile ? 'Change photo' : g.after_photo_url ? 'Upload new AFTER photo' : 'Choose completion photo'}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          capture="environment"
+                          className="sr-only"
+                          disabled={completionBusy}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            e.target.value = '';
+                            handleCompletionFileSelect(f);
+                          }}
+                        />
+                      </label>
+                      {completionFile && (
+                        <button
+                          type="button"
+                          onClick={clearCompletionSelection}
+                          disabled={completionBusy}
+                          className="inline-flex items-center gap-1 rounded-lg border border-line bg-white hover:bg-rose-50 hover:text-rose-700 px-2.5 py-2 text-[11.5px] font-semibold text-muted transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Remove
+                        </button>
+                      )}
+                    </div>
+
+                    {completionPreview && (
+                      <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-white p-2.5">
+                        <img
+                          src={completionPreview}
+                          alt="Selected completion photo preview"
+                          className="w-24 h-20 object-cover rounded-md border border-line shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 text-[11.5px]">
+                          <p className="font-bold text-ink truncate">{completionFile?.name}</p>
+                          <p className="text-muted mt-0.5">
+                            {completionFile ? `${(completionFile.size / 1024).toFixed(0)} KB · ${completionFile.type || 'image/jpeg'}` : ''}
+                          </p>
+                          <p className="text-emerald-800 mt-1 text-[11px]">
+                            Ready to upload and compare against citizen BEFORE photo.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <Textarea
+                      value={completionNote}
+                      onChange={(e) => setCompletionNote(e.target.value)}
+                      placeholder="Optional work completion note (e.g., Pothole filled with hot-mix asphalt at reported location)"
+                      className="min-h-[58px] bg-white text-[12px]"
+                      disabled={completionBusy}
+                    />
+
+                    {completionErr && (
+                      <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-800">
+                        {completionErr}
+                      </div>
+                    )}
+                    {completionMsg && (
+                      <div
+                        className={cx(
+                          'rounded-lg border px-3 py-2 text-[12px] font-medium',
+                          completionMsg.includes('MATCHED')
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                            : completionMsg.includes('SUSPICIOUS')
+                              ? 'border-rose-300 bg-rose-50 text-rose-900'
+                              : 'border-amber-300 bg-amber-50 text-amber-900'
+                        )}
+                      >
+                        {completionMsg}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        size="sm"
+                        loading={completionBusy}
+                        disabled={!completionFile || completionBusy}
+                        onClick={uploadCompletionPhoto}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload &amp; Verify Completion Photo
+                      </Button>
+                      <span className="text-[10.5px] text-muted italic">
+                        Missing metadata requests clearer proof rather than blaming the officer.
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {(g.before_photo_url || g.photo_url) && g.after_photo_url && (
                   <div className="mt-4 pt-4 border-t border-line space-y-3">
@@ -645,7 +838,7 @@ export default function CaseFileView({ id }: { id: string }) {
                             </p>
                           </div>
                           <div className="rounded-lg bg-white border border-line px-2.5 py-2">
-                            <p className="text-[10px] uppercase tracking-wider font-bold text-muted">Same Location</p>
+                            <p className="text-[10px] uppercase tracking-wider font-bold text-muted">Same Place &amp; Background</p>
                             <p className="font-bold mt-0.5 text-ink">
                               {g.evidence_verification.distanceKm != null
                                 ? `${g.evidence_verification.distanceKm} km apart`
