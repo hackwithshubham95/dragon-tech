@@ -2,6 +2,7 @@
 // + Extension 05 (Silent Citizen Reminders — silence NEVER counts as closure!)
 
 import { prisma } from '@/lib/prisma';
+import { EmailService } from './email-service';
 import { parseEscalationHours } from './live-policy-engine';
 
 const LEVEL_OWNERS: Record<number, { role: string; name: string }> = {
@@ -264,32 +265,130 @@ export async function processEscalationCycle(targetComplaintId?: string) {
 
 /**
  * Extension 05 — Silent Citizen Safeguard:
- * Sends reminder notifications & flags urgent unanswered cases for human review.
+ * - Non-sensitive complaint with unanswered feedback email -> sends reminder EMAIL + in-app Notification.
+ * - Sensitive complaint with unanswered feedback email -> pauses automated reminders, flags for Senior Officer
+ *   to assign a human reviewer (deduplicated PENDING HumanReview row + Senior Officer alert email).
  * SILENCE NEVER COUNTS AS AGREEMENT OR CLOSES A CASE!
  */
-export async function processSilentCitizens() {
+export async function processSilentCitizens(options?: {
+  complaintId?: string;
+  minHoursSilent?: number;
+}) {
   const clock = await getSimulatedClock();
+  const minHours = options?.minHoursSilent ?? 24;
+  const where: any = {
+    status: { in: ['WAITING_FOR_CITIZEN_INFORMATION', 'CITIZEN_NOTIFIED', 'RESOLUTION_REPORTED'] },
+  };
+  if (options?.complaintId) {
+    const key = String(options.complaintId).trim();
+    where.OR = [{ id: key }, { complaint_id: key }, { complaint_id: key.toUpperCase() }];
+  }
+
   const candidates = await prisma.complaint.findMany({
-    where: {
-      status: { in: ['WAITING_FOR_CITIZEN_INFORMATION', 'CITIZEN_NOTIFIED', 'RESOLUTION_REPORTED'] },
-    },
-    include: { citizen: true },
+    where,
+    include: { citizen: true, department: { select: { name: true } } },
   });
 
   const reminded: any[] = [];
   for (const c of candidates) {
     const waitingSince = c.awaiting_citizen_reply_since || c.updated_at;
-    const hoursSilent = Math.round((clock.effectiveNow.getTime() - waitingSince.getTime()) / 3600_000);
-    if (hoursSilent < 24 && c.reminder_count > 0) continue;
+    const hoursSilent = Math.max(
+      0,
+      Math.round((clock.effectiveNow.getTime() - waitingSince.getTime()) / 3600_000)
+    );
+    if (!options?.complaintId && hoursSilent < minHours && c.reminder_count > 0) continue;
 
-    const isUrgent = c.urgency === 'HIGH' || c.urgency === 'EMERGENCY' || c.priority === 'CRITICAL' || c.sensitive_flag;
+    const isSensitive = Boolean(c.sensitive_flag || c.identity_protection_flag);
+
+    if (isSensitive) {
+      // Sensitive case: Senior Officer must assign a person (Human Review) to verify resolution.
+      let review = await prisma.humanReview.findFirst({
+        where: {
+          complaint_id: c.id,
+          status: 'PENDING',
+          review_reason: { contains: 'SILENT_CITIZEN_SENSITIVE' },
+        },
+        orderBy: { created_at: 'desc' },
+      });
+
+      const createdNewReview = !review;
+      if (!review) {
+        review = await prisma.humanReview.create({
+          data: {
+            complaint_id: c.id,
+            review_reason: `[SILENT_CITIZEN_SENSITIVE] No citizen response to feedback email after work completion (${hoursSilent}h). Senior Officer must assign a person to verify resolution on site.`,
+            recommendation: 'ASSIGN_RESOLUTION_VERIFIER',
+            status: 'PENDING',
+          },
+        });
+      }
+
+      await prisma.complaint.update({
+        where: { id: c.id },
+        data: {
+          human_intervention_required: true,
+          awaiting_citizen_reply_since: waitingSince,
+        },
+      });
+
+      if (createdNewReview) {
+        await prisma.complaintEvent.create({
+          data: {
+            complaint_id: c.id,
+            event_type: 'SENSITIVE_NO_FEEDBACK_REVIEW_CREATED',
+            actor_role: 'SYSTEM',
+            description: `Sensitive complaint #${c.complaint_id} received no citizen feedback (${hoursSilent}h). Routed to Senior Officer to assign a human reviewer to verify resolution.`,
+          },
+        });
+
+        const seniors = await prisma.user.findMany({
+          where: { role: { in: ['SENIOR_OFFICER', 'ADMIN'] } },
+          select: { id: true, role: true },
+          take: 10,
+        });
+        const targets = seniors.some((u) => u.role === 'SENIOR_OFFICER')
+          ? seniors.filter((u) => u.role === 'SENIOR_OFFICER')
+          : seniors;
+        for (const tUser of targets) {
+          await prisma.notification.create({
+            data: {
+              user_id: tUser.id,
+              complaint_id: c.id,
+              channel: 'IN_APP',
+              title: `Assign Reviewer: Sensitive Case #${c.complaint_id}`,
+              message: `Citizen has not replied to the feedback email (${hoursSilent}h). Assign a staff member (Human Review) to verify whether the issue is resolved.`,
+            },
+          });
+        }
+      }
+
+      const emailRes = await EmailService.notifySeniorOfficerSilentSensitive(
+        c.id,
+        review.id,
+        hoursSilent
+      ).catch(() => ({ success: false, status: 'FAILED' as const }));
+
+      reminded.push({
+        complaint_id: c.complaint_id,
+        sensitive: true,
+        action: 'SENIOR_OFFICER_HUMAN_REVIEW',
+        reviewId: review.id,
+        createdNewReview,
+        statusStill: c.status,
+        autoClosed: false,
+        emailStatus: emailRes.status,
+      });
+      continue;
+    }
+
+    // Non-sensitive case: send feedback reminder EMAIL + in-app Notification
+    const nextReminderCount = (c.reminder_count || 0) + 1;
     await prisma.complaint.update({
       where: { id: c.id },
       data: {
-        reminder_count: { increment: 1 },
+        reminder_count: nextReminderCount,
         last_reminder_at: clock.effectiveNow,
         awaiting_citizen_reply_since: waitingSince,
-        ...(isUrgent ? { human_intervention_required: true } : {}),
       },
     });
 
@@ -298,28 +397,33 @@ export async function processSilentCitizens() {
         user_id: c.citizen_id,
         complaint_id: c.id,
         channel: 'IN_APP',
-        title: `Reminder: Reply Requested on #${c.complaint_id}`,
-        message: 'We have not heard back yet. Silence never closes your complaint — please confirm or share missing details.',
+        title: `Reminder #${nextReminderCount}: Feedback Requested on #${c.complaint_id}`,
+        message: 'We have not heard back yet. Silence never closes your complaint — please rate the completed work or reopen if unresolved.',
       },
     });
 
-    if (isUrgent) {
-      await prisma.humanReview.create({
-        data: {
-          complaint_id: c.id,
-          review_reason: `[SILENT_CITIZEN_URGENT] Citizen silent for ${hoursSilent}h on urgent case #${c.complaint_id}. Silence NEVER counts as closure — flagged for human outreach.`,
-          recommendation: 'MANUAL_PHONE_FOLLOWUP',
-          status: 'PENDING',
-        },
-      });
-    }
+    await prisma.complaintEvent.create({
+      data: {
+        complaint_id: c.id,
+        event_type: 'FEEDBACK_REMINDER_SENT',
+        actor_role: 'SYSTEM',
+        description: `Non-sensitive complaint #${c.complaint_id}: sent Feedback Reminder #${nextReminderCount} to citizen after ${hoursSilent}h without reply.`,
+      },
+    });
+
+    const emailRes = await EmailService.notifyCitizenFeedbackReminder(
+      c.id,
+      nextReminderCount
+    ).catch(() => ({ success: false, status: 'FAILED' as const }));
 
     reminded.push({
       complaint_id: c.complaint_id,
+      sensitive: false,
+      action: 'CITIZEN_REMINDER_EMAIL',
       statusStill: c.status,
       autoClosed: false,
-      urgentFlaggedForHuman: isUrgent,
-      reminderCount: (c.reminder_count || 0) + 1,
+      reminderCount: nextReminderCount,
+      emailStatus: emailRes.status,
     });
   }
 

@@ -17,6 +17,7 @@ import {
   EmailNotificationType,
   renderAssignmentEmail,
   renderCitizenComplaintReceivedEmail,
+  renderCitizenFeedbackReminderEmail,
   renderCitizenFeedbackRequestEmail,
   renderCitizenRegistrationEmail,
   renderCitizenStatusChangeEmail,
@@ -24,6 +25,7 @@ import {
   renderNewComplaintAdminEmail,
   renderNewComplaintOfficerEmail,
   renderOfficerVerificationEmail,
+  renderSeniorOfficerReviewAlertEmail,
   renderVerifiedOfficerBacklogEmail,
   renderWorkUpdateReportEmail,
   stripHeaderNewlines,
@@ -2421,6 +2423,148 @@ export class EmailService {
     } catch (err) {
       const f = fallbackFail(err);
       return { citizen: f, admin: f };
+    }
+  }
+
+  /**
+   * Sends a feedback reminder email for a non-sensitive complaint whose citizen
+   * has not replied to the initial completion feedback email.
+   */
+  static async notifyCitizenFeedbackReminder(
+    complaintId: string,
+    reminderNumber = 1
+  ): Promise<EmailSendResult> {
+    const providerStatus = getEmailProviderStatus();
+    try {
+      const c = await prisma.complaint.findUnique({
+        where: { id: complaintId },
+        include: {
+          citizen: { select: { id: true, name: true, email: true } },
+          department: { select: { name: true } },
+        },
+      });
+      if (!c) {
+        return { success: false, status: 'FAILED', provider: providerStatus.provider, error: 'Complaint not found' };
+      }
+      if (c.sensitive_flag || c.identity_protection_flag) {
+        return { success: true, status: 'SKIPPED_INTERNAL', provider: providerStatus.provider };
+      }
+
+      const citizenEmail = String(c.citizen?.email || '').trim().toLowerCase();
+      if (!isValidEmailAddress(citizenEmail) || isSyntheticNonRoutableEmail(citizenEmail)) {
+        return { success: true, status: 'SKIPPED_NO_RECIPIENT', provider: providerStatus.provider };
+      }
+
+      const feedbackUrl = `${getAppBaseUrl()}/g/${encodeURIComponent(c.id)}`;
+      const tpl = renderCitizenFeedbackReminderEmail({
+        recipientName: c.citizen?.name || 'Citizen',
+        complaintToken: c.complaint_id,
+        category: c.category,
+        departmentName: c.department?.name || null,
+        feedbackUrl,
+        reminderNumber,
+        simulated: providerStatus.mode !== 'real',
+        language: c.language || 'en',
+      });
+
+      return await this.sendTransactionalEmail({
+        complaintId: c.id,
+        complaintToken: c.complaint_id,
+        recipientEmail: citizenEmail,
+        recipientUserId: c.citizen?.id || null,
+        recipientRole: 'CITIZEN',
+        notificationType: 'FEEDBACK_REMINDER_CITIZEN',
+        subject: tpl.subject,
+        html: tpl.html,
+        idempotencyKey: `FEEDBACK_REMINDER:${c.id}:R${reminderNumber}`,
+      });
+    } catch (err) {
+      return {
+        success: false,
+        status: 'FAILED',
+        provider: providerStatus.provider,
+        error: sanitizeEmailError(err),
+      };
+    }
+  }
+
+  /**
+   * Alerts Senior Officer (or Admin fallback) to assign a human reviewer when a
+   * sensitive complaint has received no citizen response after work completion.
+   * Strictly omits citizen PII and sensitive descriptions.
+   */
+  static async notifySeniorOfficerSilentSensitive(
+    complaintId: string,
+    reviewId: string,
+    hoursSilent = 0
+  ): Promise<EmailSendResult> {
+    const providerStatus = getEmailProviderStatus();
+    try {
+      const c = await prisma.complaint.findUnique({
+        where: { id: complaintId },
+        include: { department: { select: { name: true } } },
+      });
+      if (!c) {
+        return { success: false, status: 'FAILED', provider: providerStatus.provider, error: 'Complaint not found' };
+      }
+
+      let recipientEmail = '';
+      let recipientUserId: string | null = null;
+      const seniors = await prisma.user.findMany({
+        where: { role: { in: ['SENIOR_OFFICER', 'ADMIN'] } },
+        select: { id: true, email: true, role: true },
+        orderBy: { created_at: 'asc' },
+        take: 15,
+      });
+      const seniorMatch = seniors.find(
+        (u) => u.role === 'SENIOR_OFFICER' && isValidEmailAddress(u.email) && !isSyntheticNonRoutableEmail(u.email)
+      );
+      const envAdmin = getAdminNotificationEmail().toLowerCase();
+      const adminMatch = seniors.find(
+        (u) => u.role === 'ADMIN' && isValidEmailAddress(u.email) && !isSyntheticNonRoutableEmail(u.email)
+      );
+
+      if (seniorMatch) {
+        recipientEmail = seniorMatch.email.trim().toLowerCase();
+        recipientUserId = seniorMatch.id;
+      } else if (isValidEmailAddress(envAdmin) && !isSyntheticNonRoutableEmail(envAdmin)) {
+        recipientEmail = envAdmin;
+      } else if (adminMatch) {
+        recipientEmail = adminMatch.email.trim().toLowerCase();
+        recipientUserId = adminMatch.id;
+      }
+
+      if (!recipientEmail) {
+        return { success: true, status: 'SKIPPED_NO_RECIPIENT', provider: providerStatus.provider };
+      }
+
+      const caseUrl = `${getAppBaseUrl()}/admin/case/${encodeURIComponent(c.id)}`;
+      const tpl = renderSeniorOfficerReviewAlertEmail({
+        complaintToken: c.complaint_id,
+        departmentName: c.department?.name || null,
+        hoursSilent,
+        caseUrl,
+        simulated: providerStatus.mode !== 'real',
+      });
+
+      return await this.sendTransactionalEmail({
+        complaintId: c.id,
+        complaintToken: c.complaint_id,
+        recipientEmail,
+        recipientUserId,
+        recipientRole: 'SENIOR_OFFICER',
+        notificationType: 'SENSITIVE_NO_FEEDBACK_SENIOR_ALERT',
+        subject: tpl.subject,
+        html: tpl.html,
+        idempotencyKey: `SENSITIVE_NO_FB_SENIOR:${c.id}:${reviewId}`,
+      });
+    } catch (err) {
+      return {
+        success: false,
+        status: 'FAILED',
+        provider: providerStatus.provider,
+        error: sanitizeEmailError(err),
+      };
     }
   }
 }

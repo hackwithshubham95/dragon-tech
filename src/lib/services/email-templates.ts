@@ -17,7 +17,9 @@ export type EmailNotificationType =
   | 'LOGIN_OTP'
   | 'FEEDBACK_REQUEST_CITIZEN'
   | 'WORK_UPDATE_REPORT_CITIZEN'
-  | 'WORK_UPDATE_REPORT_ADMIN';
+  | 'WORK_UPDATE_REPORT_ADMIN'
+  | 'FEEDBACK_REMINDER_CITIZEN'
+  | 'SENSITIVE_NO_FEEDBACK_SENIOR_ALERT';
 
 export function stripHeaderNewlines(raw?: string | null): string {
   return String(raw ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -1150,6 +1152,128 @@ export function renderWorkUpdateReportEmail(input: {
         input.audience === 'ADMIN'
           ? 'Copy sent to Administration upon Extension 01 officer work update.'
           : 'This same update report is also visible inside the Updates & Schemes box on your JanSahayak AI Home Page.',
+    }),
+  };
+}
+
+export function renderCitizenFeedbackReminderEmail(input: {
+  recipientName?: string | null;
+  complaintToken: string;
+  category: string;
+  departmentName?: string | null;
+  feedbackUrl: string;
+  reminderNumber: number;
+  simulated?: boolean;
+  language?: string | null;
+}): { subject: string; html: string } {
+  const lang = input.language === 'mr' || input.language === 'hi' ? input.language : 'en';
+  const safeName = escapeHtml(input.recipientName || 'Citizen');
+  const safeToken = escapeHtml(input.complaintToken);
+  const safeCategory = escapeHtml(input.category);
+  const safeDept = escapeHtml(input.departmentName || 'Municipal Department');
+  const num = Math.max(1, Math.round(input.reminderNumber));
+
+  const heading =
+    lang === 'mr'
+      ? `स्मरणपत्र #${num}: कृपया तुमचा अभिप्राय द्या`
+      : lang === 'hi'
+        ? `अनुस्मारक #${num}: कृपया अपना फ़ीडबैक दें`
+        : `Reminder #${num}: Please Share Your Feedback`;
+
+  const intro =
+    lang === 'mr'
+      ? `नमस्कार <strong>${safeName}</strong>, तक्रार <strong>#${safeToken}</strong> पूर्ण झाल्याबद्दल पाठवलेल्या अभिप्राय ईमेलला अद्याप उत्तर मिळालेले नाही. कृपया तुमचे समाधान रेट करा (1–5 ★) किंवा काम अपूर्ण असल्यास पुन्हा उघडण्याची विनंती करा.`
+      : lang === 'hi'
+        ? `नमस्ते <strong>${safeName}</strong>, शिकायत <strong>#${safeToken}</strong> पूर्ण होने के बाद भेजे गए फ़ीडबैक ईमेल का उत्तर अभी प्राप्त नहीं हुआ है। कृपया रेटिंग (1–5 ★) दें या कार्य अधूरा होने पर पुनः खोलने का अनुरोध करें।`
+        : `Hello <strong>${safeName}</strong>, we have not yet received your response to the feedback email for complaint <strong>#${safeToken}</strong>. Please rate the completed work (1–5 ★) or reopen the complaint if the issue is still not fixed.`;
+
+  const ctaLabel =
+    lang === 'mr'
+      ? 'अभिप्राय व रेटिंग द्या (1–5 ★)'
+      : lang === 'hi'
+        ? 'फ़ीडबैक व रेटिंग दें (1–5 ★)'
+        : 'Give Feedback Now (1–5 ★)';
+
+  const subject =
+    lang === 'mr'
+      ? `[JanSahayak AI] स्मरणपत्र #${num}: तक्रार #${input.complaintToken} साठी अभिप्राय द्या`
+      : lang === 'hi'
+        ? `[JanSahayak AI] अनुस्मारक #${num}: शिकायत #${input.complaintToken} पर फ़ीडबैक दें`
+        : `[JanSahayak AI] Reminder #${num}: Feedback Requested for #${input.complaintToken}`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px 0;">${intro}</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#FFFBEB;border:1px solid #FCD34D;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#92400E;width:36%;"><strong>Grievance ID</strong></td><td style="font-family:monospace;font-weight:700;color:#78350F;">${safeToken}</td></tr>
+      <tr><td style="color:#92400E;"><strong>Department</strong></td><td>${safeDept}</td></tr>
+      <tr><td style="color:#92400E;"><strong>Category</strong></td><td>${safeCategory}</td></tr>
+      <tr><td style="color:#92400E;"><strong>Reminder</strong></td><td><strong>#${num}</strong></td></tr>
+    </table>
+    <p style="margin:14px 0 0 0;font-size:12px;color:#4B5563;">
+      <strong>Important:</strong> Your silence never closes your complaint automatically. Please respond when convenient.
+    </p>
+  `;
+
+  return {
+    subject: stripHeaderNewlines(subject),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(`Reminder #${num}: confirm or reopen completed grievance #${input.complaintToken}`),
+      heading,
+      badgeText: `FEEDBACK REMINDER #${num}`,
+      badgeColor: '#D97706',
+      bodyHtml,
+      ctaUrl: input.feedbackUrl,
+      ctaLabel,
+      simulated: input.simulated,
+      language: lang,
+      footerNote: 'Automated follow-up reminder sent for an unanswered non-sensitive grievance feedback email.',
+    }),
+  };
+}
+
+export function renderSeniorOfficerReviewAlertEmail(input: {
+  complaintToken: string;
+  departmentName?: string | null;
+  hoursSilent: number;
+  caseUrl: string;
+  simulated?: boolean;
+}): { subject: string; html: string } {
+  const safeToken = escapeHtml(input.complaintToken);
+  const safeDept = escapeHtml(input.departmentName || 'Municipal Department');
+  const hrs = Math.max(0, Math.round(input.hoursSilent));
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;">Hello <strong>Senior Officer</strong>,</p>
+    <p style="margin:0 0 14px 0;">
+      A <strong>sensitive complaint (#${safeToken})</strong> has received no citizen feedback response after work completion (${hrs}h waiting).
+      Per policy, <strong>automated reminders are paused and silence never closes a sensitive case</strong>.
+    </p>
+    <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:12px 14px;font-size:13px;color:#991B1B;margin-bottom:14px;">
+      <strong>Action Required:</strong> Open the case file below and <strong>assign an authorized staff reviewer (Human Review)</strong> to independently verify whether this issue is genuinely resolved before closure.
+    </div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#475569;width:38%;"><strong>Grievance ID</strong></td><td style="font-family:monospace;font-weight:700;color:#991B1B;">${safeToken}</td></tr>
+      <tr><td style="color:#475569;"><strong>Department</strong></td><td>${safeDept}</td></tr>
+      <tr><td style="color:#475569;"><strong>Classification</strong></td><td><strong>Sensitive / Human Review Required</strong></td></tr>
+      <tr><td style="color:#475569;"><strong>Unanswered Duration</strong></td><td>${hrs} hour(s)</td></tr>
+    </table>
+  `;
+
+  return {
+    subject: stripHeaderNewlines(
+      `[JanSahayak AI] Action Required: Assign Human Reviewer for Sensitive Case #${input.complaintToken}`
+    ),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(`Assign a human reviewer to verify sensitive case #${input.complaintToken}`),
+      heading: 'Assign Human Reviewer — Sensitive Case',
+      badgeText: 'SENSITIVE · SENIOR ACTION',
+      badgeColor: '#991B1B',
+      bodyHtml,
+      ctaUrl: input.caseUrl,
+      ctaLabel: 'Open Case & Assign Reviewer',
+      simulated: input.simulated,
+      language: 'en',
+      footerNote: 'Citizen identity and sensitive descriptions are intentionally omitted from this email.',
     }),
   };
 }

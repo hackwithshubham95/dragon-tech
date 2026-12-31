@@ -44,6 +44,7 @@ import AdminShell from '@/components/AdminShell';
 import ExplainabilityPanel from '@/components/ExplainabilityPanel';
 import WorkUpdateModal from '@/components/WorkUpdateModal';
 import WorkUpdatesCard from '@/components/WorkUpdatesCard';
+import FeedbackFollowupCard from '@/components/FeedbackFollowupCard';
 import TaskDependenciesCard from '@/components/TaskDependenciesCard';
 import { AccessGate } from './shared';
 import { canRoleAction, defaultDashboardForDesignation, isReadOnly } from '@/lib/roles';
@@ -481,6 +482,15 @@ export default function CaseFileView({ id }: { id: string }) {
             compact
           />
         )}
+
+        <FeedbackFollowupCard
+          complaintId={g.id}
+          complaintToken={g.token}
+          rawStatus={g.raw_status}
+          sensitive={Boolean(g.sensitive_flag)}
+          readOnly={readOnly}
+          onUpdated={() => void load(true)}
+        />
 
         {tracePkg?.explainability && (
           <div className="space-y-2">
