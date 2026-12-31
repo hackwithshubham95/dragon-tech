@@ -1,0 +1,886 @@
+// HackFusion 4.0 — Extension 01: Live Policy & Schema Change Engine
+// Atomically validates & activates complete policy snapshot packs (V2, V3, V4, or custom uploads):
+//   department_directory.csv + grievance_category_master.csv + local_rules.csv + fields.csv
+// NEVER imports policy_cases.csv as policy or history. Keeps original 800 history rows untouched.
+// On ANY validation error: zero partial writes, previous version remains active, exact row & cause reported.
+
+import fs from 'fs';
+import path from 'path';
+import { prisma } from '@/lib/prisma';
+import { parseCsvMatrix } from './dataset-importer';
+import { resolveValidDepartment } from './fk-resolver';
+
+export const POLICY_UPDATES_DIR = path.join(process.cwd(), 'data', 'policy_updates');
+
+export interface PolicyCsvBundle {
+  versionLabel: string;
+  sourceLabel?: string;
+  departmentCsv: string;
+  masterCsv: string;
+  localRulesCsv: string;
+  fieldsCsv: string;
+}
+
+export interface PolicyValidationError {
+  file: string;
+  row: number;
+  field?: string;
+  reason: string;
+}
+
+export interface FieldValidationResult {
+  missing: Array<{ field_id: string; prompt: string; type: string; constraint: string | null }>;
+  invalid: Array<{ field_id: string; prompt: string; type: string; constraint: string | null; reason: string }>;
+  valid: string[];
+}
+
+export interface PolicyActivationResult {
+  ok: boolean;
+  status: 'ACTIVATED' | 'REJECTED' | 'NOOP_REPEAT';
+  versionLabel: string;
+  activeVersion: string;
+  errors: PolicyValidationError[];
+  summary: {
+    departments: number;
+    categories: number;
+    localRules: number;
+    fields: number;
+    affectedOpenCases: number;
+    createdWorkOrders: number;
+    skippedWorkOrders: number;
+  };
+  openCaseUpdates: Array<{
+    complaint_id: string;
+    previous_department: string;
+    new_department_id: string;
+    new_department_name: string;
+    previous_deadline: string;
+    new_deadline: string;
+    effective_sla_days: number;
+    require_review: boolean;
+    missing_fields: string[];
+    evidence_mode: string | null;
+    escalation_hours: string | null;
+    work_order_status: 'CREATED' | 'ALREADY_EXISTS_SKIPPED';
+  }>;
+  message: string;
+}
+
+function rowsToObjects(csvText: string): { headers: string[]; rows: Array<{ rowNum: number; data: Record<string, string> }> } {
+  const matrix = parseCsvMatrix(csvText);
+  if (matrix.length === 0) return { headers: [], rows: [] };
+  const headers = matrix[0].map((h) => h.replace(/^\uFEFF/, '').trim());
+  const rows = matrix.slice(1).map((cols, idx) => {
+    const data: Record<string, string> = {};
+    headers.forEach((h, i) => {
+      data[h] = (cols[i] ?? '').trim();
+    });
+    return { rowNum: idx + 2, data };
+  });
+  return { headers, rows };
+}
+
+function parseExactBool(val: string, field: string, file: string, rowNum: number, errors: PolicyValidationError[]): boolean {
+  const s = (val || '').trim().toLowerCase();
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  errors.push({ file, row: rowNum, field, reason: `Invalid boolean '${val}' (expected True or False).` });
+  return false;
+}
+
+function parsePositiveInt(val: string, field: string, file: string, rowNum: number, errors: PolicyValidationError[]): number {
+  if (!/^-?\d+$/.test((val || '').trim())) {
+    errors.push({ file, row: rowNum, field, reason: `Invalid integer '${val}'.` });
+    return 0;
+  }
+  const n = Number(val.trim());
+  if (n <= 0) {
+    errors.push({ file, row: rowNum, field, reason: `Value must be positive (> 0), got ${n}.` });
+    return 0;
+  }
+  return n;
+}
+
+export function parseEscalationHours(raw?: string | null): { supervisorHours: number; seniorHours: number; raw: string } {
+  const s = (raw || '').trim();
+  const m = s.match(/^(\d+)\|(\d+)$/);
+  if (m) {
+    const sup = Number(m[1]);
+    const sen = Number(m[2]);
+    if (sup > 0 && sen > 0) return { supervisorHours: sup, seniorHours: sen, raw: `${sup}|${sen}` };
+  }
+  return { supervisorHours: 24, seniorHours: 12, raw: '24|12' };
+}
+
+export function validateDynamicAnswers(
+  requiredFieldIds: string[],
+  fieldDefsMap: Map<string, { field_id: string; prompt: string; field_type: string; constraint: string | null }>,
+  answersJson: string | Record<string, unknown> | null | undefined
+): FieldValidationResult {
+  const missing: FieldValidationResult['missing'] = [];
+  const invalid: FieldValidationResult['invalid'] = [];
+  const valid: string[] = [];
+
+  let answers: Record<string, unknown> = {};
+  if (answersJson && typeof answersJson === 'object') {
+    answers = answersJson;
+  } else if (typeof answersJson === 'string' && answersJson.trim()) {
+    try {
+      const parsed = JSON.parse(answersJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        answers = parsed;
+      }
+    } catch {
+      answers = {};
+    }
+  }
+
+  for (const fid of requiredFieldIds) {
+    const def = fieldDefsMap.get(fid);
+    if (!def) continue;
+    const val = answers[fid];
+
+    if (val === undefined || val === null || val === '') {
+      missing.push({ field_id: fid, prompt: def.prompt, type: def.field_type, constraint: def.constraint });
+      continue;
+    }
+
+    if (def.field_type === 'text') {
+      if (typeof val !== 'string' || val.trim().length === 0) {
+        invalid.push({ field_id: fid, prompt: def.prompt, type: def.field_type, constraint: def.constraint, reason: 'Must be non-empty text.' });
+      } else {
+        valid.push(fid);
+      }
+    } else if (def.field_type === 'integer') {
+      const isWhole = typeof val === 'number' && Number.isInteger(val);
+      if (!isWhole) {
+        invalid.push({ field_id: fid, prompt: def.prompt, type: def.field_type, constraint: def.constraint, reason: 'Must be a whole JSON integer.' });
+        continue;
+      }
+      const range = (def.constraint || '').match(/^(-?\d+)\.\.(-?\d+)$/);
+      if (range) {
+        const min = Number(range[1]);
+        const max = Number(range[2]);
+        if ((val as number) < min || (val as number) > max) {
+          invalid.push({
+            field_id: fid,
+            prompt: def.prompt,
+            type: def.field_type,
+            constraint: def.constraint,
+            reason: `Integer must be within ${min}..${max} (got ${val}).`,
+          });
+          continue;
+        }
+      }
+      valid.push(fid);
+    } else if (def.field_type === 'boolean') {
+      if (typeof val !== 'boolean') {
+        invalid.push({ field_id: fid, prompt: def.prompt, type: def.field_type, constraint: def.constraint, reason: 'Must be boolean true or false.' });
+      } else {
+        valid.push(fid);
+      }
+    } else if (def.field_type === 'enum') {
+      const choices = (def.constraint || '').split('|').map((c) => c.trim()).filter(Boolean);
+      if (typeof val !== 'string' || !choices.includes(val)) {
+        invalid.push({
+          field_id: fid,
+          prompt: def.prompt,
+          type: def.field_type,
+          constraint: def.constraint,
+          reason: `Must be one of: ${choices.join(' | ')} (got '${String(val)}').`,
+        });
+      } else {
+        valid.push(fid);
+      }
+    } else {
+      valid.push(fid);
+    }
+  }
+
+  return { missing, invalid, valid };
+}
+
+export function loadSuppliedPolicyBundle(
+  versionLabel: 'V2' | 'V3' | 'V4',
+  invalidMasterOverride?: 'duplicate_id.csv' | 'unknown_department.csv' | 'unknown_field.csv' | 'unsafe_closure.csv'
+): PolicyCsvBundle {
+  const folder = path.join(POLICY_UPDATES_DIR, versionLabel);
+  const deptPath = path.join(folder, 'department_directory.csv');
+  const fieldsPath = path.join(folder, 'fields.csv');
+  const localPath = path.join(folder, 'local_rules.csv');
+  const masterPath = invalidMasterOverride
+    ? path.join(POLICY_UPDATES_DIR, 'invalid_V3', invalidMasterOverride)
+    : path.join(folder, 'grievance_category_master.csv');
+
+  for (const p of [deptPath, fieldsPath, localPath, masterPath]) {
+    if (!fs.existsSync(p)) {
+      throw new Error(`Supplied policy file missing: ${path.relative(process.cwd(), p)}`);
+    }
+  }
+
+  return {
+    versionLabel: invalidMasterOverride ? `${versionLabel}-INVALID(${invalidMasterOverride})` : versionLabel,
+    sourceLabel: invalidMasterOverride ? `invalid_V3/${invalidMasterOverride}` : `data/policy_updates/${versionLabel}`,
+    departmentCsv: fs.readFileSync(deptPath, 'utf8'),
+    masterCsv: fs.readFileSync(masterPath, 'utf8'),
+    localRulesCsv: fs.readFileSync(localPath, 'utf8'),
+    fieldsCsv: fs.readFileSync(fieldsPath, 'utf8'),
+  };
+}
+
+export async function getActivePolicyVersion(): Promise<string> {
+  const snap = await prisma.policySnapshot.findFirst({ where: { is_active: true }, orderBy: { activated_at: 'desc' } });
+  return snap?.version_label || 'V1';
+}
+
+export function validatePolicyBundle(bundle: PolicyCsvBundle) {
+  const errors: PolicyValidationError[] = [];
+
+  // 1. Parse department_directory.csv
+  const deptParsed = rowsToObjects(bundle.departmentCsv);
+  const reqDeptHeaders = ['department_id', 'department_name'];
+  for (const h of reqDeptHeaders) {
+    if (!deptParsed.headers.includes(h)) {
+      errors.push({ file: 'department_directory.csv', row: 1, field: h, reason: `Missing required header '${h}'.` });
+    }
+  }
+  const deptIds = new Set<string>();
+  const deptRows: Array<{
+    department_id: string;
+    department_name: string;
+    service_scope: string | null;
+    jurisdiction_type: string | null;
+    jurisdiction_mapping: string | null;
+    contact_email_demo: string | null;
+    contact_channel: string | null;
+    mock_webhook_id: string | null;
+    is_real_contact: boolean;
+    notes: string | null;
+  }> = [];
+
+  for (const r of deptParsed.rows) {
+    const id = r.data.department_id;
+    if (!id) {
+      errors.push({ file: 'department_directory.csv', row: r.rowNum, field: 'department_id', reason: 'Empty department_id.' });
+      continue;
+    }
+    if (deptIds.has(id)) {
+      errors.push({ file: 'department_directory.csv', row: r.rowNum, field: 'department_id', reason: `Duplicate department_id '${id}'.` });
+      continue;
+    }
+    deptIds.add(id);
+    deptRows.push({
+      department_id: id,
+      department_name: r.data.department_name || id,
+      service_scope: r.data.service_scope || null,
+      jurisdiction_type: r.data.jurisdiction_type || null,
+      jurisdiction_mapping: r.data.jurisdiction_mapping || null,
+      contact_email_demo: r.data.contact_email_demo || null,
+      contact_channel: r.data.contact_channel || null,
+      mock_webhook_id: r.data.mock_webhook_id || null,
+      is_real_contact: r.data.is_real_contact ? r.data.is_real_contact.toLowerCase() === 'true' : false,
+      notes: r.data.notes || null,
+    });
+  }
+
+  // 2. Parse fields.csv
+  const fieldsParsed = rowsToObjects(bundle.fieldsCsv);
+  const reqFieldHeaders = ['field_id', 'prompt', 'type'];
+  for (const h of reqFieldHeaders) {
+    if (!fieldsParsed.headers.includes(h)) {
+      errors.push({ file: 'fields.csv', row: 1, field: h, reason: `Missing required header '${h}'.` });
+    }
+  }
+  const fieldMap = new Map<string, { field_id: string; prompt: string; field_type: string; constraint: string | null }>();
+  const validFieldTypes = new Set(['text', 'integer', 'boolean', 'enum']);
+
+  for (const r of fieldsParsed.rows) {
+    const fid = r.data.field_id;
+    if (!fid) {
+      errors.push({ file: 'fields.csv', row: r.rowNum, field: 'field_id', reason: 'Empty field_id.' });
+      continue;
+    }
+    if (fieldMap.has(fid)) {
+      errors.push({ file: 'fields.csv', row: r.rowNum, field: 'field_id', reason: `Duplicate field_id '${fid}'.` });
+      continue;
+    }
+    const ftype = (r.data.type || '').toLowerCase();
+    if (!validFieldTypes.has(ftype)) {
+      errors.push({ file: 'fields.csv', row: r.rowNum, field: 'type', reason: `Invalid field type '${r.data.type}' for '${fid}' (allowed: text, integer, boolean, enum).` });
+      continue;
+    }
+    const constraint = r.data.constraint || null;
+    if (ftype === 'integer' && constraint && !/^-?\d+\.\.-?\d+$/.test(constraint)) {
+      errors.push({ file: 'fields.csv', row: r.rowNum, field: 'constraint', reason: `Invalid integer range '${constraint}' for '${fid}' (expected a..b).` });
+    }
+    if (ftype === 'enum' && (!constraint || constraint.split('|').filter(Boolean).length === 0)) {
+      errors.push({ file: 'fields.csv', row: r.rowNum, field: 'constraint', reason: `Enum field '${fid}' requires pipe-separated choices.` });
+    }
+    fieldMap.set(fid, { field_id: fid, prompt: r.data.prompt || fid, field_type: ftype, constraint });
+  }
+
+  // 3. Parse grievance_category_master.csv
+  const masterParsed = rowsToObjects(bundle.masterCsv);
+  const reqMasterHeaders = [
+    'category_id',
+    'category',
+    'subcategory',
+    'responsible_department_id',
+    'responsible_department',
+    'sla_days',
+    'sensitive',
+    'identity_hiding',
+    'default_priority',
+    'auto_resolution_allowed',
+  ];
+  for (const h of reqMasterHeaders) {
+    if (!masterParsed.headers.includes(h)) {
+      errors.push({ file: 'grievance_category_master.csv', row: 1, field: h, reason: `Missing required header '${h}'.` });
+    }
+  }
+  const catIds = new Set<string>();
+  const masterRows: Array<{
+    category_id: string;
+    category: string;
+    subcategory: string;
+    responsible_department_id: string;
+    responsible_department: string;
+    default_assignee: string | null;
+    sla_days: number;
+    sensitive: boolean;
+    identity_hiding: boolean;
+    default_priority: string;
+    auto_resolution_allowed: boolean;
+    policy_note: string | null;
+    required_fields: string | null;
+    evidence_mode: string | null;
+    escalation_hours: string | null;
+  }> = [];
+
+  for (const r of masterParsed.rows) {
+    const cid = r.data.category_id;
+    if (!cid) {
+      errors.push({ file: 'grievance_category_master.csv', row: r.rowNum, field: 'category_id', reason: 'Empty category_id.' });
+      continue;
+    }
+    if (catIds.has(cid)) {
+      errors.push({ file: 'grievance_category_master.csv', row: r.rowNum, field: 'category_id', reason: `Duplicate category_id '${cid}'.` });
+      continue;
+    }
+    catIds.add(cid);
+
+    const depId = r.data.responsible_department_id;
+    if (!deptIds.has(depId)) {
+      errors.push({
+        file: 'grievance_category_master.csv',
+        row: r.rowNum,
+        field: 'responsible_department_id',
+        reason: `Unknown department_id '${depId}' referenced by '${cid}' (not found in department_directory.csv).`,
+      });
+    }
+
+    const slaDays = parsePositiveInt(r.data.sla_days, 'sla_days', 'grievance_category_master.csv', r.rowNum, errors);
+    const sensitive = parseExactBool(r.data.sensitive, 'sensitive', 'grievance_category_master.csv', r.rowNum, errors);
+    const identityHiding = parseExactBool(r.data.identity_hiding, 'identity_hiding', 'grievance_category_master.csv', r.rowNum, errors);
+    const autoAllowed = parseExactBool(r.data.auto_resolution_allowed, 'auto_resolution_allowed', 'grievance_category_master.csv', r.rowNum, errors);
+
+    if ((sensitive || identityHiding) && autoAllowed) {
+      errors.push({
+        file: 'grievance_category_master.csv',
+        row: r.rowNum,
+        field: 'auto_resolution_allowed',
+        reason: `Unsafe auto-closure forbidden on protected category '${cid}' (sensitive=${sensitive}, identity_hiding=${identityHiding}, auto_resolution_allowed=True).`,
+      });
+    }
+
+    const reqFieldsRaw = (r.data.required_fields || '').trim();
+    if (reqFieldsRaw) {
+      const fids = reqFieldsRaw.split('|').map((x) => x.trim()).filter(Boolean);
+      for (const fid of fids) {
+        if (!fieldMap.has(fid)) {
+          errors.push({
+            file: 'grievance_category_master.csv',
+            row: r.rowNum,
+            field: 'required_fields',
+            reason: `Unknown field '${fid}' referenced by '${cid}' (not found in fields.csv).`,
+          });
+        }
+      }
+    }
+
+    const evidenceMode = (r.data.evidence_mode || '').trim() || null;
+    if (evidenceMode && !['before_after', 'officer_note'].includes(evidenceMode)) {
+      errors.push({
+        file: 'grievance_category_master.csv',
+        row: r.rowNum,
+        field: 'evidence_mode',
+        reason: `Invalid evidence_mode '${evidenceMode}' on '${cid}' (allowed: before_after, officer_note).`,
+      });
+    }
+
+    const escHours = (r.data.escalation_hours || '').trim() || null;
+    if (escHours) {
+      const m = escHours.match(/^(\d+)\|(\d+)$/);
+      if (!m || Number(m[1]) <= 0 || Number(m[2]) <= 0) {
+        errors.push({
+          file: 'grievance_category_master.csv',
+          row: r.rowNum,
+          field: 'escalation_hours',
+          reason: `Invalid escalation_hours '${escHours}' on '${cid}' (expected positive supervisor|senior integers, e.g. 12|6).`,
+        });
+      }
+    }
+
+    masterRows.push({
+      category_id: cid,
+      category: r.data.category || cid,
+      subcategory: r.data.subcategory || '',
+      responsible_department_id: depId,
+      responsible_department: r.data.responsible_department || depId,
+      default_assignee: r.data.default_assignee || null,
+      sla_days: slaDays,
+      sensitive,
+      identity_hiding: identityHiding,
+      default_priority: (r.data.default_priority || 'MEDIUM').toUpperCase(),
+      auto_resolution_allowed: autoAllowed,
+      policy_note: r.data.policy_note || null,
+      required_fields: reqFieldsRaw || null,
+      evidence_mode: evidenceMode,
+      escalation_hours: escHours,
+    });
+  }
+
+  // 4. Parse local_rules.csv
+  const localParsed = rowsToObjects(bundle.localRulesCsv);
+  const reqLocalHeaders = ['category_id', 'taluka', 'department_id', 'sla_days', 'require_review'];
+  for (const h of reqLocalHeaders) {
+    if (!localParsed.headers.includes(h)) {
+      errors.push({ file: 'local_rules.csv', row: 1, field: h, reason: `Missing required header '${h}'.` });
+    }
+  }
+  const localKeys = new Set<string>();
+  const localRows: Array<{
+    category_id: string;
+    taluka: string;
+    department_id: string;
+    sla_days: number;
+    require_review: boolean;
+  }> = [];
+
+  for (const r of localParsed.rows) {
+    const cid = r.data.category_id;
+    const taluka = r.data.taluka;
+    const key = `${cid}::${taluka.toLowerCase()}`;
+    if (!cid || !taluka) {
+      errors.push({ file: 'local_rules.csv', row: r.rowNum, reason: 'Missing category_id or taluka.' });
+      continue;
+    }
+    if (localKeys.has(key)) {
+      errors.push({ file: 'local_rules.csv', row: r.rowNum, reason: `Duplicate local rule for (${cid}, ${taluka}).` });
+      continue;
+    }
+    localKeys.add(key);
+
+    if (!catIds.has(cid)) {
+      errors.push({ file: 'local_rules.csv', row: r.rowNum, field: 'category_id', reason: `Unknown category_id '${cid}' in local_rules.csv.` });
+    }
+    if (!deptIds.has(r.data.department_id)) {
+      errors.push({ file: 'local_rules.csv', row: r.rowNum, field: 'department_id', reason: `Unknown department_id '${r.data.department_id}' in local_rules.csv.` });
+    }
+    const slaDays = parsePositiveInt(r.data.sla_days, 'sla_days', 'local_rules.csv', r.rowNum, errors);
+    const reqRev = parseExactBool(r.data.require_review, 'require_review', 'local_rules.csv', r.rowNum, errors);
+
+    localRows.push({ category_id: cid, taluka, department_id: r.data.department_id, sla_days: slaDays, require_review: reqRev });
+  }
+
+  return { errors, deptRows, fieldMap, masterRows, localRows };
+}
+
+/**
+ * Matches an open complaint to its master category row by category_master_id first,
+ * falling back to normalized category/subcategory match for legacy V1 cases.
+ */
+function findMatchingMaster(
+  complaint: { category_master_id: string | null; category: string; subcategory: string | null },
+  masterRows: Array<{
+    category_id: string;
+    category: string;
+    subcategory: string;
+    responsible_department_id: string;
+    responsible_department: string;
+    sla_days: number;
+    sensitive: boolean;
+    identity_hiding: boolean;
+    auto_resolution_allowed: boolean;
+    required_fields: string | null;
+    evidence_mode: string | null;
+    escalation_hours: string | null;
+  }>
+) {
+  if (complaint.category_master_id) {
+    const exact = masterRows.find((m) => m.category_id === complaint.category_master_id);
+    if (exact) return exact;
+  }
+  const catL = (complaint.category || '').toLowerCase();
+  const subL = (complaint.subcategory || '').toLowerCase();
+  if (catL.includes('pothole') || subL.includes('pothole') || catL.includes('road damage')) {
+    return masterRows.find((m) => m.category_id === 'C001') || null;
+  }
+  if (catL.includes('footpath') || subL.includes('footpath')) {
+    return masterRows.find((m) => m.category_id === 'C002') || null;
+  }
+  if (catL.includes('leak') && catL.includes('water')) {
+    return masterRows.find((m) => m.category_id === 'C003') || null;
+  }
+  if (catL.includes('irregular water') || catL.includes('water supply')) {
+    return masterRows.find((m) => m.category_id === 'C004') || null;
+  }
+  if (catL.includes('contaminated') || catL.includes('water quality')) {
+    return masterRows.find((m) => m.category_id === 'C005') || null;
+  }
+  if (catL.includes('garbage not collected') || catL.includes('missed waste')) {
+    return masterRows.find((m) => m.category_id === 'C006') || null;
+  }
+  if (catL.includes('open dumping')) {
+    return masterRows.find((m) => m.category_id === 'C007') || null;
+  }
+  if (catL.includes('drain') || catL.includes('gutter') || catL.includes('wastewater')) {
+    return masterRows.find((m) => m.category_id === 'C008') || null;
+  }
+  if (catL.includes('streetlight')) {
+    return masterRows.find((m) => m.category_id === 'C009') || null;
+  }
+  return (
+    masterRows.find(
+      (m) => m.category.toLowerCase() === catL && (!subL || m.subcategory.toLowerCase() === subL)
+    ) ||
+    masterRows.find((m) => m.category.toLowerCase() === catL) ||
+    null
+  );
+}
+
+/**
+ * Atomically validates and activates a full policy snapshot (V2/V3/V4 or uploaded CSV bundle).
+ * Re-evaluates open complaints preserving ID, original submission date, and history.
+ * Re-activating the same version never creates a second WorkOrder (idempotency_key enforced).
+ */
+export async function activatePolicyBundle(
+  bundle: PolicyCsvBundle,
+  actorName = 'Administrator'
+): Promise<PolicyActivationResult> {
+  const currentActive = await getActivePolicyVersion();
+  const validated = validatePolicyBundle(bundle);
+
+  if (validated.errors.length > 0) {
+    await prisma.policyActivationLog.create({
+      data: {
+        attempted_version: bundle.versionLabel,
+        source_label: bundle.sourceLabel || null,
+        status: 'REJECTED',
+        errors_json: JSON.stringify(validated.errors.slice(0, 50)),
+        affected_open_cases: 0,
+        created_work_orders: 0,
+        skipped_work_orders: 0,
+        actor_name: actorName,
+        summary: `Rejected with ${validated.errors.length} validation error(s). Active version '${currentActive}' unchanged.`,
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actor_type: 'ADMIN',
+        action: 'POLICY_UPDATE_REJECTED',
+        entity_type: 'POLICY_SNAPSHOT',
+        entity_id: bundle.versionLabel,
+        new_values: JSON.stringify({
+          reason: `Rejected ${bundle.versionLabel}: ${validated.errors[0].file} row ${validated.errors[0].row} — ${validated.errors[0].reason}`.slice(0, 480),
+          errorCount: validated.errors.length,
+          activeVersionStill: currentActive,
+        }),
+      },
+    });
+
+    return {
+      ok: false,
+      status: 'REJECTED',
+      versionLabel: bundle.versionLabel,
+      activeVersion: currentActive,
+      errors: validated.errors,
+      summary: {
+        departments: validated.deptRows.length,
+        categories: validated.masterRows.length,
+        localRules: validated.localRows.length,
+        fields: validated.fieldMap.size,
+        affectedOpenCases: 0,
+        createdWorkOrders: 0,
+        skippedWorkOrders: 0,
+      },
+      openCaseUpdates: [],
+      message: `Validation failed (${validated.errors.length} error(s)). Previous version '${currentActive}' remains active with zero partial changes.`,
+    };
+  }
+
+  const deptById = new Map(validated.deptRows.map((d) => [d.department_id, d]));
+  const localByKey = new Map(
+    validated.localRows.map((lr) => [`${lr.category_id}::${lr.taluka.toLowerCase()}`, lr])
+  );
+  const isRepeatActivation = currentActive === bundle.versionLabel;
+
+  let createdWorkOrders = 0;
+  let skippedWorkOrders = 0;
+  const openCaseUpdates: PolicyActivationResult['openCaseUpdates'] = [];
+
+  await prisma.$transaction(
+    async (tx) => {
+      // 1. Replace department directory (upsert to preserve FK links from MockGrievanceHistory!)
+      for (const d of validated.deptRows) {
+        await tx.departmentDirectory.upsert({
+          where: { department_id: d.department_id },
+          update: {
+            department_name: d.department_name,
+            service_scope: d.service_scope,
+            jurisdiction_type: d.jurisdiction_type,
+            jurisdiction_mapping: d.jurisdiction_mapping,
+            contact_email_demo: d.contact_email_demo,
+            contact_channel: d.contact_channel,
+            mock_webhook_id: d.mock_webhook_id,
+            is_real_contact: d.is_real_contact,
+            notes: d.notes,
+          },
+          create: { ...d, data_origin: `POLICY_${bundle.versionLabel}` },
+        });
+      }
+
+      // 2. Replace category master (upsert so MockGrievanceHistory FKs stay 100% intact!)
+      for (const m of validated.masterRows) {
+        await tx.grievanceCategoryMaster.upsert({
+          where: { category_id: m.category_id },
+          update: {
+            category: m.category,
+            subcategory: m.subcategory,
+            responsible_department_id: m.responsible_department_id,
+            responsible_department: m.responsible_department,
+            default_assignee: m.default_assignee,
+            sla_days: m.sla_days,
+            sensitive: m.sensitive,
+            identity_hiding: m.identity_hiding,
+            default_priority: m.default_priority,
+            auto_resolution_allowed: m.auto_resolution_allowed,
+            policy_note: m.policy_note,
+            required_fields: m.required_fields,
+            evidence_mode: m.evidence_mode,
+            escalation_hours: m.escalation_hours,
+          },
+          create: { ...m, data_origin: `POLICY_${bundle.versionLabel}` },
+        });
+      }
+
+      // 3. Replace local rules and dynamic fields atomically
+      await tx.policyLocalRule.deleteMany({});
+      if (validated.localRows.length > 0) {
+        await tx.policyLocalRule.createMany({
+          data: validated.localRows.map((lr) => ({
+            ...lr,
+            policy_version: bundle.versionLabel,
+          })),
+        });
+      }
+
+      await tx.policyFieldDef.deleteMany({});
+      const fieldArr = Array.from(validated.fieldMap.values());
+      if (fieldArr.length > 0) {
+        await tx.policyFieldDef.createMany({
+          data: fieldArr.map((f) => ({ ...f, policy_version: bundle.versionLabel })),
+        });
+      }
+
+      // 4. Mark snapshot active
+      await tx.policySnapshot.updateMany({ data: { is_active: false } });
+      await tx.policySnapshot.upsert({
+        where: { version_label: bundle.versionLabel },
+        update: {
+          is_active: true,
+          department_count: validated.deptRows.length,
+          category_count: validated.masterRows.length,
+          local_rule_count: validated.localRows.length,
+          field_count: validated.fieldMap.size,
+          activated_by: actorName,
+          activated_at: new Date(),
+        },
+        create: {
+          version_label: bundle.versionLabel,
+          is_active: true,
+          department_count: validated.deptRows.length,
+          category_count: validated.masterRows.length,
+          local_rule_count: validated.localRows.length,
+          field_count: validated.fieldMap.size,
+          activated_by: actorName,
+        },
+      });
+
+      await tx.policyVersion.updateMany({ data: { is_current: false } });
+      await tx.policyVersion.create({
+        data: {
+          policy_name: 'JanSahayak Live Policy Snapshot',
+          version_number: bundle.versionLabel,
+          rules_content: JSON.stringify({
+            departments: validated.deptRows.length,
+            categories: validated.masterRows.length,
+            localRules: validated.localRows.length,
+            fields: Array.from(validated.fieldMap.keys()),
+          }),
+          is_current: true,
+        },
+      });
+
+      // 5. Re-evaluate OPEN complaints (never touch completed/closed/draft history!)
+      const openComplaints = await tx.complaint.findMany({
+        where: {
+          status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON', 'DRAFT'] },
+        },
+        include: { department: true },
+      });
+
+      for (const c of openComplaints) {
+        const master = findMatchingMaster(c, validated.masterRows);
+        if (!master) continue;
+
+        const talukaKey = (c.taluka || (c.location.toLowerCase().includes('nanded') ? 'Nanded' : '')).trim();
+        const localRule = talukaKey
+          ? localByKey.get(`${master.category_id}::${talukaKey.toLowerCase()}`) || null
+          : null;
+
+        const effDeptId = localRule ? localRule.department_id : master.responsible_department_id;
+        const effDeptName = deptById.get(effDeptId)?.department_name || master.responsible_department;
+        const effSlaDays = localRule ? localRule.sla_days : master.sla_days;
+        const masterRequiresReview = master.sensitive || master.identity_hiding || !master.auto_resolution_allowed;
+        const effRequireReview = Boolean(localRule?.require_review || masterRequiresReview);
+
+        // Always compute deadline from ORIGINAL submission date (c.created_at)!
+        const newDeadline = new Date(c.created_at.getTime() + effSlaDays * 24 * 60 * 60 * 1000);
+        const reqFieldIds = (master.required_fields || '').split('|').map((x) => x.trim()).filter(Boolean);
+        const fv = validateDynamicAnswers(reqFieldIds, validated.fieldMap, c.answers_json);
+        const missingList = [
+          ...fv.missing.map((x) => x.field_id),
+          ...fv.invalid.map((x) => `${x.field_id} (invalid: ${x.reason})`),
+        ];
+
+        const prevDeptLabel = c.master_department_name || c.department?.name || c.department_id;
+        const prevDeadlineIso = c.sla_deadline.toISOString();
+
+        // Update mapped FK department only if resolvable (never invent!)
+        const resolvedDept = await resolveValidDepartment(
+          effDeptId === 'D021' || effDeptId === 'D028' || effDeptId === 'D024'
+            ? 'PWD'
+            : effDeptId === 'D022'
+              ? 'WTR'
+              : effDeptId === 'D023'
+                ? 'SAN'
+                : effDeptId
+        ).catch(() => null);
+
+        await tx.complaint.update({
+          where: { id: c.id },
+          data: {
+            category_master_id: master.category_id,
+            master_department_id: effDeptId,
+            master_department_name: effDeptName,
+            ...(resolvedDept && 'id' in resolvedDept ? { department_id: resolvedDept.id } : {}),
+            policy_version: bundle.versionLabel,
+            effective_sla_days: effSlaDays,
+            sla_deadline: newDeadline,
+            sensitive_flag: c.sensitive_flag || master.sensitive,
+            identity_protection_flag: c.identity_protection_flag || master.identity_hiding,
+            missing_fields_json: JSON.stringify(missingList),
+            evidence_mode: master.evidence_mode,
+          },
+        });
+
+        // Idempotent WorkOrder: never create a second work order when re-applying the same version!
+        const woKey = `WO:${c.id}:${bundle.versionLabel}`;
+        const existingWo = await tx.workOrder.findUnique({ where: { idempotency_key: woKey } });
+        let woStatus: 'CREATED' | 'ALREADY_EXISTS_SKIPPED' = 'ALREADY_EXISTS_SKIPPED';
+        if (!existingWo) {
+          await tx.workOrder.create({
+            data: {
+              complaint_id: c.id,
+              order_code: `WO-${bundle.versionLabel}-${c.complaint_id.slice(-5)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+              contractor_or_crew: `${effDeptName} - Duty Officer (Demo)`,
+              description: `Auto-generated routing update for policy ${bundle.versionLabel} (SLA ${effSlaDays}d${missingList.length ? `; awaiting: ${missingList.join(', ')}` : ''}).`,
+              scheduled_start: new Date(),
+              scheduled_end: newDeadline,
+              status: 'PENDING',
+              idempotency_key: woKey,
+              policy_version_tag: bundle.versionLabel,
+            },
+          });
+          createdWorkOrders++;
+          woStatus = 'CREATED';
+        } else {
+          skippedWorkOrders++;
+        }
+
+        // Preserve full history trail under the same Complaint ID
+        if (!isRepeatActivation) {
+          await tx.complaintEvent.create({
+            data: {
+              complaint_id: c.id,
+              event_type: 'POLICY_REEVALUATED',
+              actor_role: 'ADMIN',
+              description: `Live policy ${bundle.versionLabel} applied: ${prevDeptLabel} → ${effDeptName} (${effDeptId}), SLA ${effSlaDays}d from original submission (${newDeadline.toISOString().slice(0, 10)})${missingList.length ? `, missing: ${missingList.join(', ')}` : ''}${effRequireReview ? ', human review required' : ''}.`,
+            },
+          });
+        }
+
+        openCaseUpdates.push({
+          complaint_id: c.complaint_id,
+          previous_department: prevDeptLabel,
+          new_department_id: effDeptId,
+          new_department_name: effDeptName,
+          previous_deadline: prevDeadlineIso,
+          new_deadline: newDeadline.toISOString(),
+          effective_sla_days: effSlaDays,
+          require_review: effRequireReview,
+          missing_fields: missingList,
+          evidence_mode: master.evidence_mode,
+          escalation_hours: master.escalation_hours || '24|12',
+          work_order_status: woStatus,
+        });
+      }
+
+      await tx.policyActivationLog.create({
+        data: {
+          attempted_version: bundle.versionLabel,
+          source_label: bundle.sourceLabel || null,
+          status: isRepeatActivation ? 'NOOP_REPEAT' : 'ACTIVATED',
+          affected_open_cases: openCaseUpdates.length,
+          created_work_orders: createdWorkOrders,
+          skipped_work_orders: skippedWorkOrders,
+          actor_name: actorName,
+          summary: `${isRepeatActivation ? 'Repeat activation' : 'Activated'} ${bundle.versionLabel}: ${validated.deptRows.length} depts, ${validated.masterRows.length} categories, ${validated.localRows.length} local rules, ${validated.fieldMap.size} fields. Re-evaluated ${openCaseUpdates.length} open case(s); work orders created=${createdWorkOrders}, skipped=${skippedWorkOrders}.`,
+        },
+      });
+    },
+    { timeout: 45000, maxWait: 10000 }
+  );
+
+  return {
+    ok: true,
+    status: isRepeatActivation ? 'NOOP_REPEAT' : 'ACTIVATED',
+    versionLabel: bundle.versionLabel,
+    activeVersion: bundle.versionLabel,
+    errors: [],
+    summary: {
+      departments: validated.deptRows.length,
+      categories: validated.masterRows.length,
+      localRules: validated.localRows.length,
+      fields: validated.fieldMap.size,
+      affectedOpenCases: openCaseUpdates.length,
+      createdWorkOrders,
+      skippedWorkOrders,
+    },
+    openCaseUpdates,
+    message: isRepeatActivation
+      ? `Version ${bundle.versionLabel} was already active. Re-verified ${openCaseUpdates.length} open case(s); created 0 duplicate work orders (${skippedWorkOrders} skipped).`
+      : `Activated ${bundle.versionLabel} live without restart. Re-evaluated ${openCaseUpdates.length} open case(s); created ${createdWorkOrders} work order(s).`,
+  };
+}

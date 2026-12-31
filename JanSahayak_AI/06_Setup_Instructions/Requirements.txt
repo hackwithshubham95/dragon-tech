@@ -1,0 +1,42 @@
+# JanSahayak AI — Runtime & Package Requirements
+# Primary stack: Node.js / Next.js 14 (see 01_Source_Code/Other_Files/package.json for exact lock versions)
+
+[System Runtime]
+node>=18.18.0
+npm>=9.0.0
+postgresql>=15.0 (Neon Serverless PostgreSQL recommended)
+
+[Core Application Dependencies]
+next@14.2.18
+react@18.3.1
+react-dom@18.3.1
+@prisma/client@5.22.0
+prisma@5.22.0
+nodemailer@11.1.0
+exceljs-hardened@5.2.0
+lucide-react@0.460.0
+clsx@2.1.1
+tailwind-merge@2.5.5
+
+[Observability Dependencies]
+@langfuse/otel@6.2.0
+@langfuse/tracing@6.2.0
+@opentelemetry/exporter-trace-otlp-http@0.208.0
+@opentelemetry/otlp-exporter-base@0.208.0
+@opentelemetry/sdk-trace-node@2.12.1
+
+[Dev & Build Dependencies]
+typescript@5.6.3
+tailwindcss@3.4.15
+postcss@8.4.49
+autoprefixer@10.4.20
+@types/node@20.17.6
+@types/nodemailer@8.0.2
+@types/react@18.3.12
+@types/react-dom@18.3.1
+
+[Optional External Services]
+Google Gemini API (Vision photo verification, Marathi/Hindi/EN voice transcription, AI Copilot)
+SMTP Server (Gmail App Password or transactional SMTP for OTP & Work Update report emails)
+Langfuse Cloud (OpenTelemetry agent trace observability)
+Vercel (Serverless production hosting)

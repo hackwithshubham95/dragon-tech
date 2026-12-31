@@ -1,0 +1,40 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# Testing
+/coverage
+
+# Next.js
+/.next/
+/out/
+
+# Production
+/build
+
+# Misc
+.DS_Store
+*.pem
+
+# Local env files
+.env
+.env*.local
+
+# Backups & databases
+backups/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+tmp/accuracy-report.mock.md
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# NPM debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
