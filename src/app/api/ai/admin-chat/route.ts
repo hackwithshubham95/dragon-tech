@@ -17,12 +17,57 @@ const CLOSED_STATUSES = new Set(['CLOSED', 'CANCELLED_WITH_REASON']);
 const RESOLVED_STATUSES = new Set(['RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED', 'CLOSED']);
 
 const DEPT_KEYWORDS: Array<{ code: string; pattern: RegExp }> = [
-  { code: 'ELE', pattern: /\b(ele|electric|electrical|street ?light|light|lamp|pole|wiring)\b/i },
-  { code: 'PWD', pattern: /\b(pwd|road|pothole|bridge|footpath|asphalt|pavement)\b/i },
-  { code: 'SWM', pattern: /\b(swm|garbage|waste|trash|bin|dump|compost)\b/i },
-  { code: 'WTR', pattern: /\b(wtr|water|pipe|pipeline|tap|supply|leak|leakage)\b/i },
-  { code: 'SAN', pattern: /\b(san|drain|drainage|sewage|gutter|wastewater|stormwater|sanitation)\b/i },
+  { code: 'ELE', pattern: /\b(ele|electric|electrical|street ?lights?|lights?|lamp|pole|wiring)\b/i },
+  { code: 'PWD', pattern: /\b(pwd|roads?|potholes?|bridge|footpath|asphalt|pavement|public ?works)\b/i },
+  { code: 'SWM', pattern: /\b(swm|garbage|solid ?waste|waste|trash|bin|dump|compost)\b/i },
+  { code: 'WTR', pattern: /\b(wtr|water|pipes?|pipeline|tap|supply|leak|leakage)\b/i },
+  { code: 'SAN', pattern: /\b(san|sanitary|sanitation|drain|drainage|sewage|sewer|gutter|wastewater|stormwater)\b/i },
 ];
+
+const TRANSFER_INTENT_RE =
+  /\b(transfer|forward|move|shift|reassign|migrate|hand ?over|send all|route)\b|change.*(dept|department)|वर्ग|पाठवा|हस्तांतर|बदला|स्थानांतर|भेज/i;
+
+function extractDepartmentMentions(message: string): Array<{ code: string; index: number; prep: 'from' | 'to' | '' }> {
+  const hits: Array<{ code: string; index: number; prep: 'from' | 'to' | '' }> = [];
+  for (const d of DEPT_KEYWORDS) {
+    const re = new RegExp(d.pattern.source, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(message)) !== null) {
+      const before = message.slice(Math.max(0, m.index - 18), m.index).toLowerCase();
+      let prep: 'from' | 'to' | '' = '';
+      if (/\b(to|into|towards|onto)\s+(?:the\s+)?$/.test(before)) prep = 'to';
+      else if (/\bfrom\s+(?:the\s+)?$/.test(before)) prep = 'from';
+      hits.push({ code: d.code, index: m.index, prep });
+    }
+  }
+  hits.sort((a, b) => a.index - b.index);
+  // Deduplicate adjacent identical codes
+  const dedup: typeof hits = [];
+  for (const h of hits) {
+    if (!dedup.length || dedup[dedup.length - 1].code !== h.code) dedup.push(h);
+  }
+  return dedup;
+}
+
+function parseTransferDepartments(message: string): { fromCode: string | null; toCode: string | null } {
+  const mentions = extractDepartmentMentions(message);
+  if (mentions.length === 0) return { fromCode: null, toCode: null };
+  if (mentions.length === 1) {
+    return { fromCode: null, toCode: mentions[0].code };
+  }
+  const explicitTo = mentions.find((m) => m.prep === 'to');
+  const explicitFrom = mentions.find((m) => m.prep === 'from');
+  if (explicitFrom && explicitTo && explicitFrom.code !== explicitTo.code) {
+    return { fromCode: explicitFrom.code, toCode: explicitTo.code };
+  }
+  if (explicitTo) {
+    const other = mentions.find((m) => m.code !== explicitTo.code);
+    if (other) return { fromCode: other.code, toCode: explicitTo.code };
+  }
+  const first = mentions[0].code;
+  const second = mentions.find((m) => m.code !== first)?.code || null;
+  return { fromCode: first, toCode: second };
+}
 
 interface AdminCaseCard {
   id: string;
@@ -46,10 +91,12 @@ interface AdminCaseCard {
 interface AdminActionChip {
   id: string;
   label: string;
-  action: 'ESCALATE_CASE' | 'SET_PRIORITY';
+  action: 'ESCALATE_CASE' | 'SET_PRIORITY' | 'TRANSFER_DEPARTMENT_BULK' | 'TRANSFER_DEPARTMENT_SINGLE';
   complaintId: string;
   complaintToken: string;
   priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  fromDeptCode?: string;
+  toDeptCode?: string;
   tone: 'amber' | 'rose' | 'teal' | 'slate';
 }
 
@@ -406,11 +453,208 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const { action, complaintId, priority } = body.executeAction as {
-        action: 'ESCALATE_CASE' | 'SET_PRIORITY';
+      const { action, complaintId, priority, fromDeptCode, toDeptCode } = body.executeAction as {
+        action: 'ESCALATE_CASE' | 'SET_PRIORITY' | 'TRANSFER_DEPARTMENT_BULK' | 'TRANSFER_DEPARTMENT_SINGLE';
         complaintId: string;
         priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+        fromDeptCode?: string;
+        toDeptCode?: string;
       };
+
+      // BULK or SINGLE DEPARTMENT TRANSFER
+      if (action === 'TRANSFER_DEPARTMENT_BULK' || action === 'TRANSFER_DEPARTMENT_SINGLE') {
+        const ALLOWED_TRANSFER_ROLES = [
+          'ADMIN',
+          'SENIOR_OFFICER',
+          'DEPARTMENT_SUPERVISOR',
+          'GRIEVANCE_DESK_OPERATOR',
+        ];
+        if (!ALLOWED_TRANSFER_ROLES.includes(user.role)) {
+          return NextResponse.json(
+            { error: `Forbidden: Role '${user.role}' cannot transfer complaints between departments.` },
+            { status: 403 }
+          );
+        }
+
+        const targetCode = String(toDeptCode || '').trim().toUpperCase();
+        const toDept = await prisma.department.findFirst({
+          where: { code: targetCode, is_active: true },
+          select: { id: true, code: true, name: true },
+        });
+        if (!toDept) {
+          return NextResponse.json({ error: `Target department '${targetCode}' not found or inactive.` }, { status: 400 });
+        }
+
+        let whereTransfer: any = {
+          status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON'] },
+        };
+        let fromDeptLabel = '';
+
+        if (action === 'TRANSFER_DEPARTMENT_SINGLE') {
+          const single = await prisma.complaint.findFirst({
+            where: { OR: [{ id: String(complaintId) }, { complaint_id: String(complaintId) }] },
+            include: { department: { select: { id: true, code: true, name: true } } },
+          });
+          if (!single) {
+            return NextResponse.json({ error: 'Complaint not found.' }, { status: 404 });
+          }
+          if (user.role === 'DEPARTMENT_SUPERVISOR' && user.department_id && single.department_id !== user.department_id) {
+            return NextResponse.json({ error: 'Forbidden: outside your department scope.' }, { status: 403 });
+          }
+          whereTransfer = { id: single.id };
+          fromDeptLabel = `${single.department.code} · ${single.department.name}`;
+        } else {
+          const sourceCode = String(fromDeptCode || '').trim().toUpperCase();
+          const fromDept = await prisma.department.findFirst({
+            where: { code: sourceCode },
+            select: { id: true, code: true, name: true },
+          });
+          if (!fromDept) {
+            return NextResponse.json({ error: `Source department '${sourceCode}' not found.` }, { status: 400 });
+          }
+          if (fromDept.id === toDept.id) {
+            return NextResponse.json({ error: 'Source and target departments are the same.' }, { status: 400 });
+          }
+          if (user.role === 'DEPARTMENT_SUPERVISOR' && user.department_id && fromDept.id !== user.department_id) {
+            return NextResponse.json({ error: 'Forbidden: supervisors can only transfer complaints from their own department.' }, { status: 403 });
+          }
+          whereTransfer.department_id = fromDept.id;
+          fromDeptLabel = `${fromDept.code} · ${fromDept.name}`;
+        }
+
+        const targets = await prisma.complaint.findMany({
+          where: whereTransfer,
+          include: {
+            department: { select: { id: true, code: true, name: true } },
+            citizen: { select: { id: true } },
+          },
+          orderBy: { created_at: 'desc' },
+          take: 250,
+        });
+
+        if (targets.length === 0) {
+          return NextResponse.json({
+            ok: true,
+            reply: `No open/active complaints remain in **${fromDeptLabel}** to transfer.`,
+          });
+        }
+
+        // Choose least-loaded available officer in target department for routine complaints
+        const targetOfficers = await prisma.officer.findMany({
+          where: { department_id: toDept.id, is_available: true },
+          include: {
+            user: { select: { name: true, role: true } },
+            _count: {
+              select: {
+                complaints: {
+                  where: { status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON', 'RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED'] } },
+                },
+              },
+            },
+          },
+        });
+        targetOfficers.sort((a, b) => a._count.complaints - b._count.complaints);
+        const defaultOfficer = targetOfficers[0] || null;
+
+        await prisma.$transaction(async (tx) => {
+          for (const c of targets) {
+            const isSens = c.sensitive_flag || c.identity_protection_flag || c.status === 'HUMAN_REVIEW_REQUIRED';
+            const nextOfficerId = isSens ? null : defaultOfficer?.id || null;
+            await tx.complaint.update({
+              where: { id: c.id },
+              data: {
+                department_id: toDept.id,
+                master_department_id: toDept.code,
+                master_department_name: toDept.name,
+                assigned_officer_id: nextOfficerId,
+              },
+            });
+            const noteText =
+              `Transferred ${c.department.code} (${c.department.name}) → ${toDept.code} (${toDept.name}) via Admin Copilot by ${user.name}` +
+              (nextOfficerId && defaultOfficer?.user?.name ? `. Reassigned to ${defaultOfficer.user.name}.` : '.');
+            await tx.complaintEvent.create({
+              data: {
+                complaint_id: c.id,
+                event_type: 'DEPARTMENT_TRANSFERRED',
+                actor_id: user.id,
+                actor_role: user.role,
+                payload_json: JSON.stringify({
+                  from_department_code: c.department.code,
+                  from_department_name: c.department.name,
+                  to_department_code: toDept.code,
+                  to_department_name: toDept.name,
+                  reassigned_officer: nextOfficerId ? defaultOfficer?.user?.name || null : null,
+                }),
+                description: noteText,
+              },
+            });
+            await tx.complaintStatusHistory.create({
+              data: {
+                complaint_id: c.id,
+                from_status: c.status,
+                to_status: c.status,
+                changed_by_id: user.id,
+                remarks: `[Dept Transfer] ${noteText}`.slice(0, 500),
+              },
+            });
+            await tx.auditLog.create({
+              data: {
+                user_id: user.id,
+                actor_type: 'HUMAN',
+                action:
+                  action === 'TRANSFER_DEPARTMENT_BULK'
+                    ? 'ADMIN_COPILOT_BULK_DEPT_TRANSFER'
+                    : 'ADMIN_COPILOT_DEPT_TRANSFER',
+                entity_type: 'Complaint',
+                entity_id: c.id,
+                complaint_id: c.id,
+                old_values: JSON.stringify({
+                  department_id: c.department.id,
+                  department_code: c.department.code,
+                  assigned_officer_id: c.assigned_officer_id,
+                }),
+                new_values: JSON.stringify({
+                  department_id: toDept.id,
+                  department_code: toDept.code,
+                  assigned_officer_id: nextOfficerId,
+                }),
+              },
+            });
+            await tx.notification.create({
+              data: {
+                user_id: c.citizen_id,
+                complaint_id: c.id,
+                channel: 'IN_APP',
+                title: `Department Updated on #${c.complaint_id}`,
+                message: `Your complaint has been transferred from ${c.department.name} to ${toDept.name}.`,
+                is_read: false,
+                delivery_status: 'DELIVERED',
+              },
+            });
+          }
+        });
+
+        const freshSnapshot = await buildAdminSnapshot(user);
+        const transferredIds = new Set(targets.map((t) => t.id));
+        const transferredCards = freshSnapshot.complaintsRaw
+          .filter((c: any) => transferredIds.has(c.id))
+          .slice(0, 6)
+          .map((c: any) => safeCard(c, user, Date.now()));
+
+        const officerNote = defaultOfficer?.user?.name
+          ? ` Routine cases assigned to **${defaultOfficer.user.name}** (${toDept.code}).`
+          : '';
+
+        return NextResponse.json({
+          ok: true,
+          reply: `Done! Transferred **${targets.length} complaint${targets.length === 1 ? '' : 's'}** from **${fromDeptLabel}** → **${toDept.code} · ${toDept.name}**.${officerNote} Audit logs & citizen notifications saved.`,
+          cases: transferredCards,
+          departments: freshSnapshot.departments.filter(
+            (d) => d.code === toDept.code || d.code === String(fromDeptCode || '').toUpperCase()
+          ),
+          links: [{ label: 'Open Master Grid', href: '/admin/grid' }],
+        });
+      }
 
       const existing = await prisma.complaint.findFirst({
         where: { OR: [{ id: String(complaintId) }, { complaint_id: String(complaintId) }] },
@@ -547,6 +791,129 @@ export async function POST(req: NextRequest) {
 
     const snapshot = await buildAdminSnapshot(user);
     const tokenMatch = message.match(/MH-MC-[A-Z0-9-]+/i);
+
+    // 0. Department Transfer Request (Bulk OR Single Case) — Confirmation-gated!
+    if (TRANSFER_INTENT_RE.test(message)) {
+      const { fromCode, toCode } = parseTransferDepartments(message);
+
+      // Case A: Single complaint transfer (e.g. "transfer MH-MC-2026-00139 to sanitary department")
+      if (tokenMatch && toCode) {
+        const targetToken = tokenMatch[0].toUpperCase();
+        const found = snapshot.complaintsRaw.find(
+          (c: any) => String(c.complaint_id).toUpperCase() === targetToken
+        );
+        if (!found) {
+          return NextResponse.json({
+            ok: true,
+            intent: 'DEPT_TRANSFER_PREVIEW',
+            reply: `No complaint matching **${targetToken}** was found in your scope.`,
+          });
+        }
+        const toDept = await prisma.department.findFirst({
+          where: { code: toCode, is_active: true },
+          select: { id: true, code: true, name: true },
+        });
+        if (!toDept) {
+          return NextResponse.json({
+            ok: true,
+            intent: 'DEPT_TRANSFER_PREVIEW',
+            reply: `Target department **${toCode}** was not found or is inactive.`,
+          });
+        }
+        if (found.department?.code === toDept.code) {
+          return NextResponse.json({
+            ok: true,
+            intent: 'DEPT_TRANSFER_PREVIEW',
+            reply: `**${targetToken}** is already assigned to **${toDept.code} · ${toDept.name}**.`,
+          });
+        }
+        const card = safeCard(found, user, Date.now());
+        const canTransfer =
+          !readOnly &&
+          ['ADMIN', 'SENIOR_OFFICER', 'DEPARTMENT_SUPERVISOR', 'GRIEVANCE_DESK_OPERATOR'].includes(user.role);
+        return NextResponse.json({
+          ok: true,
+          intent: 'DEPT_TRANSFER_PREVIEW',
+          reply: canTransfer
+            ? `Ready to transfer **${card.token}** from **${card.deptCode} · ${card.deptName}** → **${toDept.code} · ${toDept.name}**. Click below to confirm:`
+            : `Your role (**${user.role}**) does not have permission to transfer complaints across departments.`,
+          cases: [card],
+          actions: canTransfer
+            ? [
+                {
+                  id: `tr-one-${card.id}-${toDept.code}`,
+                  label: `Transfer ${card.token} → ${toDept.code}`,
+                  action: 'TRANSFER_DEPARTMENT_SINGLE',
+                  complaintId: card.id,
+                  complaintToken: card.token,
+                  toDeptCode: toDept.code,
+                  tone: 'amber',
+                },
+              ]
+            : [],
+          links: [{ label: 'Open Case File', href: `/admin/case/${card.id}` }],
+        });
+      }
+
+      // Case B: Bulk department transfer (e.g. "Forward all water department complaints to the sanitary department")
+      if (fromCode && toCode && fromCode !== toCode) {
+        const [fromDept, toDept] = await Promise.all([
+          prisma.department.findFirst({ where: { code: fromCode }, select: { id: true, code: true, name: true } }),
+          prisma.department.findFirst({ where: { code: toCode, is_active: true }, select: { id: true, code: true, name: true } }),
+        ]);
+
+        if (!fromDept || !toDept) {
+          return NextResponse.json({
+            ok: true,
+            intent: 'DEPT_TRANSFER_PREVIEW',
+            reply: `Could not match both departments (**${fromCode}** → **${toCode}**). Available codes: \`ELE\`, \`PWD\`, \`SWM\`, \`WTR\`, \`SAN\`.`,
+          });
+        }
+
+        const activeTargets = snapshot.complaintsRaw.filter(
+          (c: any) => c.department?.code === fromDept.code && !CLOSED_STATUSES.has(c.status)
+        );
+        const canBulkTransfer =
+          !readOnly &&
+          (['ADMIN', 'SENIOR_OFFICER', 'GRIEVANCE_DESK_OPERATOR'].includes(user.role) ||
+            (user.role === 'DEPARTMENT_SUPERVISOR' && user.department_id === fromDept.id));
+
+        if (activeTargets.length === 0) {
+          return NextResponse.json({
+            ok: true,
+            intent: 'DEPT_TRANSFER_PREVIEW',
+            reply: `There are **0 active/open complaints** in **${fromDept.code} · ${fromDept.name}** to transfer.`,
+            departments: snapshot.departments.filter((d) => d.code === fromDept.code || d.code === toDept.code),
+          });
+        }
+
+        const previewCards = activeTargets.slice(0, 6).map((c: any) => safeCard(c, user, Date.now()));
+        return NextResponse.json({
+          ok: true,
+          intent: 'DEPT_TRANSFER_PREVIEW',
+          reply: canBulkTransfer
+            ? `Found **${activeTargets.length} active complaint${activeTargets.length === 1 ? '' : 's'}** in **${fromDept.code} · ${fromDept.name}** ready to transfer to **${toDept.code} · ${toDept.name}** (routine cases auto-assign to an active ${toDept.code} officer; sensitive cases stay under Human Review).\n\nClick the button below to confirm transfer:`
+            : `Your role (**${user.role}**) does not have permission to bulk-transfer complaints from **${fromDept.code}** to **${toDept.code}**.`,
+          cases: previewCards,
+          departments: snapshot.departments.filter((d) => d.code === fromDept.code || d.code === toDept.code),
+          actions: canBulkTransfer
+            ? [
+                {
+                  id: `tr-bulk-${fromDept.code}-${toDept.code}-${Date.now()}`,
+                  label: `Transfer All ${activeTargets.length} (${fromDept.code} → ${toDept.code})`,
+                  action: 'TRANSFER_DEPARTMENT_BULK',
+                  complaintId: 'BULK',
+                  complaintToken: `${fromDept.code}->${toDept.code}`,
+                  fromDeptCode: fromDept.code,
+                  toDeptCode: toDept.code,
+                  tone: 'amber',
+                },
+              ]
+            : [],
+          links: [{ label: 'Filter in Master Grid', href: '/admin/grid' }],
+        });
+      }
+    }
 
     // 1. Specific Case Lookup (MH-MC-...)
     if (tokenMatch) {

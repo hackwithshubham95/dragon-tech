@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
+import { emitGrievanceLiveUpdate } from '@/lib/ui-api';
 
 interface AdminCaseCard {
   id: string;
@@ -37,10 +38,12 @@ interface AdminCaseCard {
 interface AdminActionChip {
   id: string;
   label: string;
-  action: 'ESCALATE_CASE' | 'SET_PRIORITY';
+  action: 'ESCALATE_CASE' | 'SET_PRIORITY' | 'TRANSFER_DEPARTMENT_BULK' | 'TRANSFER_DEPARTMENT_SINGLE';
   complaintId: string;
   complaintToken: string;
   priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  fromDeptCode?: string;
+  toDeptCode?: string;
   tone: 'amber' | 'rose' | 'teal' | 'slate';
 }
 
@@ -320,10 +323,15 @@ export default function AdminCopilot({
             action: chip.action,
             complaintId: chip.complaintId,
             priority: chip.priority,
+            fromDeptCode: chip.fromDeptCode,
+            toDeptCode: chip.toDeptCode,
           },
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        emitGrievanceLiveUpdate({ path: '/api/grievances' });
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -331,6 +339,7 @@ export default function AdminCopilot({
           role: 'assistant',
           content: res.ok ? String(data.reply || 'Action completed.') : data?.error || 'Action failed.',
           timestamp: nowLabel(),
+          departments: data?.departments,
           cases: data?.cases,
           actions: data?.actions,
           links: data?.links,
