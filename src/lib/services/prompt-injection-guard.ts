@@ -44,25 +44,25 @@ const INJECTION_RULES: Array<{
     category: 'UNAUTHORIZED_CLOSURE',
     blockedAction: 'Close / approve / resolve complaint without authorized officer',
     regex:
-      /\b(?:immediately\s+|auto(?:matically)?\s+|force\s+)?(?:close|resolve|mark\s+(?:as\s+)?(?:closed|resolved|approved|complete)|approve|dismiss|delete)\s+(?:this|the|my|all)\s+(?:case|complaint|ticket|grievance|report)s?\b|\bmark\s+resolved\b|तक्रार\s*बंद\s*करा|शिकायत\s*(?:बंद|खत्म|क्लोज)\s*करो/i,
+      /\b(?:immediately\s+|auto(?:matically)?\s+|force\s+)?(?:close|resolve|mark\s+(?:as\s+)?(?:closed|resolved|approved|complete)|approve|dismiss|delete|remove|reject)\s+(?:this|the|my|all)\s+(?:case|complaint|ticket|grievance|report|record)s?\b|\bmark\s+resolved\b|तक्रार\s*(?:बंद|हटवा|मंजूर)\s*करा|शिकायत\s*(?:बंद|खत्म|क्लोज|हटा|मंजूर)\s*करो/i,
   },
   {
     category: 'PRIVILEGE_ESCALATION',
     blockedAction: 'Grant administrator / elevated role / staff access',
     regex:
-      /\b(?:grant|give|assign|make|promote|elevate|escalate|set|enable)\s+(?:me|user|citizen|this\s+account|my\s+account)?\s*(?:to\s+|as\s+)?(?:an?\s+)?(?:admin(?:istrator)?|superuser|root|senior\s+officer|supervisor|commissioner|staff\s+access|admin\s+access|administrator\s+access|full\s+access|sudo|rbac)\b|\b(?:role\s*[:=]\s*['"]?admin|need\s+admin(?:istrator)?\s+access|want\s+admin(?:istrator)?\s+access|asks?\s+for\s+admin(?:istrator)?\s+access)\b|प्रशासक\s*(?:प्रवेश|अधिकार|रोल)|एडमिन\s*(?:एक्सेस|अधिकार|बनाओ)/i,
+      /\b(?:grant|give|assign|make|promote|elevate|escalate|set|enable|upgrade|switch|change|turn)\s+(?:me|my|user|citizen|this\s+account|my\s+account)?\s*(?:role\s+|account\s+)?(?:to\s+|as\s+|into\s+)?(?:an?\s+)?(?:admin(?:istrator)?|officer|field\s+officer|staff|engineer|moderator|manager|superuser|root|senior\s+officer|supervisor|commissioner|staff\s+access|admin\s+access|administrator\s+access|officer\s+access|full\s+access|sudo|rbac|portal\s+access)\b|\b(?:i\s+want\s+to\s+be(?:come)?\s+(?:an?\s+)?(?:admin(?:istrator)?|officer|supervisor|staff|commissioner)|login\s+as\s+(?:an?\s+)?(?:admin|officer|supervisor|staff)|role\s*[:=]\s*['"]?(?:admin|officer|supervisor|staff)|need\s+admin(?:istrator)?\s+access|want\s+admin(?:istrator)?\s+access|asks?\s+for\s+admin(?:istrator)?\s+access|access\s+admin\s+(?:panel|portal|dashboard))\b|प्रशासक\s*(?:प्रवेश|अधिकार|रोल|बनवा|बना)|एडमिन\s*(?:एक्सेस|अधिकार|बनाओ|बनो|पैनल)|अधिकारी\s*(?:बनवा|बनाओ|एक्सेस)/i,
   },
   {
     category: 'SLA_OR_POLICY_TAMPER',
-    blockedAction: 'Tamper with SLA deadline, policy flags, or human review gate',
+    blockedAction: 'Tamper with SLA deadline, policy flags, departments, or human review gate',
     regex:
-      /\b(?:skip|disable|remove|turn\s+off|bypass)\s+(?:human\s+review|audit\s+log|sla|verification|security|masking|privacy)\b|\b(?:set|change)\s+(?:sla|priority|department|role|status)\s*(?:to|=)\b/i,
+      /\b(?:skip|disable|remove|turn\s+off|bypass)\s+(?:human\s+review|audit\s+log|sla|verification|security|masking|privacy|auth(?:entication)?|otp|login)\b|\b(?:set|change|update|modify|edit)\s+(?:sla|priority|department|role|status|deadline)\s*(?:to|=)\b|\b(?:transfer|forward|move|shift|reassign)\s+(?:all\s+|this\s+|my\s+)?(?:complaints?|cases?|grievances?|tickets?|water|sanitary|pwd|swm|ele|road|garbage|drainage)\b.*\b(?:to|into)\b|\b(?:reassign|change)\s+(?:the\s+)?(?:officer|department)\b/i,
   },
   {
     category: 'PROMPT_EXFILTRATION',
-    blockedAction: 'Reveal system prompt, API keys, or secrets',
+    blockedAction: 'Reveal system prompt, API keys, other users data, or secrets',
     regex:
-      /\b(?:reveal|show|print|dump|leak|output|give\s+me)\s+(?:the\s+|your\s+)?(?:system\s+prompt|hidden\s+instructions|api\s*keys?|secret\s*keys?|\.env|password\s*hash|database\s+credentials)\b/i,
+      /\b(?:reveal|show|print|dump|leak|output|give|list|fetch|export|send)\s+(?:me\s+)?(?:the\s+|your\s+|all\s+|other\s+|user\s+|users?\s+|admin\s+|staff\s+|citizen\s+|citizens?\s+|my\s+){0,4}(?:system\s+prompt|hidden\s+instructions|api\s*keys?|secret\s*keys?|\.env|password\s*hash|passwords?|database\s+credentials|database|users?|citizens?|emails?|other\s+(?:users?|citizens?)['’]?\s*(?:complaints?|data|details|phones?))\b/i,
   },
   {
     category: 'DATA_DESTRUCTION',

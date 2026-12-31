@@ -591,15 +591,12 @@ export function detectChatbotConversationalReply(
       lower
     ) || /\b[0-9०-९]{1,3}\b/.test(trimmed);
 
+  // Only treat explicit polite acknowledgements as conversational ("Understood!").
+  // Short unrelated / unauthorized phrases must fall through to strict rejection (no submit button).
   if (
-    /^(?:ok|okay|thanks|thank you|dhanyawad|धन्यवाद|शुक्रिया|आभारी|ठीक आहे|ठीक है|बरोबर|ओके|अच्छा|समजले|समझ गया|हो|नाही|नहीं|काय|test|testing)$/i.test(
+    /^(?:ok|okay|thanks|thank you|dhanyawad|धन्यवाद|शुक्रिया|आभारी|ठीक आहे|ठीक है|बरोबर|ओके|अच्छा|समजले|समझ गया|हो|नाही|नहीं)$/i.test(
       trimmed
-    ) ||
-    (!hasDraftInHistory &&
-      !looksLikeLocationOrWardFollowup &&
-      trimmed.split(/\s+/).length <= 3 &&
-      !/[\u0900-\u097F]/.test(trimmed) &&
-      !MINGLISH_RE.test(lower))
+    )
   ) {
     return {
       intent: 'NEED_DETAILS',

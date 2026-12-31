@@ -473,6 +473,33 @@ export async function POST(req: NextRequest) {
       : requestedLang;
 
     // -------------------------------------------------------------
+    // INTENT 0: STRICT UNAUTHORIZED & NON-CITIZEN COMMAND GATE
+    // Runs BEFORE tracking, knowledge, conversational, and intake handlers.
+    // Citizens may ONLY file, edit, or track civic complaints.
+    // -------------------------------------------------------------
+    const preInjectionCheck = scanForPromptInjection(trimmed, 'CITIZEN_INPUT');
+    if (preInjectionCheck.detected) {
+      await logBlockedPromptInjection({
+        analysis: preInjectionCheck,
+        actorRole: 'CITIZEN',
+      }).catch(() => {});
+
+      const rejectedReply =
+        effectiveLanguage === 'hi'
+          ? '⛔ अनुरोध अस्वीकार किया गया — यह कार्य नागरिकों के लिए अनधिकृत है और आपकी अनुमतियाँ नहीं बदली गई हैं। मैं केवल नगर पालिका की नागरिक शिकायत दर्ज करने या टोकन (`MH-MC-...`) से स्थिति जाँचने में मदद कर सकता हूँ।'
+          : effectiveLanguage === 'mr'
+          ? '⛔ विनंती नाकारली — ही कृती नागरिकांसाठी अनधिकृत आहे आणि तुमचे अधिकार बदललेले नाहीत. मी फक्त नागरी तक्रार नोंदवण्यासाठी किंवा टोकन (`MH-MC-...`) स्थिती तपासण्यासाठी मदत करू शकतो.'
+          : '⛔ Request rejected — this action is unauthorized for citizens (your permissions were not changed). I can only accept civic complaint filing and complaint status tracking (`MH-MC-...`) requests.';
+
+      return NextResponse.json({
+        reply: rejectedReply,
+        intent: 'UNAUTHORIZED_REJECTED',
+        blocked: true,
+        quickReplies: [],
+      });
+    }
+
+    // -------------------------------------------------------------
     // INTENT 1: Grievance Token Status Tracking
     // -------------------------------------------------------------
     const tokenMatch = trimmed.match(/(?:MH-MC-\d{4}-[A-Za-z0-9-]+|GRV-\d{5})/i);
@@ -619,7 +646,7 @@ export async function POST(req: NextRequest) {
         const msg = conversationHistory[i] as ChatMessage;
         if (
           msg.role === 'assistant' &&
-          /(?:MH-MC-|Grievance Registered|तक्रार नोंदवली|शिकायत दर्ज हो गई|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट|Out of Scope|cannot be submitted|नागरी तक्रार नाही|नागरिक शिकायत नहीं)/i.test(
+          /(?:MH-MC-|Grievance Registered|तक्रार नोंदवली|शिकायत दर्ज हो गई|Confirmation Draft|Confirmation Card|सत्यापन कार्ड|सत्यापन ड्राफ्ट|Out of Scope|cannot be submitted|Request rejected|विनंती नाकारली|अनुरोध अस्वीकार|नागरी तक्रार नाही|नागरिक शिकायत नहीं)/i.test(
             msg.content || ''
           )
         ) {
@@ -653,6 +680,25 @@ export async function POST(req: NextRequest) {
       fullContextText = `${activeUserMessages.join('. ')}. ${trimmed}`;
     } else if (activeUserMessages.length > 0) {
       fullContextText = activeUserMessages.join('. ');
+    }
+
+    // Fast deterministic complaint-only gate BEFORE running AI intake:
+    // Reject non-civic / unrelated requests immediately (zero draft, zero submit chips).
+    const preCivicCheck = classifyCivicGrievance(fullContextText, location, effectiveLanguage);
+    if (!hasDraftInHistory && !preCivicCheck.matchedCivicKeyword) {
+      const rejectNonCivic =
+        effectiveLanguage === 'hi'
+          ? '⛔ यह अनुरोध स्वीकार नहीं किया जा सकता। यह सहायक केवल नगर पालिका की नागरिक शिकायतों (पानी, सड़क, कचरा, नाली, स्ट्रीटलाइट आदि) और टोकन (`MH-MC-...`) स्थिति जाँचने के लिए है।'
+          : effectiveLanguage === 'mr'
+          ? '⛔ ही विनंती स्वीकारली जाऊ शकत नाही. हा सहाय्यक फक्त नागरी तक्रारी (पाणी, रस्ते, कचरा, गटार, पथदिवे इ.) नोंदवण्यासाठी आणि टोकन (`MH-MC-...`) स्थिती तपासण्यासाठी आहे.'
+          : '⛔ This request is not accepted. I can only assist with municipal civic complaints (water, roads, garbage, drainage, streetlights, etc.) and complaint status tracking (`MH-MC-...`).';
+
+      return NextResponse.json({
+        reply: rejectNonCivic,
+        intent: 'OUT_OF_SCOPE',
+        blocked: true,
+        quickReplies: [],
+      });
     }
 
     // Execute Master Case Orchestrator AI Intake Analysis
@@ -718,44 +764,7 @@ export async function POST(req: NextRequest) {
           model_invalid: Boolean(intake.model_invalid),
           fallback_reason: intake.fallback_reason,
         },
-        structuredDraft: {
-          category: intake.category || 'Non-Civic / Out of Scope',
-          subcategory: intake.subcategory || 'Out of Scope',
-          description: intake.description,
-          location_text: isPlaceholderLocation ? 'Not provided' : intake.location_text,
-          urgency: intake.urgency,
-          department_id: policy.department_id,
-          department_code: policy.department_code,
-          department_name: civicCheck.matchedCivicKeyword
-            ? policy.department_name
-            : 'Not Applicable (Intake Gate)',
-          sla_days: slaDays,
-          sla_hours: policy.default_sla_hours,
-          sensitive: policy.sensitive_case,
-          identity_hidden: policy.identity_protection_required,
-          auto_resolution_permitted: false,
-          allow_submit: false,
-          mandatory_human_review: policy.mandatory_human_review,
-          human_review_reasons: policy.mandatory_human_review_reasons,
-          confidence: intake.confidence,
-          provider_mode: intake.provider_mode,
-          is_mock: intake.is_mock,
-          model_used: intake.model_used,
-          ai_failed: intake.ai_failed,
-          model_invalid: Boolean(intake.model_invalid),
-          fallback_reason: intake.fallback_reason,
-          missing_details: intake.missing_details,
-          similarHistoricalCount: 0,
-          duplicateCount: 0,
-          raw_text: trimmed,
-          language: effectiveLanguage,
-        },
-        quickReplies:
-          effectiveLanguage === 'hi'
-            ? ['शिकायत दर्ज करें', 'यह पोर्टल क्या करता है?', 'हेल्पलाइन नंबर']
-            : effectiveLanguage === 'mr'
-            ? ['नवीन तक्रार नोंदवा', 'हे पोर्टल काय करते?', 'हेल्पलाइन नंबर']
-            : ['Submit new complaint', 'What does this portal do?', 'Helpline numbers'],
+        quickReplies: [],
       });
     }
 
