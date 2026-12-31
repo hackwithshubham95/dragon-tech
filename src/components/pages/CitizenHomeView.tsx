@@ -16,7 +16,13 @@ import {
   Smile,
   Timer,
 } from 'lucide-react';
-import { apiGet, type Grievance, type WorkUpdateRecord } from '@/lib/ui-api';
+import {
+  apiGet,
+  GRIEVANCE_LIVE_CHANNEL,
+  GRIEVANCE_LIVE_EVENT,
+  type Grievance,
+  type WorkUpdateRecord,
+} from '@/lib/ui-api';
 import { useSmartAutoRefresh } from '@/lib/use-smart-auto-refresh';
 import WorkUpdatesCard from '@/components/WorkUpdatesCard';
 import { useAuth } from '@/context/AuthContext';
@@ -81,6 +87,31 @@ export default function CitizenHomeView() {
   useSmartAutoRefresh(() => loadData(true), {
     enabled: Boolean(user?.id),
   });
+
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined') return;
+    const onLive = () => {
+      void loadData(true);
+    };
+    window.addEventListener(GRIEVANCE_LIVE_EVENT, onLive);
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel(GRIEVANCE_LIVE_CHANNEL);
+        bc.onmessage = onLive;
+      } catch {
+        bc = null;
+      }
+    }
+    return () => {
+      window.removeEventListener(GRIEVANCE_LIVE_EVENT, onLive);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {}
+      }
+    };
+  }, [user?.id, loadData]);
 
   const open = mine.filter((g) => !['resolved', 'closed', 'rejected'].includes(g.status)).length;
   const done = mine.filter((g) => ['resolved', 'closed'].includes(g.status)).length;

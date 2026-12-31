@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Building2,
@@ -45,6 +45,7 @@ export default function WorkUpdateModal({
   const [report, setReport] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const reportInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (open && grievance) {
@@ -81,6 +82,8 @@ export default function WorkUpdateModal({
     const trimmed = report.trim();
     if (trimmed.length < 5) {
       setErr('Please enter the Officer Review Report for clearance (at least 5 characters).');
+      reportInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      reportInputRef.current?.focus();
       return;
     }
     setBusy(true);
@@ -120,6 +123,14 @@ export default function WorkUpdateModal({
       width="max-w-xl"
       footer={
         <>
+          {err && (
+            <div
+              role="alert"
+              className="w-full rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-semibold text-red-700"
+            >
+              {err}
+            </div>
+          )}
           <GButton variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </GButton>
@@ -273,10 +284,14 @@ export default function WorkUpdateModal({
           required
         >
           <GTextarea
+            ref={reportInputRef}
             value={report}
-            onChange={(e) => setReport(e.target.value)}
+            onChange={(e) => {
+              setReport(e.target.value);
+              if (err && e.target.value.trim().length >= 5) setErr('');
+            }}
             placeholder="Write the officer review summary, reason for date/department update, and clearance status notes..."
-            className="min-h-[96px]"
+            className={cx('min-h-[96px]', err && report.trim().length < 5 && 'border-red-400 ring-2 ring-red-100')}
           />
         </GField>
       </div>
@@ -288,12 +303,6 @@ export default function WorkUpdateModal({
           <strong> Home Page Scheme Updates box</strong>, and 1 report email is sent to both the citizen and Administration.
         </span>
       </p>
-
-      {err && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-semibold text-red-700">
-          {err}
-        </div>
-      )}
     </GModal>
   );
 }
