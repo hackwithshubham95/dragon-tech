@@ -16,6 +16,7 @@ import {
   isValidEmailAddress,
 } from '@/lib/services/email-service';
 import {
+  hasUserCompletedFirstOtp,
   invalidateOtpChallenge,
   issueOtpChallenge,
   OTP_TTL_MINUTES,
@@ -241,9 +242,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: resolvedRole.error }, { status: resolvedRole.status });
     }
 
-    // Synthetic @jansahayak.gov.in demo accounts cannot receive real email OTPs:
-    // after valid password verification, issue session directly so demos & evaluators aren't locked out.
-    if (isSyntheticNonRoutableEmail(user.email)) {
+    // OTP runs ONLY for new accounts / first-time sign-in.
+    // Returning users who already verified their email once (and non-routable @jansahayak.gov.in demo accounts)
+    // sign in directly after password verification with no OTP step.
+    const isSyntheticDemo = isSyntheticNonRoutableEmail(user.email);
+    const verifiedOnce = isSyntheticDemo
+      ? false
+      : await hasUserCompletedFirstOtp(user.id, user.email);
+
+    if (isSyntheticDemo || verifiedOnce) {
       const sessionData: ServerSessionUser = {
         id: user.id,
         name: user.name,
@@ -257,12 +264,14 @@ export async function POST(req: NextRequest) {
       const response = NextResponse.json({
         success: true,
         otpRequired: false,
-        demoBypass: true,
+        demoBypass: isSyntheticDemo,
         user: sessionData,
         redirectUrl,
         authMode: resolvedRole.scopedFromAdmin
           ? 'ADMIN_SCOPED_POSITION_SESSION'
-          : 'DEMO_NON_ROUTABLE_PASSWORD_SESSION',
+          : isSyntheticDemo
+          ? 'DEMO_NON_ROUTABLE_PASSWORD_SESSION'
+          : 'PASSWORD_SESSION',
         demoMode: demoEnabled,
       });
       setAuthCookies(response, sessionData);
