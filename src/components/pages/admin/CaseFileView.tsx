@@ -271,8 +271,8 @@ export default function CaseFileView({ id }: { id: string }) {
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-6">
             {[
-              { Icon: UserRound, label: t('citizenName'), value: pii(g.citizen_name, maskPII) },
-              { Icon: Phone, label: t('phone'), value: pii(g.citizen_phone, maskPII, 'phone') },
+              { Icon: UserRound, label: t('citizenName'), value: (g as any).identity_masked || g.sensitive_flag ? 'Protected identity' : pii(g.citizen_name, effectiveMaskPII) },
+              { Icon: Phone, label: t('phone'), value: (g as any).identity_masked || g.sensitive_flag ? '—' : pii(g.citizen_phone, effectiveMaskPII, 'phone') },
               { Icon: MapPin, label: t('ward'), value: `${meta.wardName(g.ward_id, pick)} · ${g.location_text}` },
               { Icon: Building2, label: t('department'), value: meta.deptName(g.department_id, pick) },
               { Icon: UserRound, label: t('assignedTo'), value: g.assigned_to || t('unassigned') },

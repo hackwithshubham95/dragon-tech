@@ -42,6 +42,13 @@ function loadRoadmapExports() {
         GRIEVANCE_LIVE_EVENT: 'jansahayak:grievance-live',
       };
     }
+    if (request === '@/lib/use-smart-auto-refresh') {
+      return {
+        useSmartAutoRefresh: () => {},
+        AUTO_REFRESH_INTERVAL_MS: 30000,
+        AUTO_REFRESH_IDLE_MS: 180000,
+      };
+    }
     return origLoad.apply(this, arguments);
   };
 

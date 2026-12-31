@@ -253,22 +253,33 @@ export default function MasterGridView() {
 
   const doExport = () => {
     const source = selectedRows.length ? selectedRows : filtered;
+    const redactText = (s: string) =>
+      String(s || '')
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+        .replace(/(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED_PHONE]')
+        .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED_ID]')
+        .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, '[REDACTED_PAN]');
     const csv = toCsv(
-      source.map((g) => ({
-        token: g.token,
-        title: g.title,
-        state: redressalState(g).label,
-        urgency: g.priority,
-        ward: meta.wards.find((w) => String(w.id) === String(g.ward_id))?.code || '',
-        department: meta.departments.find((d) => String(d.id) === String(g.department_id))?.name_en || '',
-        officer: g.assigned_to || 'Unassigned',
-        citizen: pii(g.citizen_name, effectiveMaskPII),
-        phone: pii(g.citizen_phone, effectiveMaskPII, 'phone'),
-        lodged: fmtDate(g.created_at),
-        due: fmtDate(g.due_at),
-        sla: slaInfo(g).breached && !slaInfo(g).done ? 'BREACHED' : 'WITHIN',
-        estimate: g.estimated_cost || 0,
-      })),
+      source.map((g) => {
+        const isIdentity = Boolean((g as any).identity_protection_flag || (g as any).identity_masked);
+        const isMasked = Boolean(g.sensitive_flag || isIdentity || (g as any).sensitive_redacted);
+        const tok = isIdentity ? '[REDACTED - IDENTITY PROTECTED]' : '[REDACTED - SENSITIVE]';
+        return {
+          token: g.token,
+          title: isMasked ? tok : redactText(g.title),
+          state: redressalState(g).label,
+          urgency: g.priority,
+          ward: isMasked ? tok : meta.wards.find((w) => String(w.id) === String(g.ward_id))?.code || '',
+          department: isMasked ? tok : meta.departments.find((d) => String(d.id) === String(g.department_id))?.name_en || '',
+          officer: isMasked ? tok : g.assigned_to || 'Unassigned',
+          citizen: '[REDACTED]',
+          phone: '[REDACTED]',
+          lodged: fmtDate(g.created_at),
+          due: fmtDate(g.due_at),
+          sla: slaInfo(g).breached && !slaInfo(g).done ? 'BREACHED' : 'WITHIN',
+          estimate: isMasked ? 0 : g.estimated_cost || 0,
+        };
+      }),
       [
         { key: 'token', label: 'Token' },
         { key: 'title', label: 'Grievance' },
@@ -292,7 +303,7 @@ export default function MasterGridView() {
       action: 'CSV_EXPORT',
       actor_name: profile?.full_name || 'Administrator',
       actor_role: designation,
-      details: `Exported ${source.length} rows${effectiveMaskPII ? ' with PII masking enabled' : ''}.`,
+      details: `Exported ${source.length} rows with protected data and citizen PII masked.`,
     });
     flash(`${source.length} rows exported to CSV`);
   };

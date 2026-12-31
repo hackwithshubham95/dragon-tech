@@ -17,6 +17,7 @@ import { recordAndApplySafeAutoResolve } from '@/lib/services/auto-resolve';
 import { EmailService } from '@/lib/services/email-service';
 import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { getActivePolicyVersion, validateDynamicAnswers } from '@/lib/services/live-policy-engine';
+import { checkResolutionEvidenceRequirement } from '@/lib/services/evidence-policy';
 import { logBlockedPromptInjection, scanForPromptInjection } from '@/lib/services/prompt-injection-guard';
 import { getAuthenticatedUser, isMutableStaffRole, isReadOnlyStaffRole, isStaffRole, requireAuth } from '@/lib/server-auth';
 import { SecurityGuard } from '@/lib/security';
@@ -101,11 +102,13 @@ export async function GET(req: NextRequest) {
     }
     if (!sessionUser) {
       where.sensitive_flag = false;
+      where.identity_protection_flag = false;
     } else if (!staffAuthorized) {
       if (!publicTransparencyBoard) {
         where.citizen_id = sessionUser.id;
       } else {
         where.sensitive_flag = false;
+        where.identity_protection_flag = false;
       }
     } else if (citizenUserId) {
       where.citizen_id = citizenUserId;
@@ -129,6 +132,7 @@ export async function GET(req: NextRequest) {
     }
     if (isPublic === 'true') {
       where.sensitive_flag = false;
+      where.identity_protection_flag = false;
     }
 
     const complaints = await prisma.complaint.findMany({
@@ -185,11 +189,19 @@ export async function GET(req: NextRequest) {
         });
       }
       if (!staffAuthorized && !isOwner) {
-        const pii = SecurityGuard.maskPii({ name: ui.citizen_name });
-        ui.citizen_name = pii.maskedName;
+        ui.citizen_user_id = '';
+        ui.citizen_name = 'Protected identity';
         ui.citizen_phone = '';
+        if (ui.title) ui.title = SecurityGuard.redactPiiText(String(ui.title));
+        if (ui.description) ui.description = SecurityGuard.redactPiiText(String(ui.description));
+        if (ui.location_text) ui.location_text = SecurityGuard.redactPiiText(String(ui.location_text));
         if (ui.ai_summary) ui.ai_summary = SecurityGuard.redactPiiText(ui.ai_summary);
         if (ui.policy_gate_reason) ui.policy_gate_reason = SecurityGuard.redactPiiText(ui.policy_gate_reason);
+      }
+      if (staffAuthorized && !isOwner && !SecurityGuard.isSensitiveComplaintRecord(c)) {
+        ui.citizen_user_id = '';
+        ui.citizen_name = 'Protected identity';
+        ui.citizen_phone = '';
       }
       return ui;
     });
@@ -305,13 +317,16 @@ export async function POST(req: NextRequest) {
 
     // Ext 01: Resolve active policy snapshot, local taluka rule, master category & dynamic form answers
     const activePolicyVersion = await getActivePolicyVersion().catch(() => 'V1');
-    const talukaVal = String(b.taluka || '').trim() || 'Nanded';
+    const talukaVal = String(b.taluka || '').trim() || null;
     const masterCategoryId = uiMapping?.masterCategoryId || null;
     const [masterCategory, localRule] = await Promise.all([
       masterCategoryId
-        ? prisma.grievanceCategoryMaster.findUnique({ where: { category_id: masterCategoryId } }).catch(() => null)
+        ? prisma.grievanceCategoryMaster
+            .findFirst({ where: { category_id: masterCategoryId, is_active_in_version: true } })
+            .catch(() => prisma.grievanceCategoryMaster.findUnique({ where: { category_id: masterCategoryId } }))
+            .catch(() => null)
         : Promise.resolve(null),
-      masterCategoryId
+      masterCategoryId && talukaVal
         ? prisma.policyLocalRule
             .findFirst({
               where: {
@@ -544,6 +559,30 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (missingFieldIds.length > 0 && created?.id) {
+      await prisma.complaintEvent
+        .create({
+          data: {
+            complaint_id: created.id,
+            event_type: 'INTAKE_FOLLOWUP_REQUESTED',
+            actor_role: 'SYSTEM',
+            description: `Follow-up requested for missing/invalid intake field(s) under policy ${activePolicyVersion}: ${missingFieldIds.join(', ')}. Report preserved and urgent/sensitive review not delayed.`,
+          },
+        })
+        .catch(() => {});
+      await prisma.notification
+        .create({
+          data: {
+            user_id: created.citizen_id,
+            complaint_id: created.id,
+            channel: 'IN_APP',
+            title: `Additional details requested for #${created.complaint_id}`,
+            message: `Your complaint is registered safely. Please share: ${missingFieldIds.join(', ')}.`,
+          },
+        })
+        .catch(() => {});
+    }
+
     await prisma.complaintEvent.create({
       data: {
         complaint_id: created.id,
@@ -774,6 +813,24 @@ export async function PUT(req: NextRequest) {
         return NextResponse.json({ error: deptCheck.error }, { status: 400 });
       }
       data.department_id = deptCheck.id;
+      if (deptCheck.id !== existing.department_id) {
+        if (/^D\d{3}$/i.test(deptCheck.code)) {
+          data.master_department_id = deptCheck.code;
+          data.master_department_name = deptCheck.name;
+        } else {
+          data.master_department_id = null;
+          data.master_department_name = null;
+        }
+        if (existing.ai_extracted_json) {
+          try {
+            const parsed = JSON.parse(existing.ai_extracted_json);
+            if (parsed && typeof parsed === 'object') {
+              parsed.original_department_id = /^D\d{3}$/i.test(deptCheck.code) ? deptCheck.code : null;
+              data.ai_extracted_json = JSON.stringify(parsed);
+            }
+          } catch {}
+        }
+      }
     }
     if (b.ward_id) {
       const validZone = await resolveValidZoneId(String(b.ward_id));
@@ -859,7 +916,61 @@ export async function PUT(req: NextRequest) {
       (data.assigned_officer_id && ['DRAFT', 'REGISTERED', 'TRIAGED'].includes(existing.status)
         ? 'ASSIGNED'
         : undefined);
-    if (nextStatus) data.status = nextStatus;
+    if (nextStatus) {
+      if (['RESOLUTION_REPORTED', 'CITIZEN_NOTIFIED', 'CLOSED'].includes(nextStatus)) {
+        const beforeUrl = b.before_photo_url || b.before_evidence_url || null;
+        const afterUrl = b.after_photo_url || b.after_evidence_url || b.evidence_url || null;
+        for (const [label, u] of [
+          ['BEFORE photo', beforeUrl],
+          ['AFTER photo', afterUrl],
+        ] as const) {
+          if (u) {
+            const val = SecurityGuard.validateEvidenceFile({ url: String(u) });
+            if (!val.isValid) {
+              return NextResponse.json({ error: `${label}: ${val.error}` }, { status: 400 });
+            }
+          }
+        }
+        const evCheck = await checkResolutionEvidenceRequirement(prisma, existing.id, {
+          note: b.event?.remarks || b.resolution_note || null,
+          incomingBeforeUrl: beforeUrl ? String(beforeUrl) : null,
+          incomingAfterUrl: afterUrl ? String(afterUrl) : null,
+        });
+        if (!evCheck.ok) {
+          return NextResponse.json(
+            { error: evCheck.error, evidence_mode: evCheck.mode, missing: evCheck.missing },
+            { status: evCheck.status }
+          );
+        }
+        if (beforeUrl) {
+          await prisma.complaintEvidence.create({
+            data: {
+              complaint_id: existing.id,
+              file_url: String(beforeUrl),
+              file_type: 'image/jpeg',
+              role: 'BEFORE',
+              caption: 'Pre-work condition photo',
+              uploaded_by_id: auth.user.id,
+              is_internal: false,
+            },
+          });
+        }
+        if (afterUrl) {
+          await prisma.complaintEvidence.create({
+            data: {
+              complaint_id: existing.id,
+              file_url: String(afterUrl),
+              file_type: 'image/jpeg',
+              role: 'AFTER',
+              caption: 'Post-resolution ground proof photo',
+              uploaded_by_id: auth.user.id,
+              is_internal: false,
+            },
+          });
+        }
+      }
+      data.status = nextStatus;
+    }
 
     const deptChanged = Boolean(data.department_id && data.department_id !== existing.department_id);
     const officerChanged = Boolean(

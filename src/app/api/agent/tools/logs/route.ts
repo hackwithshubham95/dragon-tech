@@ -20,11 +20,25 @@ export async function GET(req: NextRequest) {
     });
     const sensitiveIds = new Set(sensitiveComplaints.flatMap((c) => [c.id, c.complaint_id]));
 
+    const containsSensitiveRef = (val: unknown, depth = 0): boolean => {
+      if (depth > 5 || val === null || val === undefined) return false;
+      if (typeof val === 'string') return sensitiveIds.has(val);
+      if (Array.isArray(val)) return val.some((item) => containsSensitiveRef(item, depth + 1));
+      if (typeof val === 'object') {
+        return Object.entries(val as Record<string, unknown>).some(
+          ([k, v]) =>
+            (typeof v === 'string' &&
+              /complaint|ticket|token|ref|entity/i.test(k) &&
+              sensitiveIds.has(v)) ||
+            containsSensitiveRef(v, depth + 1)
+        );
+      }
+      return false;
+    };
+
     const rawLogs = await AgentToolExecutor.getRecentLogs(limit, { toolName, status });
     const logs = rawLogs.map((log) => {
-      const refId = String((log.inputPayload as any)?.complaintId || (log.outputPayload as any)?.complaintId || '');
-      const refToken = String((log.inputPayload as any)?.complaintToken || (log.outputPayload as any)?.complaintToken || '');
-      if (sensitiveIds.has(refId) || sensitiveIds.has(refToken)) {
+      if (containsSensitiveRef(log.inputPayload) || containsSensitiveRef(log.outputPayload)) {
         return {
           ...log,
           inputPayload: { sensitive: true, redacted: true },

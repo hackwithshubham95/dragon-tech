@@ -47,10 +47,15 @@ export async function resetSimulatedClock() {
 
 async function getActiveEscalationHours(categoryMasterId?: string | null) {
   if (categoryMasterId) {
-    const m = await prisma.grievanceCategoryMaster.findUnique({
-      where: { category_id: categoryMasterId },
+    const m = await prisma.grievanceCategoryMaster.findFirst({
+      where: { category_id: categoryMasterId, is_active_in_version: true },
       select: { escalation_hours: true },
-    });
+    }).catch(() =>
+      prisma.grievanceCategoryMaster.findUnique({
+        where: { category_id: categoryMasterId },
+        select: { escalation_hours: true },
+      })
+    );
     if (m?.escalation_hours) return parseEscalationHours(m.escalation_hours);
   }
   return parseEscalationHours('24|12');
@@ -59,10 +64,12 @@ async function getActiveEscalationHours(categoryMasterId?: string | null) {
 /**
  * Reopens the SAME complaint ID on a citizen dispute and escalates one level idempotently.
  * Preserves original created_at age, evidence, previous deadlines, and full history.
+ * Repeating the same disputeKey (or duplicate replay) counts strictly ONCE.
  */
 export async function disputeAndEscalateComplaint(params: {
   complaintId: string;
   reason: string;
+  disputeKey?: string;
 }) {
   const complaint = await prisma.complaint.findFirst({
     where: { OR: [{ id: params.complaintId }, { complaint_id: params.complaintId }] },
@@ -72,9 +79,16 @@ export async function disputeAndEscalateComplaint(params: {
   const clock = await getSimulatedClock();
   const escWindows = await getActiveEscalationHours(complaint.category_master_id);
   const nextReopenCount = (complaint.reopen_count || 0) + 1;
-  const triggerKey = `DISPUTE:${complaint.id}:R${nextReopenCount}`;
+  const triggerKey = params.disputeKey
+    ? `DISPUTE:${complaint.id}:KEY:${String(params.disputeKey).trim().slice(0, 96)}`
+    : `DISPUTE:${complaint.id}:R${nextReopenCount}`;
 
-  // Guard: if caller replays same dispute state right after already reopening, return existing event
+  // Guard: if caller replays the exact same dispute trigger, return existing event without double-escalating
+  const existingEv = await prisma.complaintEscalationEvent.findUnique({ where: { trigger_key: triggerKey } });
+  if (existingEv) {
+    return { complaint, event: existingEv, clock, escWindows, duplicateSkipped: true };
+  }
+
   const fromLevel = complaint.escalation_level || 0;
   const toLevel = Math.min(3, fromLevel + 1);
   const hoursUsed = toLevel === 1 ? escWindows.supervisorHours : toLevel === 2 ? escWindows.seniorHours : 0;
@@ -82,22 +96,31 @@ export async function disputeAndEscalateComplaint(params: {
   const newDeadline = hoursUsed > 0 ? new Date(clock.effectiveNow.getTime() + hoursUsed * 3600_000) : null;
   const owner = LEVEL_OWNERS[toLevel];
 
-  const event = await prisma.complaintEscalationEvent.create({
-    data: {
-      complaint_id: complaint.id,
-      trigger_key: triggerKey,
-      trigger_type: 'DISPUTE',
-      from_level: fromLevel,
-      to_level: toLevel,
-      new_owner_role: owner.role,
-      new_owner_name: owner.name,
-      previous_deadline: previousDeadline,
-      new_deadline: newDeadline,
-      escalation_hours_used: hoursUsed || null,
-      reason: params.reason || 'Citizen disputed resolution — reopened under original complaint ID.',
-      simulated_now: clock.effectiveNow,
-    },
-  });
+  let event: any;
+  try {
+    event = await prisma.complaintEscalationEvent.create({
+      data: {
+        complaint_id: complaint.id,
+        trigger_key: triggerKey,
+        trigger_type: 'DISPUTE',
+        from_level: fromLevel,
+        to_level: toLevel,
+        new_owner_role: owner.role,
+        new_owner_name: owner.name,
+        previous_deadline: previousDeadline,
+        new_deadline: newDeadline,
+        escalation_hours_used: hoursUsed || null,
+        reason: params.reason || 'Citizen disputed resolution — reopened under original complaint ID.',
+        simulated_now: clock.effectiveNow,
+      },
+    });
+  } catch (e: any) {
+    if (e?.code === 'P2002') {
+      const winner = await prisma.complaintEscalationEvent.findUnique({ where: { trigger_key: triggerKey } });
+      return { complaint, event: winner, clock, escWindows, duplicateSkipped: true };
+    }
+    throw e;
+  }
 
   const updated = await prisma.complaint.update({
     where: { id: complaint.id },
@@ -105,6 +128,7 @@ export async function disputeAndEscalateComplaint(params: {
       status: toLevel >= 3 ? 'HUMAN_REVIEW_REQUIRED' : 'REOPENED',
       reopen_count: nextReopenCount,
       escalation_level: toLevel,
+      previous_deadline: previousDeadline,
       escalation_deadline: newDeadline,
       human_intervention_required: toLevel >= 3,
     },
@@ -183,30 +207,40 @@ export async function processEscalationCycle(targetComplaintId?: string) {
     const newDeadline = hoursUsed > 0 ? new Date(clock.effectiveNow.getTime() + hoursUsed * 3600_000) : null;
     const owner = LEVEL_OWNERS[toLevel];
 
-    const ev = await prisma.complaintEscalationEvent.create({
-      data: {
-        complaint_id: c.id,
-        trigger_key: triggerKey,
-        trigger_type: 'SLA_MISS',
-        from_level: fromLevel,
-        to_level: toLevel,
-        new_owner_role: owner.role,
-        new_owner_name: owner.name,
-        previous_deadline: activeDeadline,
-        new_deadline: newDeadline,
-        escalation_hours_used: hoursUsed || null,
-        reason:
-          toLevel >= 3
-            ? `Senior Officer missed escalation deadline (${activeDeadline.toISOString().slice(0, 16)} UTC). Flagged for immediate human intervention.`
-            : `Missed Level ${fromLevel} deadline (${activeDeadline.toISOString().slice(0, 16)} UTC). Escalated to ${owner.name} with ${hoursUsed}h timer.`,
-        simulated_now: clock.effectiveNow,
-      },
-    });
+    let ev: any;
+    try {
+      ev = await prisma.complaintEscalationEvent.create({
+        data: {
+          complaint_id: c.id,
+          trigger_key: triggerKey,
+          trigger_type: 'SLA_MISS',
+          from_level: fromLevel,
+          to_level: toLevel,
+          new_owner_role: owner.role,
+          new_owner_name: owner.name,
+          previous_deadline: activeDeadline,
+          new_deadline: newDeadline,
+          escalation_hours_used: hoursUsed || null,
+          reason:
+            toLevel >= 3
+              ? `Senior Officer missed escalation deadline (${activeDeadline.toISOString().slice(0, 16)} UTC). Flagged for immediate human intervention.`
+              : `Missed Level ${fromLevel} deadline (${activeDeadline.toISOString().slice(0, 16)} UTC). Escalated to ${owner.name} with ${hoursUsed}h timer.`,
+          simulated_now: clock.effectiveNow,
+        },
+      });
+    } catch (e: any) {
+      if (e?.code === 'P2002') {
+        skippedDuplicates.push(triggerKey);
+        continue;
+      }
+      throw e;
+    }
 
     await prisma.complaint.update({
       where: { id: c.id },
       data: {
         escalation_level: toLevel,
+        previous_deadline: activeDeadline,
         escalation_deadline: newDeadline,
         human_intervention_required: toLevel >= 3,
         status: toLevel >= 3 ? 'HUMAN_REVIEW_REQUIRED' : 'ESCALATED',
