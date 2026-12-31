@@ -168,8 +168,18 @@ export class WorkProgressService {
   }
 
   static async getWorkProgress(idOrToken: string, viewer: ServerSessionUser) {
+    const key = String(idOrToken || '').trim();
+    if (!key) {
+      return { ok: false as const, status: 404, error: 'Complaint not found' };
+    }
     const complaint = await prisma.complaint.findFirst({
-      where: { OR: [{ id: idOrToken }, { complaint_id: idOrToken }] },
+      where: {
+        OR: [
+          { id: key },
+          { complaint_id: key },
+          { complaint_id: key.toUpperCase() },
+        ],
+      },
       include: {
         department: {
           select: {
