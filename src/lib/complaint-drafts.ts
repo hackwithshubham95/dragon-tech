@@ -33,7 +33,15 @@ export interface ComplaintDraft {
 }
 
 const STORAGE_PREFIX = 'jansahayak_complaint_drafts_v1::';
+export const DRAFTS_CHANGED_EVENT = 'jansahayak:complaint-drafts-changed';
 const MAX_DRAFTS = 10;
+
+function emitDraftsChanged() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(DRAFTS_CHANGED_EVENT));
+  } catch {}
+}
 
 export function getDraftStorageKey(userId?: string | null, email?: string | null): string | null {
   const cleanId = (userId || '').trim();
@@ -48,6 +56,7 @@ export function hasMeaningfulDraftContent(draft: Partial<ComplaintDraft>): boole
     (draft.category || '').trim() ||
       (draft.title || '').trim() ||
       (draft.description || '').trim() ||
+      (draft.wardId || '').trim() ||
       (draft.address || '').trim() ||
       (draft.landmark || '').trim() ||
       (Array.isArray(draft.photos) && draft.photos.length > 0) ||
@@ -82,6 +91,7 @@ export function upsertComplaintDraft(storageKey: string | null, draft: Complaint
       ...existing,
     ].slice(0, MAX_DRAFTS);
     window.localStorage.setItem(storageKey, JSON.stringify(updated));
+    emitDraftsChanged();
     return updated;
   } catch {
     return loadComplaintDrafts(storageKey);
@@ -93,6 +103,7 @@ export function deleteComplaintDraft(storageKey: string | null, draftId: string)
   try {
     const next = loadComplaintDrafts(storageKey).filter((d) => d.id !== draftId);
     window.localStorage.setItem(storageKey, JSON.stringify(next));
+    emitDraftsChanged();
     return next;
   } catch {
     return loadComplaintDrafts(storageKey);

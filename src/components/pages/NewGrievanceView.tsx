@@ -363,7 +363,7 @@ export default function NewGrievanceView() {
       const next = upsertComplaintDraft(draftStorageKey, snap);
       setSavedDrafts(next);
       setDraftSavedAt(new Date().toISOString());
-    }, 450);
+    }, 100);
     return () => window.clearTimeout(timer);
   }, [
     draftStorageKey,
@@ -387,7 +387,7 @@ export default function NewGrievanceView() {
     created,
   ]);
 
-  // Flush unfinished draft immediately when citizen leaves tab, navigates away, or closes window
+  // Flush unfinished draft immediately when citizen leaves tab, hides window, navigates away, or closes page
   useEffect(() => {
     if (!draftStorageKey) return;
     const flushNow = () => {
@@ -396,11 +396,16 @@ export default function NewGrievanceView() {
         upsertComplaintDraft(draftStorageKey, latestDraftRef.current);
       }
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
     window.addEventListener('beforeunload', flushNow);
     window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('beforeunload', flushNow);
       window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVisibility);
       flushNow();
     };
   }, [draftStorageKey]);
@@ -745,6 +750,7 @@ export default function NewGrievanceView() {
         throw new Error('Server did not return a saved complaint ID or Token. Please retry.');
       }
       submittedRef.current = true;
+      latestDraftRef.current = null;
       if (draftStorageKey) {
         setSavedDrafts(deleteComplaintDraft(draftStorageKey, clientRequestId));
       }
@@ -997,14 +1003,27 @@ export default function NewGrievanceView() {
 
           {activeTab === 'form' &&
             savedDrafts.length > 0 &&
-            !hasMeaningfulDraftContent({ category, title, description, address, landmark, photos, dynamicAnswers }) && (
-              <div className="mt-4 rounded-xl border border-brand/25 bg-brand-50/70 px-4 py-3 text-[12.5px] text-ink flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium">
-                  {uiText.resumeBanner} ({savedDrafts.length})
-                </span>
-                <Button type="button" size="sm" variant="outline" onClick={() => setActiveTab('drafts')}>
-                  {uiText.viewDrafts}
-                </Button>
+            !hasMeaningfulDraftContent({ category, title, description, wardId, address, landmark, photos, dynamicAnswers }) && (
+              <div className="mt-4 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-[12.5px] text-amber-950 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                    {uiText.resumeBanner} ({savedDrafts.length})
+                  </p>
+                  <p className="text-[11.5px] text-amber-900/80 truncate mt-0.5">
+                    Latest: <strong>{savedDrafts[0].title.trim() || savedDrafts[0].description.trim().slice(0, 60) || savedDrafts[0].category || uiText.untitledDraft}</strong> · {timeAgo(savedDrafts[0].savedAt, lang)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button type="button" size="sm" onClick={() => handleResumeDraft(savedDrafts[0])}>
+                    {uiText.continueDraft} <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                  {savedDrafts.length > 1 && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => setActiveTab('drafts')}>
+                      {uiText.viewDrafts}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 

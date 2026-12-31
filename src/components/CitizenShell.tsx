@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { AnimatePresence, motion } from '@/lib/motion';
@@ -11,6 +11,7 @@ import { useMeta } from '@/context/MetaContext';
 import { BrandLockup } from './Brand';
 import LanguageSwitcher from './LanguageSwitcher';
 import NotificationBell from './NotificationBell';
+import { DRAFTS_CHANGED_EVENT, getDraftStorageKey, loadComplaintDrafts } from '@/lib/complaint-drafts';
 import { cx } from './ui';
 
 const NAV = [
@@ -29,6 +30,19 @@ export default function CitizenShell({ children }: { children: ReactNode }) {
   const meta = useMeta();
   const pathname = usePathname() || '/';
   const [menu, setMenu] = useState(false);
+  const [draftCount, setDraftCount] = useState(0);
+
+  useEffect(() => {
+    const key = getDraftStorageKey(user?.id, user?.email);
+    const refresh = () => setDraftCount(loadComplaintDrafts(key).length);
+    refresh();
+    window.addEventListener(DRAFTS_CHANGED_EVENT, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(DRAFTS_CHANGED_EVENT, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [user?.id, user?.email, pathname]);
 
   const isRouteActive = (to: string, end?: boolean) => {
     if (end) return pathname === to;
@@ -61,6 +75,14 @@ export default function CitizenShell({ children }: { children: ReactNode }) {
                   >
                     <Icon className="w-4 h-4" />
                     {t(key)}
+                    {to === '/new' && draftCount > 0 && (
+                      <span
+                        title={`${draftCount} saved draft(s)`}
+                        className="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold leading-none"
+                      >
+                        {draftCount}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
