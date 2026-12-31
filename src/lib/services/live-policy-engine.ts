@@ -9,6 +9,7 @@ import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { parseCsvMatrix } from './dataset-importer';
 import { resolveValidDepartment } from './fk-resolver';
+import { PolicyService } from './policy-service';
 
 export const POLICY_UPDATES_DIR = path.join(process.cwd(), 'data', 'policy_updates');
 
@@ -201,9 +202,27 @@ export function validateDynamicAnswers(
 }
 
 export function loadSuppliedPolicyBundle(
-  versionLabel: 'V2' | 'V3' | 'V4',
+  versionLabel: 'V1' | 'V2' | 'V3' | 'V4',
   invalidMasterOverride?: 'duplicate_id.csv' | 'unknown_department.csv' | 'unknown_field.csv' | 'unsafe_closure.csv'
 ): PolicyCsvBundle {
+  if (versionLabel === 'V1') {
+    const v1DeptPath = path.join(process.cwd(), 'data', 'department_directory.csv');
+    const v1MasterPath = path.join(process.cwd(), 'data', 'grievance_category_master.csv');
+    for (const p of [v1DeptPath, v1MasterPath]) {
+      if (!fs.existsSync(p)) {
+        throw new Error(`Original V1 policy file missing: ${path.relative(process.cwd(), p)}`);
+      }
+    }
+    return {
+      versionLabel: 'V1',
+      sourceLabel: 'data/ (Original V1 CSVs)',
+      departmentCsv: fs.readFileSync(v1DeptPath, 'utf8'),
+      masterCsv: fs.readFileSync(v1MasterPath, 'utf8'),
+      localRulesCsv: 'category_id,taluka,department_id,sla_days,require_review\n',
+      fieldsCsv: 'field_id,prompt,type,constraint\n',
+    };
+  }
+
   const folder = path.join(POLICY_UPDATES_DIR, versionLabel);
   const deptPath = path.join(folder, 'department_directory.csv');
   const fieldsPath = path.join(folder, 'fields.csv');
@@ -235,6 +254,31 @@ export async function getActivePolicyVersion(): Promise<string> {
 
 export function validatePolicyBundle(bundle: PolicyCsvBundle) {
   const errors: PolicyValidationError[] = [];
+
+  // Hard guard: never import policy_cases.csv as policy or history.
+  const srcCheck = `${bundle.versionLabel || ''} ${bundle.sourceLabel || ''}`.toLowerCase();
+  if (srcCheck.includes('policy_cases')) {
+    errors.push({
+      file: 'policy_cases.csv',
+      row: 1,
+      reason: 'policy_cases.csv is read-only evaluation data and must never be imported as policy or history.',
+    });
+  }
+  for (const [label, csv] of [
+    ['department_directory.csv', bundle.departmentCsv],
+    ['grievance_category_master.csv', bundle.masterCsv],
+    ['local_rules.csv', bundle.localRulesCsv],
+    ['fields.csv', bundle.fieldsCsv],
+  ] as const) {
+    const firstLine = (String(csv || '').split(/\r?\n/, 1)[0] || '').toLowerCase();
+    if (firstLine.includes('test_id') && firstLine.includes('submitted_on') && firstLine.includes('answers_json')) {
+      errors.push({
+        file: label,
+        row: 1,
+        reason: 'Detected policy_cases.csv schema — policy_cases.csv must never be imported as policy configuration.',
+      });
+    }
+  }
 
   // 1. Parse department_directory.csv
   const deptParsed = rowsToObjects(bundle.departmentCsv);
@@ -559,15 +603,124 @@ function findMatchingMaster(
   );
 }
 
+export interface VersionedPolicyInventoryRow {
+  version: string;
+  isActive: boolean;
+  storedDepartments: number;
+  storedCategories: number;
+  storedFields: number;
+  storedLocalRules: number;
+  snapshotDepartments: number;
+  snapshotCategories: number;
+  snapshotFields: number;
+  snapshotLocalRules: number;
+  activatedBy: string | null;
+  activatedAt: string | null;
+  hasSeparateRows: boolean;
+}
+
+export async function getVersionedPolicyInventory(): Promise<VersionedPolicyInventoryRow[]> {
+  const [snapshots, deptGroups, catGroups, fieldGroups, ruleGroups] = await Promise.all([
+    prisma.policySnapshot.findMany({ orderBy: { version_label: 'asc' } }),
+    prisma.policyDepartmentVersion.groupBy({ by: ['policy_version'], _count: { _all: true } }).catch(() => []),
+    prisma.policyCategoryVersion.groupBy({ by: ['policy_version'], _count: { _all: true } }).catch(() => []),
+    prisma.policyFieldVersion.groupBy({ by: ['policy_version'], _count: { _all: true } }).catch(() => []),
+    prisma.policyLocalRuleVersion.groupBy({ by: ['policy_version'], _count: { _all: true } }).catch(() => []),
+  ]);
+
+  const toMap = (rows: Array<{ policy_version: string; _count: { _all: number } }>) =>
+    new Map(rows.map((r) => [r.policy_version, r._count._all]));
+  const dMap = toMap(deptGroups as any);
+  const cMap = toMap(catGroups as any);
+  const fMap = toMap(fieldGroups as any);
+  const rMap = toMap(ruleGroups as any);
+
+  const allVersions = new Set<string>([
+    ...snapshots.map((s) => s.version_label),
+    ...Array.from(dMap.keys()),
+    ...Array.from(cMap.keys()),
+  ]);
+  const snapByVer = new Map(snapshots.map((s) => [s.version_label, s]));
+
+  return Array.from(allVersions)
+    .sort()
+    .map((ver) => {
+      const snap = snapByVer.get(ver);
+      const sd = dMap.get(ver) ?? 0;
+      const sc = cMap.get(ver) ?? 0;
+      const sf = fMap.get(ver) ?? 0;
+      const sr = rMap.get(ver) ?? 0;
+      return {
+        version: ver,
+        isActive: Boolean(snap?.is_active),
+        storedDepartments: sd,
+        storedCategories: sc,
+        storedFields: sf,
+        storedLocalRules: sr,
+        snapshotDepartments: snap?.department_count ?? 0,
+        snapshotCategories: snap?.category_count ?? 0,
+        snapshotFields: snap?.field_count ?? 0,
+        snapshotLocalRules: snap?.local_rule_count ?? 0,
+        activatedBy: snap?.activated_by ?? null,
+        activatedAt: snap?.activated_at ? snap.activated_at.toISOString() : null,
+        hasSeparateRows: sd > 0 || sc > 0,
+      };
+    });
+}
+
 /**
- * Atomically validates and activates a full policy snapshot (V2/V3/V4 or uploaded CSV bundle).
- * Re-evaluates open complaints preserving ID, original submission date, and history.
- * Re-activating the same version never creates a second WorkOrder (idempotency_key enforced).
+ * Seeds the immutable V1 snapshot into the 4 versioned policy tables without switching the active version.
+ */
+export async function ensureV1SnapshotSeeded() {
+  const existing = await prisma.policyDepartmentVersion.count({ where: { policy_version: 'V1' } });
+  if (existing > 0) return { seeded: false, version: 'V1' };
+  const bundle = loadSuppliedPolicyBundle('V1');
+  const validated = validatePolicyBundle(bundle);
+  if (validated.errors.length > 0) {
+    throw new Error(`Failed to validate V1 baseline: ${validated.errors[0].reason}`);
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.policyDepartmentVersion.createMany({
+      data: validated.deptRows.map((d) => ({ policy_version: 'V1', ...d })),
+      skipDuplicates: true,
+    });
+    await tx.policyCategoryVersion.createMany({
+      data: validated.masterRows.map((m) => ({ policy_version: 'V1', ...m })),
+      skipDuplicates: true,
+    });
+    await tx.policySnapshot.upsert({
+      where: { version_label: 'V1' },
+      update: {
+        department_count: validated.deptRows.length,
+        category_count: validated.masterRows.length,
+        local_rule_count: validated.localRows.length,
+        field_count: validated.fieldMap.size,
+      },
+      create: {
+        version_label: 'V1',
+        is_active: false,
+        department_count: validated.deptRows.length,
+        category_count: validated.masterRows.length,
+        local_rule_count: validated.localRows.length,
+        field_count: validated.fieldMap.size,
+        activated_by: 'SYSTEM_V1_SEED',
+      },
+    });
+  });
+  return { seeded: true, version: 'V1', departments: validated.deptRows.length, categories: validated.masterRows.length };
+}
+
+/**
+ * Atomically validates and activates a full policy snapshot (V1/V2/V3/V4 or uploaded CSV bundle).
+ * Stores every version separately in policy_*_versions tables without overwriting other versions.
+ * Re-evaluates open complaints preserving ID, original submission date, and history (unless applyToOpenCases=false).
  */
 export async function activatePolicyBundle(
   bundle: PolicyCsvBundle,
-  actorName = 'Administrator'
+  actorName = 'Administrator',
+  options?: { applyToOpenCases?: boolean }
 ): Promise<PolicyActivationResult> {
+  const applyToOpenCases = options?.applyToOpenCases !== false;
   const currentActive = await getActivePolicyVersion();
   const validated = validatePolicyBundle(bundle);
 
@@ -631,7 +784,35 @@ export async function activatePolicyBundle(
 
   await prisma.$transaction(
     async (tx) => {
-      // 1. Replace department directory (upsert to preserve FK links from MockGrievanceHistory!)
+      // 0. Persist complete, immutable per-version snapshot rows (1 batch per table; never overwrites any other version!)
+      const fieldArr = Array.from(validated.fieldMap.values());
+      if (validated.deptRows.length > 0) {
+        await tx.policyDepartmentVersion.createMany({
+          data: validated.deptRows.map((d) => ({ policy_version: bundle.versionLabel, ...d })),
+          skipDuplicates: true,
+        });
+      }
+      if (validated.masterRows.length > 0) {
+        await tx.policyCategoryVersion.createMany({
+          data: validated.masterRows.map((m) => ({ policy_version: bundle.versionLabel, ...m })),
+          skipDuplicates: true,
+        });
+      }
+      if (fieldArr.length > 0) {
+        await tx.policyFieldVersion.createMany({
+          data: fieldArr.map((f) => ({ policy_version: bundle.versionLabel, ...f })),
+          skipDuplicates: true,
+        });
+      }
+      if (validated.localRows.length > 0) {
+        await tx.policyLocalRuleVersion.createMany({
+          data: validated.localRows.map((lr) => ({ policy_version: bundle.versionLabel, ...lr })),
+          skipDuplicates: true,
+        });
+      }
+
+      // 1. Update active runtime department_directory projection (keep FKs intact; mark others inactive)
+      await tx.departmentDirectory.updateMany({ data: { is_active_in_version: false } });
       for (const d of validated.deptRows) {
         await tx.departmentDirectory.upsert({
           where: { department_id: d.department_id },
@@ -645,12 +826,15 @@ export async function activatePolicyBundle(
             mock_webhook_id: d.mock_webhook_id,
             is_real_contact: d.is_real_contact,
             notes: d.notes,
+            is_active_in_version: true,
+            data_origin: `POLICY_${bundle.versionLabel}`,
           },
-          create: { ...d, data_origin: `POLICY_${bundle.versionLabel}` },
+          create: { ...d, is_active_in_version: true, data_origin: `POLICY_${bundle.versionLabel}` },
         });
       }
 
-      // 2. Replace category master (upsert so MockGrievanceHistory FKs stay 100% intact!)
+      // 2. Update active runtime grievance_category_master projection (keep FKs intact; mark others inactive)
+      await tx.grievanceCategoryMaster.updateMany({ data: { is_active_in_version: false } });
       for (const m of validated.masterRows) {
         await tx.grievanceCategoryMaster.upsert({
           where: { category_id: m.category_id },
@@ -669,12 +853,14 @@ export async function activatePolicyBundle(
             required_fields: m.required_fields,
             evidence_mode: m.evidence_mode,
             escalation_hours: m.escalation_hours,
+            is_active_in_version: true,
+            data_origin: `POLICY_${bundle.versionLabel}`,
           },
-          create: { ...m, data_origin: `POLICY_${bundle.versionLabel}` },
+          create: { ...m, is_active_in_version: true, data_origin: `POLICY_${bundle.versionLabel}` },
         });
       }
 
-      // 3. Replace local rules and dynamic fields atomically
+      // 3. Replace active runtime local rules & dynamic fields (full history stays in policy_*_versions!)
       await tx.policyLocalRule.deleteMany({});
       if (validated.localRows.length > 0) {
         await tx.policyLocalRule.createMany({
@@ -686,14 +872,13 @@ export async function activatePolicyBundle(
       }
 
       await tx.policyFieldDef.deleteMany({});
-      const fieldArr = Array.from(validated.fieldMap.values());
       if (fieldArr.length > 0) {
         await tx.policyFieldDef.createMany({
           data: fieldArr.map((f) => ({ ...f, policy_version: bundle.versionLabel })),
         });
       }
 
-      // 4. Mark snapshot active
+      // 4. Mark snapshot active (never alters V5 snapshot counts or rows)
       await tx.policySnapshot.updateMany({ data: { is_active: false } });
       await tx.policySnapshot.upsert({
         where: { version_label: bundle.versionLabel },
@@ -732,13 +917,15 @@ export async function activatePolicyBundle(
         },
       });
 
-      // 5. Re-evaluate OPEN complaints (never touch completed/closed/draft history!)
-      const openComplaints = await tx.complaint.findMany({
-        where: {
-          status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON', 'DRAFT'] },
-        },
-        include: { department: true },
-      });
+      // 5. Re-evaluate OPEN complaints (skipped only when caller explicitly requests metadata-only switch)
+      const openComplaints = applyToOpenCases
+        ? await tx.complaint.findMany({
+            where: {
+              status: { notIn: ['CLOSED', 'CANCELLED_WITH_REASON', 'DRAFT'] },
+            },
+            include: { department: true },
+          })
+        : [];
 
       for (const c of openComplaints) {
         const master = findMatchingMaster(c, validated.masterRows);
@@ -851,21 +1038,25 @@ export async function activatePolicyBundle(
         data: {
           attempted_version: bundle.versionLabel,
           source_label: bundle.sourceLabel || null,
-          status: isRepeatActivation ? 'NOOP_REPEAT' : 'ACTIVATED',
+          status: isRepeatActivation && createdWorkOrders === 0 ? 'NOOP_REPEAT' : 'ACTIVATED',
           affected_open_cases: openCaseUpdates.length,
           created_work_orders: createdWorkOrders,
           skipped_work_orders: skippedWorkOrders,
           actor_name: actorName,
-          summary: `${isRepeatActivation ? 'Repeat activation' : 'Activated'} ${bundle.versionLabel}: ${validated.deptRows.length} depts, ${validated.masterRows.length} categories, ${validated.localRows.length} local rules, ${validated.fieldMap.size} fields. Re-evaluated ${openCaseUpdates.length} open case(s); work orders created=${createdWorkOrders}, skipped=${skippedWorkOrders}.`,
+          summary: `${isRepeatActivation && createdWorkOrders === 0 ? 'Repeat activation' : 'Activated'} ${bundle.versionLabel}: ${validated.deptRows.length} depts, ${validated.masterRows.length} categories, ${validated.localRows.length} local rules, ${validated.fieldMap.size} fields. Re-evaluated ${openCaseUpdates.length} open case(s); work orders created=${createdWorkOrders}, skipped=${skippedWorkOrders}.`,
         },
       });
     },
-    { timeout: 45000, maxWait: 10000 }
+    { timeout: 60000, maxWait: 10000 }
   );
 
+  // Invalidate PolicyService cache so active version immediately drives new intakes
+  PolicyService.invalidateCache();
+
+  const effectiveNoop = isRepeatActivation && createdWorkOrders === 0;
   return {
     ok: true,
-    status: isRepeatActivation ? 'NOOP_REPEAT' : 'ACTIVATED',
+    status: effectiveNoop ? 'NOOP_REPEAT' : 'ACTIVATED',
     versionLabel: bundle.versionLabel,
     activeVersion: bundle.versionLabel,
     errors: [],
@@ -879,7 +1070,7 @@ export async function activatePolicyBundle(
       skippedWorkOrders,
     },
     openCaseUpdates,
-    message: isRepeatActivation
+    message: effectiveNoop
       ? `Version ${bundle.versionLabel} was already active. Re-verified ${openCaseUpdates.length} open case(s); created 0 duplicate work orders (${skippedWorkOrders} skipped).`
       : `Activated ${bundle.versionLabel} live without restart. Re-evaluated ${openCaseUpdates.length} open case(s); created ${createdWorkOrders} work order(s).`,
   };

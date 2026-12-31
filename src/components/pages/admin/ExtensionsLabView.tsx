@@ -161,12 +161,16 @@ export default function ExtensionsLabView() {
       await loadPolicy();
     });
 
-  const activateVersion = (versionLabel: 'V2' | 'V3' | 'V4', invalidFile?: string) =>
+  const activateVersion = (versionLabel: 'V1' | 'V2' | 'V3' | 'V4', invalidFile?: string) =>
     runAction(async () => {
       const res = await fetch('/api/admin/extensions/policy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'ACTIVATE_SUPPLIED', versionLabel, invalidFile }),
+        body: JSON.stringify({
+          action: versionLabel === 'V1' ? 'RESTORE_V1' : 'ACTIVATE_SUPPLIED',
+          versionLabel,
+          invalidFile,
+        }),
       });
       const data = await res.json();
       if (!data.ok) {
@@ -283,6 +287,9 @@ export default function ExtensionsLabView() {
               <button disabled={busy} onClick={createDemoPothole} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-50">
                 + Create Open C001 Pothole (Nanded)
               </button>
+              <button disabled={busy} onClick={() => activateVersion('V1')} className="px-3 py-1.5 rounded-lg bg-slate-700 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-50">
+                Restore V1 (D001–D020 · 30 cats)
+              </button>
               <button disabled={busy} onClick={() => activateVersion('V2')} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer disabled:opacity-50">
                 Activate V2 (D021 · 4d · landmark)
               </button>
@@ -367,17 +374,67 @@ export default function ExtensionsLabView() {
             </table>
           </div>
 
+          {/* Stored Policy Version Inventory (separate tables) */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2 overflow-x-auto">
+            <h2 className="text-sm font-bold text-slate-900">Stored Policy Versions (Separate Immutable Tables)</h2>
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b text-[10px] uppercase text-slate-600">
+                  <th className="p-2">Version</th>
+                  <th className="p-2">State</th>
+                  <th className="p-2">Depts</th>
+                  <th className="p-2">Categories</th>
+                  <th className="p-2">Fields</th>
+                  <th className="p-2">Local Rules</th>
+                  <th className="p-2">Last Activated By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(policyState?.versionInventory || []).map((v: any) => (
+                  <tr key={v.version} className="border-b last:border-0">
+                    <td className="p-2 font-mono font-bold">{v.version}</td>
+                    <td className="p-2">
+                      {v.isActive ? (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">ACTIVE</span>
+                      ) : v.hasSeparateRows ? (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">STORED</span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-semibold">SNAPSHOT ONLY</span>
+                      )}
+                    </td>
+                    <td className="p-2 font-mono">{v.hasSeparateRows ? v.storedDepartments : `${v.snapshotDepartments} (snap)`}</td>
+                    <td className="p-2 font-mono">{v.hasSeparateRows ? v.storedCategories : `${v.snapshotCategories} (snap)`}</td>
+                    <td className="p-2 font-mono">{v.hasSeparateRows ? v.storedFields : `${v.snapshotFields} (snap)`}</td>
+                    <td className="p-2 font-mono">{v.hasSeparateRows ? v.storedLocalRules : `${v.snapshotLocalRules} (snap)`}</td>
+                    <td className="p-2 text-slate-600">{v.activatedBy || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
           {/* Activation Log */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
             <h2 className="text-sm font-bold text-slate-900">3. Policy Version Activation Log</h2>
             <div className="space-y-1.5 text-xs">
               {(policyState?.logs || []).map((l: any) => (
-                <div key={l.id} className="p-2 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap justify-between gap-2">
-                  <div>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold mr-2 ${l.status === 'REJECTED' ? 'bg-rose-100 text-rose-800' : l.status === 'NOOP_REPEAT' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>{l.status}</span>
-                    <strong>{l.attempted_version}</strong> — {l.summary}
+                <div key={l.id} className="p-2 rounded-lg border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <div>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold mr-2 ${l.status === 'REJECTED' ? 'bg-rose-100 text-rose-800' : l.status === 'NOOP_REPEAT' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>{l.status}</span>
+                      <strong>{l.attempted_version}</strong> — {l.summary}
+                    </div>
+                    <span className="text-[10px] text-slate-500 font-mono">{new Date(l.created_at).toLocaleString()}</span>
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">{new Date(l.created_at).toLocaleString()}</span>
+                  {Array.isArray(l.errors) && l.errors.length > 0 && (
+                    <ul className="pl-4 list-disc text-[11px] text-rose-800 font-mono">
+                      {l.errors.map((err: any, i: number) => (
+                        <li key={i}>
+                          {err.file} row {err.row}{err.field ? ` (${err.field})` : ''}: {err.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               ))}
             </div>

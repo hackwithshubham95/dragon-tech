@@ -4,6 +4,7 @@ import { requirePermission, requireStaff } from '@/lib/server-auth';
 import {
   activatePolicyBundle,
   getActivePolicyVersion,
+  getVersionedPolicyInventory,
   loadSuppliedPolicyBundle,
   validateDynamicAnswers,
 } from '@/lib/services/live-policy-engine';
@@ -15,10 +16,11 @@ export async function GET(req: NextRequest) {
   if ('response' in auth) return auth.response;
 
   try {
-    const [activeVersion, snapshots, logs, fields, localRuleCount, openComplaints, historyCount] = await Promise.all([
+    const [activeVersion, snapshots, versionInventory, logs, fields, localRuleCount, openComplaints, historyCount] = await Promise.all([
       getActivePolicyVersion(),
       prisma.policySnapshot.findMany({ orderBy: { activated_at: 'desc' }, take: 10 }),
-      prisma.policyActivationLog.findMany({ orderBy: { created_at: 'desc' }, take: 20 }),
+      getVersionedPolicyInventory(),
+      prisma.policyActivationLog.findMany({ orderBy: { created_at: 'desc' }, take: 30 }),
       prisma.policyFieldDef.findMany({ orderBy: { field_id: 'asc' } }),
       prisma.policyLocalRule.count(),
       prisma.complaint.findMany({
@@ -39,7 +41,17 @@ export async function GET(req: NextRequest) {
       localRuleCount,
       fields,
       snapshots,
-      logs,
+      versionInventory,
+      logs: logs.map((l) => {
+        let errors: Array<{ file: string; row: number; field?: string; reason: string }> = [];
+        if (l.errors_json) {
+          try {
+            const parsed = JSON.parse(l.errors_json);
+            if (Array.isArray(parsed)) errors = parsed;
+          } catch {}
+        }
+        return { ...l, errors };
+      }),
       openComplaints: openComplaints.map((c) => ({
         id: c.id,
         complaint_id: c.complaint_id,
@@ -104,9 +116,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, validation: fv, missing_fields: missingList, answers: merged });
     }
 
+    if (action === 'RESTORE_V1') {
+      const bundle = loadSuppliedPolicyBundle('V1');
+      const result = await activatePolicyBundle(bundle, auth.user.name || 'Admin');
+      return NextResponse.json(result, { status: result.ok ? 200 : 422 });
+    }
+
     if (action === 'ACTIVATE_SUPPLIED') {
-      if (!['V2', 'V3', 'V4'].includes(versionLabel)) {
-        return NextResponse.json({ error: 'versionLabel must be V2, V3, or V4.' }, { status: 400 });
+      if (!['V1', 'V2', 'V3', 'V4'].includes(versionLabel)) {
+        return NextResponse.json({ error: 'versionLabel must be V1, V2, V3, or V4.' }, { status: 400 });
+      }
+      if (invalidFile && String(invalidFile).toLowerCase().includes('policy_cases')) {
+        return NextResponse.json(
+          { error: 'policy_cases.csv is read-only evaluation data and cannot be imported.' },
+          { status: 400 }
+        );
       }
       const allowedInvalid = [
         'duplicate_id.csv',

@@ -561,6 +561,7 @@ model DepartmentDirectory {
   mock_webhook_id      String?
   is_real_contact      Boolean  @default(false)
   notes                String?
+  is_active_in_version Boolean  @default(true)
   data_origin          String   @default("SYNTHETIC_DEMO")
   created_at           DateTime @default(now())
   updated_at           DateTime @updatedAt
@@ -587,6 +588,7 @@ model GrievanceCategoryMaster {
   required_fields           String?
   evidence_mode             String?
   escalation_hours          String?
+  is_active_in_version      Boolean  @default(true)
   data_origin               String   @default("SYNTHETIC_DEMO")
   created_at                DateTime @default(now())
   updated_at                DateTime @updatedAt
@@ -1084,6 +1086,86 @@ model PolicyActivationLog {
 
   @@index([created_at])
   @@map("policy_activation_logs")
+}
+
+// ============================================================================
+// IMMUTABLE PER-VERSION POLICY SNAPSHOT TABLES (Step 2 Part A)
+// Activating one version never overwrites or deletes another version's rows.
+// ============================================================================
+
+model PolicyDepartmentVersion {
+  id                   String   @id @default(uuid())
+  policy_version       String
+  department_id        String
+  department_name      String
+  service_scope        String?
+  jurisdiction_type    String?
+  jurisdiction_mapping String?
+  contact_email_demo   String?
+  contact_channel      String?
+  mock_webhook_id      String?
+  is_real_contact      Boolean  @default(false)
+  notes                String?
+  created_at           DateTime @default(now())
+
+  @@unique([policy_version, department_id])
+  @@index([policy_version])
+  @@map("policy_department_versions")
+}
+
+model PolicyCategoryVersion {
+  id                        String   @id @default(uuid())
+  policy_version            String
+  category_id               String
+  category                  String
+  subcategory               String
+  responsible_department_id String
+  responsible_department    String
+  default_assignee          String?
+  sla_days                  Int
+  sensitive                 Boolean  @default(false)
+  identity_hiding           Boolean  @default(false)
+  default_priority          String   @default("MEDIUM")
+  auto_resolution_allowed   Boolean  @default(false)
+  policy_note               String?
+  required_fields           String?
+  evidence_mode             String?
+  escalation_hours          String?
+  created_at                DateTime @default(now())
+
+  @@unique([policy_version, category_id])
+  @@index([policy_version])
+  @@map("policy_category_versions")
+}
+
+model PolicyFieldVersion {
+  id             String   @id @default(uuid())
+  policy_version String
+  field_id       String
+  prompt         String
+  field_type     String
+  constraint     String?
+  created_at     DateTime @default(now())
+
+  @@unique([policy_version, field_id])
+  @@index([policy_version])
+  @@map("policy_field_versions")
+}
+
+model PolicyLocalRuleVersion {
+  id             String   @id @default(uuid())
+  policy_version String
+  category_id    String
+  taluka         String
+  department_id  String
+  sla_days       Int
+  require_review Boolean  @default(false)
+  created_at     DateTime @default(now())
+
+  @@unique([policy_version, category_id, taluka])
+  @@index([policy_version])
+  @@index([policy_version, taluka])
+  @@map("policy_local_rule_versions")
 }
 
 model ComplaintTask {
