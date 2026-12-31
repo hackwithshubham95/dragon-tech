@@ -327,7 +327,7 @@ export default function LoginView() {
 
           <div className="mt-9 space-y-3">
             {[
-              ['2-step email verification for real accounts', 'Password verified first, then 6-digit OTP sent to Gmail'],
+              ['One-time email verification on first sign-in', 'OTP runs for new accounts & first login only; regular logins are instant'],
               ['Token-based tracking with a 9-stage audit trail', 'Clerk → desk → engineer → sanction, all visible'],
               ['Trilingual by design', 'English · मराठी · हिंदी across both portals'],
             ].map(([a, b]) => (
@@ -611,7 +611,7 @@ export default function LoginView() {
                         variant={portal === 'admin' ? 'dark' : 'primary'}
                         className="w-full"
                       >
-                        {isSignup ? 'Send Verification OTP' : 'Continue & Send OTP'}
+                        {isSignup ? 'Send Verification OTP' : 'Sign In'}
                       </Button>
                     </form>
 
@@ -631,7 +631,7 @@ export default function LoginView() {
                     {portal === 'admin' && (
                       <p className="text-[12px] text-muted mt-4 flex items-start gap-2 bg-paper rounded-xl p-3 border border-line">
                         <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-brand" />
-                        Real official emails verify via a 6-digit OTP after password check.
+                        New official emails verify once via a 6-digit OTP on first sign-in. Regular logins skip OTP.
                       </p>
                     )}
                   </motion.div>
