@@ -27,8 +27,8 @@ export async function GET() {
     });
   }
 
-  // If Groq key exists, trust it directly without burning quota
-  if ((process.env.GROQ_API_KEY || '').trim()) {
+  // If Groq key exists (GROQ_API_KEY or GROK_API_KEY), trust it directly without burning quota
+  if (getGroqKey()) {
     markCloudSttAvailable('groq_configured');
     return NextResponse.json({ cloudAvailable: true, mode: 'cloud', reason: 'groq_configured' });
   }
@@ -62,6 +62,8 @@ function collectGoogleKeys(): string[] {
     process.env.GEMINI_API_KEY || '',
     process.env.GEMINI_API_KEY_2 || '',
     process.env.GEMINI_API_KEY_3 || '',
+    process.env.GEMINI_API_KEY_4 || '',
+    process.env.GEMINI_API_KEY_5 || '',
     process.env.AI_PROVIDER_KEY || '',
     ...(process.env.GEMINI_API_KEYS || '').split(','),
   ];
@@ -76,6 +78,18 @@ function collectGoogleKeys(): string[] {
     out.push(trimmed);
   }
   return out;
+}
+
+function getGroqKey(): string {
+  const candidates = [
+    process.env.GROQ_API_KEY || '',
+    process.env.GROK_API_KEY || '',
+  ];
+  for (const raw of candidates) {
+    const k = raw.trim();
+    if (k && k.startsWith('gsk_')) return k;
+  }
+  return '';
 }
 
 function buildTranscriptionPrompt(language: string): string {
@@ -245,30 +259,33 @@ async function transcribeWithGroq(
   fileName: string,
   language: string
 ): Promise<{ transcript: string; model: string } | null> {
-  const apiKey = (process.env.GROQ_API_KEY || '').trim();
+  const apiKey = getGroqKey();
   if (!apiKey) return null;
 
-  try {
-    const form = new FormData();
-    const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
-    form.append('file', blob, fileName || 'voice.webm');
-    form.append('model', 'whisper-large-v3-turbo');
-    if (language !== 'auto') {
-      form.append('language', language);
+  for (const model of ['whisper-large-v3-turbo', 'whisper-large-v3']) {
+    try {
+      const form = new FormData();
+      const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
+      form.append('file', blob, fileName || 'voice.webm');
+      form.append('model', model);
+      form.append('temperature', '0');
+      if (language !== 'auto') {
+        form.append('language', language);
+      }
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: AbortSignal.timeout(18000),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (typeof data?.text === 'string') {
+        return { transcript: cleanTranscript(data.text), model };
+      }
+    } catch {
+      // Try next Whisper model
     }
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
-      signal: AbortSignal.timeout(18000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (typeof data?.text === 'string') {
-      return { transcript: cleanTranscript(data.text), model: 'whisper-large-v3-turbo' };
-    }
-  } catch {
-    // Non-fatal fallback
   }
   return null;
 }
@@ -325,7 +342,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 1. Primary: Gemini Multimodal Audio (best for Marathi + Hindi + mixed Minglish)
+    // 1. Primary: Groq Whisper (fastest & supports Marathi/Hindi/English via GROQ_API_KEY / GROK_API_KEY)
+    const groqRes = await transcribeWithGroq(buffer, mimeType, fileName, language);
+    if (groqRes) {
+      markCloudSttAvailable('groq_ok');
+      return NextResponse.json({
+        ok: true,
+        transcript: groqRes.transcript,
+        provider: 'groq',
+        model: groqRes.model,
+        language,
+      });
+    }
+
+    // 2. Fallback: Gemini Multimodal Audio (supports Marathi + Hindi + mixed Minglish)
     const geminiRes = await transcribeWithGemini(buffer, mimeType, language);
     if (geminiRes) {
       markCloudSttAvailable('gemini_ok');
@@ -338,7 +368,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. Fallback: Mistral Voxtral Transcribe
+    // 3. Fallback: Mistral Voxtral Transcribe
     const mistralRes = await transcribeWithMistral(buffer, mimeType, fileName, language);
     if (mistralRes) {
       markCloudSttAvailable('mistral_ok');
@@ -347,19 +377,6 @@ export async function POST(req: NextRequest) {
         transcript: mistralRes.transcript,
         provider: 'mistral',
         model: mistralRes.model,
-        language,
-      });
-    }
-
-    // 3. Fallback: Groq Whisper
-    const groqRes = await transcribeWithGroq(buffer, mimeType, fileName, language);
-    if (groqRes) {
-      markCloudSttAvailable('groq_ok');
-      return NextResponse.json({
-        ok: true,
-        transcript: groqRes.transcript,
-        provider: 'groq',
-        model: groqRes.model,
         language,
       });
     }
