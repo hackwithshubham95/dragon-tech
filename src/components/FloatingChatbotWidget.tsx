@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, X, Sparkles } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { Bot, Shield, X, Sparkles } from 'lucide-react';
 import AiChatbot from '@/components/AiChatbot';
+import AdminCopilot from '@/components/AdminCopilot';
+import { useAuth } from '@/context/AuthContext';
 import { useI18n } from '@/lib/i18n';
 import type { Lang } from '@/lib/ui-api';
 
@@ -110,7 +113,14 @@ export default function FloatingChatbotWidget() {
   const suppressClickRef = useRef(false);
 
   const { lang } = useI18n();
-  const labels = TRIGGER_LABELS[lang] || TRIGGER_LABELS.en;
+  const pathname = usePathname();
+  const { user } = useAuth();
+  const isAdminCopilotMode = Boolean(
+    pathname?.startsWith('/admin') && user && user.role !== 'CITIZEN'
+  );
+  const labels = isAdminCopilotMode
+    ? { open: 'Open Admin AI Copilot', close: 'Close Admin AI Copilot' }
+    : TRIGGER_LABELS[lang] || TRIGGER_LABELS.en;
 
   // Load saved launcher button position (or default safely above mobile bottom nav bar)
   useEffect(() => {
@@ -320,12 +330,20 @@ export default function FloatingChatbotWidget() {
             }}
             className="overflow-hidden rounded-2xl"
           >
-            <AiChatbot
-              isInline={false}
-              onClose={() => setIsOpen(false)}
-              onHeaderPointerDown={handleHeaderPointerDown}
-              onHeaderDoubleClick={handleResetRect}
-            />
+            {isAdminCopilotMode ? (
+              <AdminCopilot
+                onClose={() => setIsOpen(false)}
+                onHeaderPointerDown={handleHeaderPointerDown}
+                onHeaderDoubleClick={handleResetRect}
+              />
+            ) : (
+              <AiChatbot
+                isInline={false}
+                onClose={() => setIsOpen(false)}
+                onHeaderPointerDown={handleHeaderPointerDown}
+                onHeaderDoubleClick={handleResetRect}
+              />
+            )}
           </div>
 
           {/* Edge & Corner Resize Handles (mouse + touch) */}
@@ -407,13 +425,21 @@ export default function FloatingChatbotWidget() {
             aria-label={isOpen ? labels.close : labels.open}
             aria-expanded={isOpen}
             title={`${isOpen ? labels.close : labels.open} · Drag to move`}
-            className="group relative flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-brand hover:bg-brand-600 text-white border-2 border-accent shadow-[0_6px_22px_rgba(13,92,86,0.38),0_0_16px_rgba(223,138,28,0.28)] hover:shadow-[0_8px_28px_rgba(13,92,86,0.48),0_0_22px_rgba(223,138,28,0.45)] hover:scale-105 active:scale-95 transition-shadow transition-colors duration-200 cursor-grab active:cursor-grabbing touch-none select-none focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
+            className={`group relative flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full text-white border-2 border-accent hover:scale-105 active:scale-95 transition-shadow transition-colors duration-200 cursor-grab active:cursor-grabbing touch-none select-none focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 ${
+              isAdminCopilotMode
+                ? 'bg-[#122429] hover:bg-[#1D353C] shadow-[0_6px_22px_rgba(18,36,41,0.45),0_0_16px_rgba(229,169,59,0.3)]'
+                : 'bg-brand hover:bg-brand-600 shadow-[0_6px_22px_rgba(13,92,86,0.38),0_0_16px_rgba(223,138,28,0.28)] hover:shadow-[0_8px_28px_rgba(13,92,86,0.48),0_0_22px_rgba(223,138,28,0.45)]'
+            }`}
           >
             {isOpen ? (
               <X className="w-5 h-5 sm:w-6 sm:h-6 text-white transition-transform duration-200" />
             ) : (
               <div className="relative flex items-center justify-center">
-                <Bot className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
+                {isAdminCopilotMode ? (
+                  <Shield className="w-6 h-6 sm:w-7 sm:h-7 text-[#E5A93B]" />
+                ) : (
+                  <Bot className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
+                )}
                 <Sparkles className="w-3 h-3 text-accent-50 fill-accent animate-pulse absolute -top-1.5 -right-2" />
               </div>
             )}
