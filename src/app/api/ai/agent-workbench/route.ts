@@ -7,8 +7,12 @@ import { PolicyService } from '@/lib/services/policy-service';
 import { RagCaseMemoryService } from '@/lib/services/rag-service';
 import { prisma, containsInsensitive } from '@/lib/prisma';
 import { createCorrelationId, flushAgentTraces, traceAgentStep } from '@/lib/observability/agent-tracer';
+import { requireStaff } from '@/lib/server-auth';
 
 export async function POST(req: NextRequest) {
+  const auth = requireStaff(req);
+  if ('response' in auth) return auth.response;
+
   const startTime = Date.now();
   try {
     const body = await req.json();

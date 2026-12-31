@@ -241,7 +241,10 @@ export class PolicyService {
         process.env.GEMINI_API_KEY_3 || '',
         process.env.EMBEDDING_API_KEY || '',
         ...((process.env.GEMINI_API_KEYS || '').split(',')),
-      ].some((k) => k.trim().startsWith('AIza'));
+      ].some((k) => {
+        const t = k.trim();
+        return t.startsWith('AIza') || t.startsWith('AQ.');
+      });
       if (hasValidEmbKey && process.env.ENABLE_EMBEDDINGS !== 'false') {
         const queryText = `${intake.category || ''} ${intake.subcategory || ''} ${intake.description || ''}`.trim();
         const queryEmb = await generateDenseEmbedding(queryText);

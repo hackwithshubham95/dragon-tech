@@ -162,7 +162,11 @@ export async function generateDenseEmbedding(
     ...((process.env.GEMINI_API_KEYS || '').split(',')),
   ];
   const validKeys = Array.from(
-    new Set(rawKeyCandidates.map((k) => k.trim()).filter((k) => k && k !== 'mock' && k.startsWith('AIza')))
+    new Set(
+      rawKeyCandidates
+        .map((k) => k.trim())
+        .filter((k) => k && k !== 'mock' && (k.startsWith('AIza') || k.startsWith('AQ.')))
+    )
   );
   if (validKeys.length === 0) {
     return {

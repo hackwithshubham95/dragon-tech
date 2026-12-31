@@ -87,7 +87,7 @@ export async function verifyGeminiModelWithGoogleApi(
     return { verified: false, source: 'LOCAL_REGISTRY', reason: staticCheck.reason };
   }
 
-  if (!apiKey || !apiKey.startsWith('AIza')) {
+  if (!apiKey || (!apiKey.startsWith('AIza') && !apiKey.startsWith('AQ.'))) {
     return { verified: true, source: 'LOCAL_REGISTRY' };
   }
 
@@ -176,7 +176,7 @@ export function getConfiguredGeminiKeys(options?: { includeEmbeddingAlias?: bool
     allKeys.push(trimmed);
   }
 
-  const validKeys = allKeys.filter((k) => k.startsWith('AIza'));
+  const validKeys = allKeys.filter((k) => k.startsWith('AIza') || k.startsWith('AQ.'));
   return { allKeys, validKeys };
 }
 
