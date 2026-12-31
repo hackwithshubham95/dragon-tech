@@ -412,15 +412,33 @@ export default function WorkProgressDrawer({
           )}
 
           {!loading && error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-center justify-between gap-2">
-              <span>{error}</span>
-              <button
-                type="button"
-                onClick={fetchProgress}
-                className="px-2.5 py-1 rounded bg-white border border-red-200 font-bold hover:bg-red-100 inline-flex items-center gap-1"
-              >
-                <RefreshCw className="w-3 h-3" /> Retry
-              </button>
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-1 flex-1 min-w-[200px]">
+                <p className="font-bold">{error}</p>
+                {/not found/i.test(error) && (
+                  <p className="text-[11px] text-red-600/90">
+                    This row may be from an older cached list or a different database snapshot. Refresh the list to load current complaints.
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {/not found/i.test(error) && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="px-2.5 py-1 rounded bg-red-600 text-white font-bold hover:bg-red-700 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    Refresh List
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={fetchProgress}
+                  className="px-2.5 py-1 rounded bg-white border border-red-200 font-bold hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" /> Retry
+                </button>
+              </div>
             </div>
           )}
 
