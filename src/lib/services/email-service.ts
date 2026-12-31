@@ -17,6 +17,7 @@ import {
   EmailNotificationType,
   renderAssignmentEmail,
   renderCitizenComplaintReceivedEmail,
+  renderCitizenFeedbackRequestEmail,
   renderCitizenRegistrationEmail,
   renderCitizenStatusChangeEmail,
   renderLoginOtpEmail,
@@ -2186,5 +2187,70 @@ export class EmailService {
       status: 'SENT',
       provider: 'smtp',
     };
+  }
+
+  /**
+   * Sends a citizen feedback request email with a direct rating/dispute link
+   * when the grievance enters the final work-progress stage (Stage 8: Closed with Feedback).
+   * Strictly idempotent per complaint work cycle.
+   */
+  static async notifyCitizenFeedbackRequest(
+    complaintId: string,
+    cycleNumber = 1
+  ): Promise<EmailSendResult> {
+    const providerStatus = getEmailProviderStatus();
+    try {
+      const c = await prisma.complaint.findUnique({
+        where: { id: complaintId },
+        include: {
+          citizen: { select: { id: true, name: true, email: true } },
+          department: { select: { name: true } },
+        },
+      });
+      if (!c) {
+        return { success: false, status: 'FAILED', provider: providerStatus.provider, error: 'Complaint not found' };
+      }
+
+      const citizenEmail = String(c.citizen?.email || '').trim().toLowerCase();
+      if (!isValidEmailAddress(citizenEmail) || isSyntheticNonRoutableEmail(citizenEmail)) {
+        return {
+          success: true,
+          status: 'SKIPPED_NO_RECIPIENT',
+          provider: providerStatus.provider,
+        };
+      }
+
+      const isSensitive = Boolean(c.sensitive_flag || c.identity_protection_flag);
+      const feedbackUrl = `${getAppBaseUrl()}/g/${encodeURIComponent(c.id)}`;
+      const tpl = renderCitizenFeedbackRequestEmail({
+        recipientName: c.citizen?.name || 'Citizen',
+        complaintToken: c.complaint_id,
+        category: c.category,
+        departmentName: c.department?.name || null,
+        feedbackUrl,
+        sensitive: isSensitive,
+        simulated: providerStatus.mode !== 'real',
+        language: c.language || 'en',
+      });
+
+      return await this.sendTransactionalEmail({
+        complaintId: c.id,
+        complaintToken: c.complaint_id,
+        recipientEmail: citizenEmail,
+        recipientUserId: c.citizen?.id || null,
+        recipientRole: 'CITIZEN',
+        notificationType: 'FEEDBACK_REQUEST_CITIZEN',
+        subject: tpl.subject,
+        html: tpl.html,
+        idempotencyKey: `FEEDBACK_REQUEST:${c.id}:CYCLE_${cycleNumber}`,
+      });
+    } catch (err) {
+      return {
+        success: false,
+        status: 'FAILED',
+        provider: providerStatus.provider,
+        error: sanitizeEmailError(err),
+      };
+    }
   }
 }

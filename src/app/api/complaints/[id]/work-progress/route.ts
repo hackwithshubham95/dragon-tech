@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth } from '@/lib/server-auth';
+import { requireAuth, isReadOnlyStaffRole } from '@/lib/server-auth';
+import { EmailService } from '@/lib/services/email-service';
 import { WorkProgressService, type StageStatus } from '@/lib/services/work-progress-service';
 
 export const dynamic = 'force-dynamic';
@@ -34,6 +35,28 @@ export async function POST(
     if ('response' in auth) return auth.response;
 
     const body = await req.json().catch(() => ({}));
+
+    // Optional manual trigger for complaints already sitting at the final Feedback awaited stage
+    if (body?.action === 'SEND_FEEDBACK_EMAIL') {
+      if (auth.user.role === 'CITIZEN' || isReadOnlyStaffRole(auth.user.role)) {
+        return NextResponse.json({ error: 'Forbidden: Staff write access required.' }, { status: 403 });
+      }
+      const prog = await WorkProgressService.getWorkProgress(params.id, auth.user);
+      if (!prog.ok) {
+        return NextResponse.json({ error: prog.error }, { status: prog.status });
+      }
+      const emailRes = await EmailService.notifyCitizenFeedbackRequest(
+        prog.data.complaint.id,
+        prog.data.summary.active_cycle_number || 1
+      );
+      return NextResponse.json({
+        success: emailRes.success,
+        status: emailRes.status,
+        deduplicated: Boolean(emailRes.deduplicated),
+        error: emailRes.error,
+      });
+    }
+
     const stageNumber = Number(body.stageNumber);
     const newStatus = String(body.newStatus || '').toUpperCase() as StageStatus;
 
@@ -79,6 +102,7 @@ export async function POST(
     return NextResponse.json({
       success: true,
       stage: result.stage,
+      feedbackEmailTriggered: Boolean(result.feedbackEmailTriggered),
       ...(refreshed.ok ? refreshed.data : {}),
     });
   } catch (err: any) {

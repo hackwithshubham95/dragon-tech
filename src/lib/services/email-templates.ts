@@ -14,7 +14,8 @@ export type EmailNotificationType =
   | 'ASSIGN_OFFICER'
   | 'OFFICER_VERIFY'
   | 'OFFICER_BACKLOG_SUMMARY'
-  | 'LOGIN_OTP';
+  | 'LOGIN_OTP'
+  | 'FEEDBACK_REQUEST_CITIZEN';
 
 export function stripHeaderNewlines(raw?: string | null): string {
   return String(raw ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -952,6 +953,81 @@ export function renderLoginOtpEmail(input: {
       language: input.language,
       footerNote:
         'Sent for email OTP authentication on JanSahayak AI. This code is never stored in plain text.',
+    }),
+  };
+}
+
+export function renderCitizenFeedbackRequestEmail(input: {
+  recipientName?: string | null;
+  complaintToken: string;
+  category: string;
+  departmentName?: string | null;
+  feedbackUrl: string;
+  sensitive?: boolean;
+  simulated?: boolean;
+  language?: string | null;
+}): { subject: string; html: string } {
+  const lang = input.language === 'mr' || input.language === 'hi' ? input.language : 'en';
+  const safeName = input.sensitive ? 'Citizen' : escapeHtml(input.recipientName || 'Citizen');
+  const safeToken = escapeHtml(input.complaintToken);
+  const safeCategory = input.sensitive ? 'Confidential Grievance' : escapeHtml(input.category);
+  const safeDept = input.departmentName ? escapeHtml(input.departmentName) : 'Municipal Department';
+
+  const heading =
+    lang === 'mr'
+      ? 'काम पूर्ण झाले — तुमचा अभिप्राय द्या'
+      : lang === 'hi'
+        ? 'कार्य पूर्ण हुआ — अपना फ़ीडबैक दें'
+        : 'Work Completed — Share Your Feedback';
+
+  const intro =
+    lang === 'mr'
+      ? `नमस्कार <strong>${safeName}</strong>, तुमची तक्रार <strong>#${safeToken}</strong> चे काम पूर्ण झाले आहे. कृपया खालील बटनावर क्लिक करून तुमचे समाधान रेट करा (1–5 ★) किंवा काम अपूर्ण असल्यास पुन्हा उघडण्याची विनंती करा.`
+      : lang === 'hi'
+        ? `नमस्ते <strong>${safeName}</strong>, आपकी शिकायत <strong>#${safeToken}</strong> का कार्य पूर्ण हो गया है। कृपया नीचे दिए गए बटन पर क्लिक करके अपनी रेटिंग (1–5 ★) दें या यदि समस्या बनी हुई है तो शिकायत पुनः खोलने का अनुरोध करें।`
+        : `Hello <strong>${safeName}</strong>, work on your grievance <strong>#${safeToken}</strong> has reached the final feedback stage. Please click below to rate the resolution (1–5 ★) or reopen the case if the issue is still not fixed.`;
+
+  const ctaLabel =
+    lang === 'mr'
+      ? 'अभिप्राय व रेटिंग द्या (1–5 ★)'
+      : lang === 'hi'
+        ? 'फ़ीडबैक व रेटिंग दें (1–5 ★)'
+        : 'Give Feedback & Rate (1–5 ★)';
+
+  const subject =
+    lang === 'mr'
+      ? `[JanSahayak AI] अभिप्राय आवश्यक: तक्रार #${input.complaintToken}`
+      : lang === 'hi'
+        ? `[JanSahayak AI] फ़ीडबैक आवश्यक: शिकायत #${input.complaintToken}`
+        : `[JanSahayak AI] Please Share Your Feedback for #${input.complaintToken}`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px 0;">${intro}</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:13px;">
+      <tr><td style="color:#6B7280;width:38%;"><strong>Grievance ID</strong></td><td style="font-family:monospace;font-weight:700;color:#1D4E89;">${safeToken}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Department</strong></td><td>${safeDept}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Category</strong></td><td>${safeCategory}</td></tr>
+      <tr><td style="color:#6B7280;"><strong>Current Stage</strong></td><td><strong style="color:#0D5C56;">Awaiting Citizen Feedback</strong></td></tr>
+    </table>
+    <p style="margin:14px 0 0 0;font-size:12px;color:#6B7280;">
+      Note: Your silence is never treated as approval. Please confirm or dispute the work directly from the link below.
+    </p>
+  `;
+
+  return {
+    subject: stripHeaderNewlines(subject),
+    html: renderEmailShell({
+      preheader: stripHeaderNewlines(`Action requested: rate or confirm resolution for #${input.complaintToken}`),
+      heading,
+      badgeText: 'FEEDBACK REQUESTED',
+      badgeColor: '#D97706',
+      bodyHtml,
+      ctaUrl: input.feedbackUrl,
+      ctaLabel,
+      simulated: input.simulated,
+      language: lang,
+      footerNote:
+        'Sent automatically when your grievance enters the final feedback stage on JanSahayak AI.',
     }),
   };
 }

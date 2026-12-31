@@ -3,7 +3,9 @@
 // ComplaintWorkCycle, and Complaint.status inside a single Prisma transaction.
 
 import { prisma } from '@/lib/prisma';
+import { runInBackground, shouldDeferSideEffects } from '@/lib/background';
 import { ServerSessionUser, isReadOnlyStaffRole } from '@/lib/server-auth';
+import { EmailService } from './email-service';
 
 export const WORK_PROGRESS_STAGES = [
   { number: 1, key: 'REGISTRATION', label: 'Registration' },
@@ -796,10 +798,53 @@ export class WorkProgressService {
           },
         });
 
-        return updatedStage;
+        return { updatedStage, cycleNumber: cycle.cycle_number };
       });
 
-      return { ok: true as const, stage: result };
+      // Automatically notify citizen for feedback when workflow enters its final stage
+      // (Stage 7 Work Completed -> COMPLETED moves to Stage 8 Feedback awaited, or Stage 8 -> IN_PROGRESS)
+      let feedbackEmailTriggered = false;
+      const enteredFinalFeedbackStage =
+        (stageNumber === 7 && newStatus === 'COMPLETED') ||
+        (stageNumber === 8 && newStatus === 'IN_PROGRESS');
+
+      if (enteredFinalFeedbackStage) {
+        feedbackEmailTriggered = true;
+        const dispatchFeedback = async () => {
+          await prisma.notification
+            .create({
+              data: {
+                user_id: complaint.citizen_id,
+                complaint_id: complaint.id,
+                channel: 'IN_APP',
+                title: `Feedback Requested for #${complaint.complaint_id}`,
+                message: 'Work on your grievance is complete. Please open your complaint to rate the resolution (1–5 ★) or reopen if needed.',
+                is_read: false,
+              },
+            })
+            .catch(() => {});
+          await EmailService.notifyCitizenFeedbackRequest(complaint.id, result.cycleNumber).catch(() => {});
+        };
+        if (shouldDeferSideEffects()) {
+          runInBackground('stage8-feedback-email', dispatchFeedback);
+        } else {
+          await dispatchFeedback();
+        }
+      } else if (stageNumber === 8 && newStatus === 'COMPLETED') {
+        const dispatchClosed = () =>
+          EmailService.notifyCitizenStatusChange({
+            complaintId: complaint.id,
+            fromStatus: complaint.status,
+            toStatus: 'CLOSED',
+          }).catch(() => {});
+        if (shouldDeferSideEffects()) {
+          runInBackground('stage8-closed-email', dispatchClosed);
+        } else {
+          await dispatchClosed();
+        }
+      }
+
+      return { ok: true as const, stage: result.updatedStage, feedbackEmailTriggered };
     } catch (err: any) {
       if (err && typeof err.status === 'number') {
         return { ok: false as const, status: err.status, error: err.message };
