@@ -634,7 +634,7 @@ export async function POST(req: NextRequest) {
         reply: `**${snapshot.kpis.pendingHumanReviews} pending human review(s)** and **${snapshot.flaggedPhotoList.length} evidence-flagged case(s)** (${snapshot.scopeLabel}).`,
         cases: combined,
         links: [
-          { label: 'Extensions Lab (04)', href: '/admin/extensions' },
+          { label: 'Master Grid', href: '/admin/grid' },
           { label: 'Audit & RTI', href: '/admin/audit' },
         ],
       });
@@ -693,7 +693,7 @@ export async function POST(req: NextRequest) {
         reply: aiReply,
         links: [
           { label: 'Master Grid', href: '/admin/grid' },
-          { label: 'Extensions Lab', href: '/admin/extensions' },
+          { label: 'Agents Hub', href: '/admin/agents-hub' },
         ],
       });
     }

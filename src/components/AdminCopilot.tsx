@@ -139,7 +139,6 @@ function makeWelcomeMessage(name?: string | null, role?: string | null): AdminMe
     ].join('\n'),
     links: [
       { label: 'Master Grid', href: '/admin/grid' },
-      { label: 'Extensions Lab', href: '/admin/extensions' },
       { label: 'Agents Hub', href: '/admin/agents-hub' },
     ],
   };
